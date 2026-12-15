@@ -1,0 +1,257 @@
+name: Android Foundation (Hosted Fallback)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Run repository-only Python/canonical checks before Android bootstrap so
+      # an SDK/JDK provisioning failure cannot erase otherwise independent QA evidence.
+      - uses: actions/setup-python@v6
+        id: setup-python
+        continue-on-error: true
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tools/visual_qa/requirements.txt
+
+      - name: Install visual QA dependencies
+        id: visual-qa-dependencies
+        continue-on-error: true
+        run: python -m pip install -r tools/visual_qa/requirements.txt
+
+      - name: Visual QA unit tests
+        id: visual-qa-tests
+        continue-on-error: true
+        run: python -m pytest tools/visual_qa/tests -q
+
+      - name: Verify persisted canonical Git checkout
+        id: canonical-checkout
+        continue-on-error: true
+        run: |
+          python -m tools.visual_qa.verify_canonical_checkout \
+            --repo-root . \
+            --evidence build/visual-qa/canonical-checkout.json
+
+      - name: Verify exact canonical Android media resources
+        id: android-media-resources
+        continue-on-error: true
+        run: |
+          python -m tools.visual_qa.verify_android_media_resources \
+            --evidence build/visual-qa/android-media-resources.json
+
+      - uses: actions/setup-java@v5
+        id: setup-java
+        continue-on-error: true
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+        id: setup-android
+        continue-on-error: true
+
+      - name: Install Android SDK 37
+        id: install-android-sdk
+        continue-on-error: true
+        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+
+      - name: Android unit tests
+        id: android-unit-tests
+        continue-on-error: true
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Capture deterministic ACTUAL + UI trees
+        id: roborazzi-record
+        continue-on-error: true
+        run: ./gradlew --no-daemon :app:recordRoborazziDebug -Proborazzi.dumpUiTree=true
+
+      - name: Require and gate all protected Phase-1 visual evidence
+        id: phase1-visual-gate
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # screen-id|REFERENCE|ACTUAL|UI_TREE|EXPECTATIONS
+          # Every protected P0 screen must provide its exact reference, ACTUAL,
+          # UI tree, expectation contract and capture-identity sidecar. There is
+          # no raster-only fallback and no missing-input skip path. Gate failures
+          # are accumulated so later screens still emit diagnostic evidence;
+          # this step reports failure after all available screens are checked,
+          # but continue-on-error lets lint/APK build evidence run before a
+          # separate final enforcement step restores the job's fail-closed result.
+          PHASE1_VISUAL_SCREENS=(
+            "topics-home|design/reference/derived/topics-home-reference.png|app/build/outputs/roborazzi/actual/topics-home-actual.png|app/build/outputs/roborazzi/actual/topics-home-actual.uitree.json|design/reference/measurement/topics-home-ui-tree.json"
+            "saved-grid|design/reference/derived/saved-grid-reference.png|app/build/outputs/roborazzi/actual/saved-grid-actual.png|app/build/outputs/roborazzi/actual/saved-grid-actual.uitree.json|design/reference/measurement/saved-ui-tree.json"
+            "tags-library|design/reference/derived/tags-library-reference.png|app/build/outputs/roborazzi/actual/tags-library-actual.png|app/build/outputs/roborazzi/actual/tags-library-actual.uitree.json|design/reference/measurement/tags-ui-tree.json"
+            "search-results|design/reference/derived/search-results-reference.png|app/build/outputs/roborazzi/actual/search-results-actual.png|app/build/outputs/roborazzi/actual/search-results-actual.uitree.json|design/reference/measurement/search-ui-tree.json"
+            "material-detail|design/reference/derived/material-detail-reference.png|app/build/outputs/roborazzi/actual/material-detail-actual.png|app/build/outputs/roborazzi/actual/material-detail-actual.uitree.json|design/reference/measurement/material-detail-ui-tree.json"
+          )
+
+          PHASE1_GATE_FAILURE=0
+          if [[ "${{ steps.roborazzi-record.outcome }}" != "success" ]]; then
+            echo "::error title=Roborazzi record failed::Record-mode execution failed. Any partial ACTUAL/UI-tree evidence will still be gated and uploaded; the visual stage remains failed."
+            PHASE1_GATE_FAILURE=1
+          fi
+
+          for spec in "${PHASE1_VISUAL_SCREENS[@]}"; do
+            IFS='|' read -r SCREEN_ID REFERENCE ACTUAL UI_TREE EXPECTATIONS <<< "$spec"
+            CAPTURE_IDENTITY="${ACTUAL%.png}.capture.json"
+            SCREEN_INPUT_FAILURE=0
+
+            for path in "$REFERENCE" "$ACTUAL" "$UI_TREE" "$EXPECTATIONS" "$CAPTURE_IDENTITY"; do
+              if [[ ! -f "$path" ]]; then
+                echo "::error title=${SCREEN_ID} visual evidence missing::Required visual evidence input is missing: $path"
+                SCREEN_INPUT_FAILURE=1
+                PHASE1_GATE_FAILURE=1
+              fi
+            done
+
+            if [[ "$SCREEN_INPUT_FAILURE" -ne 0 ]]; then
+              continue
+            fi
+
+            if ! python -m tools.visual_qa.phase1_gate \
+              --reference "$REFERENCE" \
+              --actual "$ACTUAL" \
+              --ui-tree "$UI_TREE" \
+              --expectations "$EXPECTATIONS" \
+              --capture-identity "$CAPTURE_IDENTITY" \
+              --output-dir "build/visual-qa/$SCREEN_ID"; then
+              echo "::error title=${SCREEN_ID} visual gate rejected::Combined raster/provenance/screen-identity geometry gate did not pass. Evidence is preserved for diagnosis."
+              PHASE1_GATE_FAILURE=1
+            fi
+          done
+
+          if [[ "$PHASE1_GATE_FAILURE" -ne 0 ]]; then
+            exit 2
+          fi
+
+      - name: Lint
+        id: lint-debug
+        continue-on-error: true
+        run: ./gradlew --no-daemon :app:lintDebug
+
+      - name: Assemble debug APK
+        id: assemble-debug
+        continue-on-error: true
+        run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Check distributable APK contents
+        id: verify-apk-contents
+        continue-on-error: true
+        run: python -m tools.verify_recovery_apk app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Enforce protected visual acceptance
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          FINAL_VISUAL_FAILURE=0
+
+          if [[ "${{ steps.setup-python.outcome }}" != "success" ]]; then
+            echo "::error title=Python setup not successful::Python provisioning failed; independent evidence was still attempted."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.visual-qa-dependencies.outcome }}" != "success" ]]; then
+            echo "::error title=Visual QA dependency install not successful::Python QA dependencies failed to install."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.visual-qa-tests.outcome }}" != "success" ]]; then
+            echo "::error title=Visual QA tests not successful::Python QA was attempted for evidence but did not pass."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.canonical-checkout.outcome }}" != "success" ]]; then
+            echo "::error title=Canonical checkout verification not successful::Persisted canonical evidence failed verification."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.android-media-resources.outcome }}" != "success" ]]; then
+            echo "::error title=Android media verification not successful::Exact canonical media resource verification failed."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.setup-java.outcome }}" != "success" ]]; then
+            echo "::error title=JDK setup not successful::JDK 21 provisioning failed; later Android evidence was still attempted."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.setup-android.outcome }}" != "success" ]]; then
+            echo "::error title=Android toolchain setup not successful::Android SDK bootstrap failed."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.install-android-sdk.outcome }}" != "success" ]]; then
+            echo "::error title=Android SDK 37 install not successful::Required platform/build tools provisioning failed."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.android-unit-tests.outcome }}" != "success" ]]; then
+            echo "::error title=Android unit tests not successful::Unit tests were attempted for evidence but did not pass."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.roborazzi-record.outcome }}" != "success" ]]; then
+            echo "::error title=Roborazzi record not successful::Protected visual acceptance remains failed."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.phase1-visual-gate.outcome }}" != "success" ]]; then
+            echo "::error title=Phase-1 visual gate not successful::Raster/provenance/identity acceptance remains failed."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.lint-debug.outcome }}" != "success" ]]; then
+            echo "::error title=Lint not successful::Lint was attempted for evidence but did not pass."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.assemble-debug.outcome }}" != "success" ]]; then
+            echo "::error title=APK assembly not successful::Debug APK assembly was attempted for evidence but did not pass."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "${{ steps.verify-apk-contents.outcome }}" != "success" ]]; then
+            echo "::error title=APK contents not verified::The distributable package did not pass the content check."
+            FINAL_VISUAL_FAILURE=1
+          fi
+
+          if [[ "$FINAL_VISUAL_FAILURE" -ne 0 ]]; then
+            exit 2
+          fi
+
+      - name: Upload Roborazzi + visual-gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-evidence-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            app/build/outputs/roborazzi/**
+            app/build/reports/roborazzi/**
+            app/build/test-results/roborazzi/**
+            app/build/test-results/testDebugUnitTest/**
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/reports/lint-results-debug.*
+            build/visual-qa/**
+
+      - name: Upload verified debug APK
+        if: steps.verify-apk-contents.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk-${{ github.sha }}
+          path: app/build/outputs/apk/debug/app-debug.apk

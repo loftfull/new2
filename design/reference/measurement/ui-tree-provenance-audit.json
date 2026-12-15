@@ -1,0 +1,370 @@
+{
+  "schemaVersion": 1,
+  "status": "under-independent-review",
+  "issue": 22,
+  "reviewPullRequest": 23,
+  "sourceHead": "69679fd3cabcea980f974311409a89bbdebbb1ba",
+  "gateIntegration": "none-pending-independent-review",
+  "policy": [
+    "Non-authoritative inventory only: no change to ui_tree.py, phase1_gate.py, thresholds, workflow, or live expectation files.",
+    "Only independently defensible full layout boxes may gain UI-tree acceptance authority after independent review; all entries remain gateAuthority=false meanwhile.",
+    "Diagnostic/mixed/candidate rectangles must not drive production geometry changes by themselves."
+  ],
+  "summary": {
+    "expectationCount": 38,
+    "layoutSupportedCount": 6,
+    "layoutCandidateCount": 9,
+    "diagnosticCount": 19,
+    "mixedCount": 4,
+    "hardContradictions": [
+      "tags-cluster-grid: 399px macro vs 420px deterministic tagged source layout.",
+      "detail-carousel-dots: 105px ink rectangle vs fillMaxWidth tagged Row.",
+      "saved-result-sort-band: 52px macro vs fixed 28dp/56px controls in tagged Row.",
+      "search-topic-section: macro bottom y=546 cuts through canonical topic-card content."
+    ]
+  },
+  "entries": [
+    {
+      "screenId": "topics",
+      "expectationId": "home-share-banner",
+      "testTag": "home-share-banner",
+      "expectedBounds": [28, 94, 744, 195],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged fixed 50dp Row = 100px; macro is 101px, so exact outer-bound convention is unresolved."]
+    },
+    {
+      "screenId": "topics",
+      "expectationId": "home-topic-grid",
+      "testTag": "home-topic-grid",
+      "expectedBounds": [28, 273, 744, 471],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged grid source = 2×46dp + 5dp = 194px; macro is 198px, so macro-vs-implementation authority is unresolved."]
+    },
+    {
+      "screenId": "topics",
+      "expectationId": "home-saved-grid",
+      "testTag": "home-saved-grid",
+      "expectedBounds": [28, 564, 744, 1390],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged grid contains variable-height text/comment cards; macro bottom y=1390 is a viewport boundary, not an independently measured node bottom."]
+    },
+    {
+      "screenId": "topics",
+      "expectationId": "bottom-navigation",
+      "testTag": "bottom-navigation",
+      "expectedBounds": [0, 1392, 768, 1480],
+      "provisionalClass": "layout-supported",
+      "gateAuthority": false,
+      "evidence": ["Single production nav Row is fixed 44dp = 88px; all five canonical contracts repeat [0,1392,768,1480]."]
+    },
+    {
+      "screenId": "saved",
+      "expectationId": "saved-title-band",
+      "testTag": "saved-title-band",
+      "expectedBounds": [28, 25, 744, 73],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row is font-driven; typography is not byte-locked and no independent outer layout box exists."]
+    },
+    {
+      "screenId": "saved",
+      "expectationId": "saved-filter-chips-band",
+      "testTag": "saved-filter-chips-band",
+      "expectedBounds": [28, 92, 744, 150],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row has fixed 28dp chips = 56px; macro is 58px, so it is only a layout candidate pending review."]
+    },
+    {
+      "screenId": "saved",
+      "expectationId": "saved-result-sort-band",
+      "testTag": "saved-result-sort-band",
+      "expectedBounds": [28, 166, 744, 218],
+      "provisionalClass": "mixed",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row contains fixed 28dp controls = at least 56px while macro is 52px; this is an unresolved authority conflict."]
+    },
+    {
+      "screenId": "saved",
+      "expectationId": "saved-material-grid",
+      "testTag": "saved-material-grid",
+      "expectedBounds": [24, 232, 745, 1390],
+      "provisionalClass": "mixed",
+      "gateAuthority": false,
+      "evidence": ["Exact media supports x=24,y=232 and lane width, but full bottom y=1390 is not independently measured for the variable-height tagged grid."]
+    },
+    {
+      "screenId": "saved",
+      "expectationId": "bottom-navigation",
+      "testTag": "bottom-navigation",
+      "expectedBounds": [0, 1392, 768, 1480],
+      "provisionalClass": "layout-supported",
+      "gateAuthority": false,
+      "evidence": ["Single production nav Row is fixed 44dp = 88px; all five canonical contracts repeat [0,1392,768,1480]."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-title-band",
+      "testTag": "tags-title-band",
+      "expectedBounds": [28, 25, 744, 67],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row is font-driven; no independent outer layout box exists."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-subtitle-band",
+      "testTag": "tags-subtitle-band",
+      "expectedBounds": [28, 76, 688, 134],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tag is on two-line Text; font metrics are unproven, so the macro band is diagnostic."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-search",
+      "testTag": "tags-search",
+      "expectedBounds": [28, 154, 744, 224],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps a fixed 35dp field = 70px, matching macro height; still awaits independent layout-bound review."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-popular-heading",
+      "testTag": "tags-popular-heading",
+      "expectedBounds": [28, 255, 744, 293],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps a font-driven section header; no independent outer box exists."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-popular-grid",
+      "testTag": "tags-popular-grid",
+      "expectedBounds": [28, 304, 744, 481],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged source = 2×40dp + 7dp = 174px while macro is 177px; unresolved within current tolerance."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-cluster-heading",
+      "testTag": "tags-cluster-heading",
+      "expectedBounds": [28, 520, 744, 559],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps a font-driven section header; no independent outer box exists."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-cluster-grid",
+      "testTag": "tags-cluster-grid",
+      "expectedBounds": [28, 567, 744, 966],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Hard contradiction: tagged source = 2×101dp + 8dp = 420px; macro is 399px and its bottom cuts visible canonical card content."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-material-heading",
+      "testTag": "tags-material-heading",
+      "expectedBounds": [28, 1011, 744, 1050],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps a font-driven section header; no independent outer box exists."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "tags-material-row",
+      "testTag": "tags-material-row",
+      "expectedBounds": [28, 1059, 744, 1390],
+      "provisionalClass": "mixed",
+      "gateAuthority": false,
+      "evidence": ["Exact slices support 3×116dp + 2×5dp = 716px width, but total tagged Row height is font/content-driven and bottom y=1390 is viewport-derived."]
+    },
+    {
+      "screenId": "tags",
+      "expectationId": "bottom-navigation",
+      "testTag": "bottom-navigation",
+      "expectedBounds": [0, 1392, 768, 1480],
+      "provisionalClass": "layout-supported",
+      "gateAuthority": false,
+      "evidence": ["Single production nav Row is fixed 44dp = 88px; all five canonical contracts repeat [0,1392,768,1480]."]
+    },
+    {
+      "screenId": "search",
+      "expectationId": "search-title-band",
+      "testTag": "search-title-band",
+      "expectedBounds": [28, 25, 744, 68],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps font-driven title text; no independent outer layout box exists."]
+    },
+    {
+      "screenId": "search",
+      "expectationId": "search-query-field",
+      "testTag": "search-query-field",
+      "expectedBounds": [28, 82, 744, 155],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps fixed 36dp field = 72px while macro is 73px; likely raster edge convention but not proven."]
+    },
+    {
+      "screenId": "search",
+      "expectationId": "search-recent-queries",
+      "testTag": "search-recent-queries",
+      "expectedBounds": [28, 175, 744, 261],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Column is text/chip-driven; no independent full layout-node bounds exist."]
+    },
+    {
+      "screenId": "search",
+      "expectationId": "search-segmented-filter",
+      "testTag": "search-segmented-filter",
+      "expectedBounds": [28, 281, 744, 338],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps fixed 28dp control = 56px while macro is 57px; exact semantics bounds need review."]
+    },
+    {
+      "screenId": "search",
+      "expectationId": "search-topic-section",
+      "testTag": "search-topic-section",
+      "expectedBounds": [28, 367, 744, 546],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Canonical macro bottom y=546 cuts through visible topic card while tag wraps header + spacer + full 73dp card; diagnostic."]
+    },
+    {
+      "screenId": "search",
+      "expectationId": "search-tag-section",
+      "testTag": "search-tag-section",
+      "expectedBounds": [28, 575, 744, 711],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Column combines font-driven header and cards; no independent full outer layout box exists."]
+    },
+    {
+      "screenId": "search",
+      "expectationId": "search-post-section",
+      "testTag": "search-post-section",
+      "expectedBounds": [28, 728, 744, 1390],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Column extends through multiple posts to the pre-nav viewport cutoff y=1390; macro bottom is diagnostic."]
+    },
+    {
+      "screenId": "search",
+      "expectationId": "bottom-navigation",
+      "testTag": "bottom-navigation",
+      "expectedBounds": [0, 1392, 768, 1480],
+      "provisionalClass": "layout-supported",
+      "gateAuthority": false,
+      "evidence": ["Single production nav Row is fixed 44dp = 88px; all five canonical contracts repeat [0,1392,768,1480]."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-top-bar",
+      "testTag": "detail-top-bar",
+      "expectedBounds": [28, 22, 744, 81],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row is font/icon-driven with no fixed outer height; no independent layout box exists."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-hero-media",
+      "testTag": "detail-hero-media",
+      "expectedBounds": [28, 93, 744, 475],
+      "provisionalClass": "layout-supported",
+      "gateAuthority": false,
+      "evidence": ["Tag is directly on exact canonical Image fixed 191dp; independent pixels and persisted asset support [28,93,744,475]."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-carousel-dots",
+      "testTag": "detail-carousel-dots",
+      "expectedBounds": [331, 478, 436, 500],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row is fillMaxWidth (716px lane) while expectation width is only 105px centered dot ink; diagnostic."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-title-band",
+      "testTag": "detail-title-band",
+      "expectedBounds": [28, 507, 744, 583],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps two-line font-driven title; typography parity is unproven."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-metadata-cards",
+      "testTag": "detail-metadata-cards",
+      "expectedBounds": [28, 600, 744, 679],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row contains fixed 40dp cards = 80px while macro is 79px; layout candidate pending edge-convention review."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-tags-band",
+      "testTag": "detail-tags-band",
+      "expectedBounds": [28, 692, 744, 737],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row height is text+padding driven; no independent outer layout box exists."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-author-comment",
+      "testTag": "detail-author-comment",
+      "expectedBounds": [28, 750, 744, 922],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row is font/content-driven with padding; no independent full layout box exists."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-action-row",
+      "testTag": "detail-action-row",
+      "expectedBounds": [28, 940, 744, 1055],
+      "provisionalClass": "layout-candidate",
+      "gateAuthority": false,
+      "evidence": ["Tagged Row contains fixed 58dp cards = 116px while macro is 115px; layout candidate pending edge-convention review."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-related-heading",
+      "testTag": "detail-related-heading",
+      "expectedBounds": [28, 1092, 744, 1133],
+      "provisionalClass": "diagnostic",
+      "gateAuthority": false,
+      "evidence": ["Tagged Box wraps font-driven section header; no independent outer layout box exists."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "detail-related-grid",
+      "testTag": "detail-related-grid",
+      "expectedBounds": [28, 1132, 744, 1390],
+      "provisionalClass": "mixed",
+      "gateAuthority": false,
+      "evidence": ["Exact media supports internal photo placement, but tagged card-row total height is font-driven and macro ends at viewport cutoff."]
+    },
+    {
+      "screenId": "material-detail",
+      "expectationId": "bottom-navigation",
+      "testTag": "bottom-navigation",
+      "expectedBounds": [0, 1392, 768, 1480],
+      "provisionalClass": "layout-supported",
+      "gateAuthority": false,
+      "evidence": ["Single production nav Row is fixed 44dp = 88px; all five canonical contracts repeat [0,1392,768,1480]."]
+    }
+  ]
+}

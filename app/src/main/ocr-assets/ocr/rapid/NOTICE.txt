@@ -1,0 +1,19 @@
+Offline model assets for Knowledge Hub
+
+PaddleOCR PP-OCRv5 mobile detector, Cyrillic and English recognizers.
+Model copyrights belong to Baidu and the applicable PaddleOCR rights holders.
+The ONNX conversion and registry are maintained by RapidOCR Authors.
+Apache-2.0 notices are included in this directory. The dictionaries were
+extracted from the corresponding official model metadata without edits.
+
+RapidOCR registry commit: 0eef63ec6f4c73b61d94779a18aa9c164971bc4c
+https://github.com/RapidAI/RapidOCR/blob/0eef63ec6f4c73b61d94779a18aa9c164971bc4c/python/rapidocr/default_models.yaml
+https://github.com/PaddlePaddle/PaddleOCR
+
+ModelScope mirror release: RapidAI/RapidOCR v3.10.0
+detector.onnx  4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae
+cyrillic.onnx  90f761b4bfcce0c8c561c0cb5c887b0971d3ec01c32164bdf7374a35b0982711
+english.onnx   c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8
+
+ONNX Runtime 1.23.2 is licensed under MIT.
+https://github.com/microsoft/onnxruntime/tree/v1.23.2

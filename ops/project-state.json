@@ -1,0 +1,218 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-09-11T04:07:30Z",
+  "phase": "0/1",
+  "phaseTitle": "Pixel-accurate foundation and visual parity gate",
+  "overallState": "active_external_android_compute_blocked_fail_closed_qa_hardened_expectation_schema_hardened_identity_drafts_reconciled_visual_unverified",
+  "canonicalNavigation": [
+    "Темы",
+    "Сохранённое",
+    "Теги",
+    "Поиск"
+  ],
+  "stages": [
+    {
+      "id": "references",
+      "title": "Canonical references",
+      "state": "five_references_and_21_media_persisted_runtime_visual_evidence_pending",
+      "progress": 100,
+      "evidence": "Five canonical 768x1480 references and all 21 exact media assets remain ordinary-Git persisted/source-wired. PR #37 content-binds runtime REFERENCE to registered canonical SHA-256. Draft PR #39 is reconciled onto current primary at 1c052439 and remains the protected screenId prerequisite; no canonical pixels changed."
+    },
+    {
+      "id": "foundation",
+      "title": "Android / Compose foundation",
+      "state": "implemented_source_verified_runtime_blocked_fail_closed_qa_hardened",
+      "progress": 97,
+      "evidence": "PR #25 raster hardening remains merged as 51179e38 with historical exact-head 156/0 Python evidence; PR #29/#30/#31 and later integration guards remain integrated. Current primary adds RED d2e03948 -> GREEN 5ea07442 UI-tree expectedBounds schema hardening: acceptance bounds must be exactly four finite integer-valued numeric coordinates, booleans are rejected, and boxes must satisfy x1>x0/y1>y0. Valid diagnostic-only zero-authority contracts remain evidence-preserving provenance_blocked. No production geometry, typography, canonical PNG, threshold, mask or navigation changed."
+    },
+    {
+      "id": "home",
+      "title": "Home / Темы",
+      "state": "implemented_exact_media_persisted_and_wired_screen_specific_geometry_provenance_blocked_not_visual_approved",
+      "progress": 92,
+      "evidence": "Six exact Home media resources remain persisted/source-wired. home-media-workspace [28,565,260,788] remains diagnostic visible-media evidence only; production geometry stays frozen."
+    },
+    {
+      "id": "saved",
+      "title": "Сохранённое",
+      "state": "implemented_exact_media_persisted_and_wired_screen_specific_geometry_provenance_blocked_not_visual_approved",
+      "progress": 94,
+      "evidence": "Six exact Saved media resources remain persisted/source-wired. saved-media-workspace [24,232,374,443] remains diagnostic because parent-border versus tagged-Box ownership is unresolved."
+    },
+    {
+      "id": "content_states",
+      "title": "Loading / empty / partial / failure states",
+      "state": "domain_contract_implemented_ci_unverified",
+      "progress": 40,
+      "evidence": "ContentState domain/source tests remain present; no current Android runner execution exists."
+    },
+    {
+      "id": "tags",
+      "title": "Теги",
+      "state": "implemented_exact_media_persisted_and_wired_screen_specific_geometry_provenance_blocked_not_visual_approved",
+      "progress": 89,
+      "evidence": "Tags exact media/insets remain persisted/wired. tags-cluster-grid remains diagnostic because the 399px macro conflicts with the deterministic 420px tagged source stack."
+    },
+    {
+      "id": "search",
+      "title": "Поиск",
+      "state": "implemented_exact_media_persisted_and_wired_screen_specific_geometry_provenance_blocked_not_visual_approved",
+      "progress": 89,
+      "evidence": "Search exact media remains persisted/wired. Crop x=26 stays intentionally distinct from x=28 full-width bands and is not promoted to layout authority without stronger evidence."
+    },
+    {
+      "id": "material_detail",
+      "title": "Детали публикации",
+      "state": "production_route_present_exact_media_persisted_and_wired_screen_specific_layout_authority_present_runtime_unverified",
+      "progress": 92,
+      "evidence": "Material Detail hero [28,93,744,475] remains the only accepted screen-specific layout anchor among the five P0 contracts; runtime geometry remains unverified."
+    },
+    {
+      "id": "deterministic_assets",
+      "title": "Deterministic typography / icon assets",
+      "state": "canvas_glyphs_wired_platform_font_explicit_bundled_font_pending",
+      "progress": 88,
+      "evidence": "Protected Canvas glyphs remain source-wired. Typography is visually unproven and was not changed."
+    },
+    {
+      "id": "test_signal",
+      "title": "Visual-QA test signal",
+      "state": "verified_historical_branch_suites_current_primary_source_hardened_hosted_execution_blocked",
+      "progress": 100,
+      "evidence": "Historical verified branch evidence includes PR #25 156/0 and later reported branch suites through PR #38 186/0. Current primary substantive head 5ea07442 has source-TDD expectedBounds hardening but no full repository Python suite. Visual QA Tools run 34560703709 job 103142656565 and Android Foundation run 34560703722 job 103142656603 both completed before repository execution with steps=null and no logs."
+    },
+    {
+      "id": "visual_gate",
+      "title": "Reference → Actual → Diff visual gate",
+      "state": "fail_closed_runtime_inputs_pending_identity_drafts_reconciled_shared_nav_demotion_reconciled_external_compute_blocked",
+      "progress": 82,
+      "evidence": "No real ACTUAL/runtime Compose UI-tree/DIFF exists. Draft PR #39 is reconciled onto current primary at 1c052439 (ahead-only), nested PR #40 at 3e4a8701 is reconciled onto PR #39 and retains capture sidecar plus TOCTOU hardening, and PR #36 at 2e8026ee is reconciled onto current primary with exactly its intended eight-file shared-nav diagnostic demotion diff. All remain draft/unmerged pending exact-head executable Python evidence."
+    }
+  ],
+  "agents": [
+    {
+      "id": "build",
+      "name": "Build / Codex",
+      "role": "Android + UI implementation",
+      "state": "active",
+      "currentTask": "Keep production geometry/typography frozen; obtain executable current-tree Python/Android evidence before promoting draft identity or provenance changes.",
+      "evidence": "Primary substantive head 5ea07442 closes a malformed UI-tree expectation fail-open without changing production UI. Draft branches #36/#39/#40 were reconciled from exact current trees with scoped diffs preserved."
+    },
+    {
+      "id": "claude_recovery",
+      "name": "Claude Code Recovery",
+      "role": "Independent recovery/review engineer",
+      "state": "active_review_evidence_integrated",
+      "currentTask": "Provide independent executable Python verification where available; Android remains unavailable in observed hosted environments.",
+      "evidence": "Latest historical executable branch evidence reaches PR #38 186/0; no full-suite evidence exists for current primary 5ea07442 or reconciled draft PR #36/#39/#40 heads."
+    },
+    {
+      "id": "visual",
+      "name": "Visual QA",
+      "role": "Roborazzi + SSIM + connected-region + UI-tree geometry",
+      "state": "python_source_hardened_android_compute_blocked",
+      "currentTask": "Obtain full exact-head Python verification for current primary and drafts #36/#39/#40; then execute Android/Roborazzi evidence pipeline when compute appears.",
+      "evidence": "Current-primary hosted Visual QA and Android jobs still have steps=null/no logs; reconciled draft jobs show the same no-runner signature. No runtime artifact was produced."
+    },
+    {
+      "id": "watchdog",
+      "name": "Independent Watchdog",
+      "role": "Anti-stall and evidence audit",
+      "state": "watching",
+      "currentTask": "Adversarially review schema, identity, provenance and workflow evidence continuity; reject source-only certification and malformed-input false greens.",
+      "evidence": "Post-merge PR #31 audit found overlong expectedBounds could silently ignore coordinates and contribute authoritative PASS. RED d2e03948 pinned malformed bounds; GREEN 5ea07442 now validates exact arity, finite integer values and positive-box ordering before acceptance scoring."
+    },
+    {
+      "id": "mission_control",
+      "name": "Mission Control",
+      "role": "Live observability dashboard",
+      "state": "v3_integrated_into_phase1",
+      "currentTask": "Expose source/build/runtime/visual/provenance states independently and keep no-runner failures distinct from code/test status.",
+      "evidence": "Observed primary substantive head 5ea07442 is 366 commits ahead / 0 behind English a2af6e22 before this ledger persistence commit."
+    }
+  ],
+  "blockers": [
+    {
+      "id": "github_runner",
+      "severity": "external",
+      "title": "GitHub-hosted Actions runner does not start repository steps",
+      "evidence": "At current primary substantive head 5ea07442, Visual QA Tools run 34560703709 job 103142656565 and Android Foundation run 34560703722 job 103142656603 completed failure with steps=null/no logs. PR #39, #40 and #36 reconciled-head jobs exhibit the same signature. Classification remains infrastructure_blocked, neither code FAIL nor PASS."
+    },
+    {
+      "id": "android_dependency_compute",
+      "severity": "external",
+      "title": "No observed environment currently supplies executable Android dependency/build compute",
+      "evidence": "No observed JDK17 + Android SDK37 + Google Maven/AndroidX execution exists for current primary; Android unit tests, Roborazzi, lint and APK remain unexecuted."
+    },
+    {
+      "id": "screen_specific_ui_tree_provenance",
+      "severity": "internal_qa",
+      "title": "Home/Saved/Tags/Search lack accepted screen-specific layout-box authority",
+      "evidence": "Issue #22/#27 provenance model remains in force. Material Detail hero is the only accepted screen-specific layout authority. Reconciled draft PR #36 proposes diagnostic-only shared bottom-navigation demotion but remains unmerged pending full exact-head Python evidence."
+    },
+    {
+      "id": "current_tree_execution",
+      "severity": "internal_qa",
+      "title": "Current-primary executable Python/Android verification is pending",
+      "evidence": "Current primary substantive head 5ea07442 has source-level expectation-schema hardening only. Fresh hosted jobs executed no repository steps, so no current-head full-suite PASS is claimed."
+    },
+    {
+      "id": "cross_screen_evidence_binding",
+      "severity": "internal_qa",
+      "title": "Cross-screen identity binding is designed but not fully integrated",
+      "evidence": "PR #37 content-binds REFERENCE and PR #38 pins all five real rows. Reconciled draft PR #39 adds protected canonical screenId at 1c052439; reconciled draft PR #40 binds ACTUAL/UI-tree capture identity and TOCTOU checks at 3e4a8701. Both remain unmerged pending exact-head execution."
+    }
+  ],
+  "binaryPromotion": {
+    "state": "five_references_and_21_media_assets_persisted_and_production_wired_visual_unverified",
+    "immutableSource": "/INSTA/insta-canonical-highres-png.zip",
+    "sourceArchiveSizeBytes": 25398748,
+    "targetArchitecture": "ordinary Git blobs in Android drawable-nodpi and design/reference/derived; no LFS; no Base64/text bridge",
+    "canonicalHomeWorkspace": {
+      "byteLength": 81654,
+      "sha256": "5316c9d9997e5f4dcb061d6494818447e924b2959a41bad23dfe0029cb8011d9",
+      "gitBlobSha1": "3b3cec4202a6983c6d48a4f1ba07cc3895783a51"
+    },
+    "secondaryMediaPromotion": {
+      "state": "merged_persisted_and_production_wired_not_visual_verified",
+      "persistencePullRequest": 16,
+      "persistenceMergeCommit": "763a9a463a2e1dedb03c0287141cab67fd8cd21d",
+      "wiringPullRequest": 18,
+      "wiringMergeCommit": "51dd7e11ce2f97d9e7178084a0819343e2a6699a",
+      "rootInsetPullRequest": 19,
+      "rootInsetMergeCommit": "0c14c4dbb2f8c249fb48516c2b4e7043c8fbf0f1",
+      "newAssetCount": 9,
+      "integrityAssetCount": 21,
+      "measurementSummary": "Tags x=28/270/512,y=1083,w=232,h=191. Search x=26,w=203 at y/h 806/173, 990/172, 1173/226. Material Detail hero x=28,y=93,w=716,h=382; related x=28/394,y=1148,w=350,h=116.",
+      "verification": "Persisted ordinary-Git resource paths and integrity contracts remain present; runtime Android/Roborazzi verification remains absent."
+    },
+    "invalidEvidenceNeverReuse": [
+      "5217dea9c0ca85c00d333ffb4241407df68572a6",
+      "2e40bbfaf4ce78fe8049bf8a1fad0b2472508dab"
+    ]
+  },
+  "branchDrift": {
+    "base": "English",
+    "ahead": 366,
+    "behind": 0,
+    "baseHead": "a2af6e220b52e88867dd755bcaa72a802c5daeb5",
+    "snapshotHead": "5ea074423316f27fb6b631bb8a0465531f82f94a",
+    "integrationCommit": "871d5f73f748247f85bf58e92a109d647a8df58f",
+    "policy": "English Mission Control/watchdog lineage is integrated; preserve active Phase-1 and monitoring semantics on future sync."
+  },
+  "nextUnblockedTask": "Keep PR #3 draft. Obtain independent exact-head full Python verification for current primary and reconciled drafts PR #36/#39/#40. Do not merge draft provenance/identity changes from source review alone. Highest-value external milestone remains JDK17 + Android SDK37 + Google Maven/AndroidX compute for current-tree Python QA, canonical/media verification, Android tests, Roborazzi ACTUAL/UI-tree/DIFF/capture sidecars, provenance/identity-safe gates, lint and APK.",
+  "visualEvidence": {
+    "referenceAvailableInLibrary": true,
+    "referencePersistedForRunner": true,
+    "homeSavedExactMediaPersisted": true,
+    "tagsSearchDetailExactMediaPersisted": true,
+    "tagsSearchDetailExactMediaProductionWired": true,
+    "actualAvailable": false,
+    "runtimeComposeUiTreeAvailable": false,
+    "diffAvailable": false,
+    "uiTreeExpectationProvenance": "issue22_and_issue27_fail_closed_home_saved_tags_search_blocked_material_detail_hero_only_screen_specific_shared_nav_demotion_pr36_reconciled_draft",
+    "referenceIdentity": "canonical_sha256_content_bound_pr37_merged_screen_identity_pr39_reconciled_draft",
+    "captureIdentity": "issue32_pr40_reconciled_draft_intrinsic_actual_ui_tree_sidecar_toctou_hardened_runtime_unverified",
+    "note": "Five canonical references and 21 exact media remain persisted/source-wired. Current primary now fail-closes malformed UI-tree expectedBounds before acceptance scoring while preserving valid zero-authority diagnostics. Hosted jobs still execute zero repository steps. No real Android build, Roborazzi ACTUAL, runtime Compose UI-tree, DIFF, lint result or APK exists; no visual PASS is claimed."
+  }
+}

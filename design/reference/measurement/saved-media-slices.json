@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "screenId": "saved",
+  "sourceReference": {
+    "fileName": "сохранённое_идеи_и_вдохновение.png",
+    "sha256": "71f21c7e9a398168d51296ddf3230413aff3702c77e40b21537b5534675091db",
+    "appCrop": {"xPx": 87, "yPx": 100, "widthPx": 768, "heightPx": 1480}
+  },
+  "coordinateSpace": "derived 768x1480 app-owned crop",
+  "slices": [
+    {"materialId":"workspace","resourceName":"saved_workspace","xPx":24,"yPx":232,"widthPx":350,"heightPx":211,"derivedPngSha256":"7cc9e18caa8cda07cf5fb27dd0073280baea7a193b8cc76d724b0d994a3ee2cc"},
+    {"materialId":"good-design","resourceName":"saved_good_design","xPx":394,"yPx":232,"widthPx":351,"heightPx":211,"derivedPngSha256":"a4e39aa09bed40fbaa9a0c2d04f3c1206fe974c91d6d514d60fd7f034ef65c2d"},
+    {"materialId":"morning-coffee","resourceName":"saved_morning_coffee","xPx":24,"yPx":614,"widthPx":350,"heightPx":206,"derivedPngSha256":"0c77e6affe22e158b8713e7855a44463e20f6b2592216e68d073a34378f61133"},
+    {"materialId":"mountains","resourceName":"saved_mountains","xPx":394,"yPx":614,"widthPx":351,"heightPx":206,"derivedPngSha256":"362d928f2f89d9131673310a8100ff3d853a30fa096ddb4f0234a93353a53681"},
+    {"materialId":"sketches","resourceName":"saved_sketches","xPx":24,"yPx":1037,"widthPx":350,"heightPx":160,"derivedPngSha256":"b182f2a3a5abf4c35348b6a0160de68872ac81b5228ce4dc430128138f9f62dd"},
+    {"materialId":"pasta","resourceName":"saved_pasta","xPx":394,"yPx":1037,"widthPx":351,"heightPx":212,"derivedPngSha256":"8488711925cebef657cdb65ad696b29e8adc566fbf52f0de80fbf8aeadb7e7e4"}
+  ],
+  "policy": [
+    "These are lossless diagnostic slices from the immutable accepted reference, not replacement whole-screen goldens.",
+    "Some slices include the media-type badge because the accepted screenshot is the available lossless source. Production UI should keep media-type controls as real UI semantics; do not draw the badge twice.",
+    "Do not alter slice geometry to make an inaccurate implementation pass."
+  ]
+}

@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 2,
+  "screenId": "tags",
+  "uiTreeExpectations": [
+    {
+      "id": "tags-title-band",
+      "selector": {"testTag": "tags-title-band"},
+      "expectedBounds": [28, 25, 744, 67],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.titleBand",
+        "method": "Canonical title diagnostic rectangle; font-driven semantics-node height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "tags-subtitle-band",
+      "selector": {"testTag": "tags-subtitle-band"},
+      "expectedBounds": [28, 76, 688, 134],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.subtitleBand",
+        "method": "Canonical subtitle ink/diagnostic rectangle; it is not independently proven as the full two-line Text layout box.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "tags-search",
+      "selector": {"testTag": "tags-search"},
+      "expectedBounds": [28, 154, 744, 224],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.tagSearch",
+        "method": "Canonical search diagnostic rectangle; exact outer semantics-node boundary remains unproven.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "tags-popular-heading",
+      "selector": {"testTag": "tags-popular-heading"},
+      "expectedBounds": [28, 255, 744, 293],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.popularHeading",
+        "method": "Canonical heading diagnostic rectangle; font-driven semantics-node height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "tags-popular-grid",
+      "selector": {"testTag": "tags-popular-grid"},
+      "expectedBounds": [28, 304, 744, 481],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.popularTagGrid",
+        "method": "Canonical popular-grid diagnostic rectangle; current source dimensions may disprove but cannot define the canonical layout target.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "tags-cluster-heading",
+      "selector": {"testTag": "tags-cluster-heading"},
+      "expectedBounds": [28, 520, 744, 559],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.clusterHeading",
+        "method": "Canonical heading diagnostic rectangle; font-driven semantics-node height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "tags-cluster-grid",
+      "selector": {"testTag": "tags-cluster-grid"},
+      "expectedBounds": [28, 567, 744, 966],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.clusterGrid",
+        "method": "Canonical diagnostic region only: independent audit proves the tagged production stack is 420px at xhdpi while this macro is 399px and its bottom cuts visible lower-card content.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "tags-material-heading",
+      "selector": {"testTag": "tags-material-heading"},
+      "expectedBounds": [28, 1011, 744, 1050],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.tagMaterialHeading",
+        "method": "Canonical heading diagnostic rectangle; font-driven semantics-node height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "tags-material-row",
+      "selector": {"testTag": "tags-material-row"},
+      "expectedBounds": [28, 1059, 744, 1390],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.tagMaterialRow",
+        "method": "Canonical visible material-row diagnostic rectangle; exact media supports internal crop placement but variable text/card height does not establish the full Row semantics bounds.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "bottom-navigation",
+      "selector": {"testTag": "bottom-navigation"},
+      "expectedBounds": [0, 1392, 768, 1480],
+      "tolerancePx": 4,
+      "boundKind": "layout",
+      "measurementEvidence": {
+        "sourceType": "canonical-layout-boundary",
+        "canonicalReference": "design/reference/derived/tags-library-reference.png",
+        "measurementPath": "design/reference/measurement/tags-library.json#macroBoundsPx.bottomNavigation",
+        "method": "Direct canonical navigation boundary repeated across all five P0 references; fixed app-owned bottom-navigation region spans y=1392..1480 independently of production source dimensions.",
+        "implementationIndependent": true,
+        "authorityScope": "shared-cross-screen"
+      }
+    }
+  ],
+  "notes": [
+    "Issue #22 provenance review: only boundKind=layout entries carry UI-tree pass/fail authority, and shared-cross-screen layout evidence cannot by itself unlock a screen geometry PASS.",
+    "Diagnostic rectangles remain preserved as evidence but cannot by themselves pass or fail geometry.",
+    "Tolerance 4px equals the locked +/-2dp geometry policy at xhdpi for authoritative layout bounds.",
+    "Production source dimensions may disprove a macro rectangle but are never used as the canonical target."
+  ]
+}

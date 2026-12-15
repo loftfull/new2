@@ -1,0 +1,1985 @@
+package com.inspira.app.recovery
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.net.URI
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+internal const val GENERAL_COLLECTION_NAME = "Общая коллекция"
+internal fun JSONObject.text(key: String): String = opt(key) as? String ?: ""
+internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
+internal fun strictObjects(value: Any?,label:String):List<JSONObject> {
+    require(value is JSONArray) { "Неверный массив: $label" }
+    return (0 until value.length()).map { i->value.optJSONObject(i) ?: error("Некорректный объект: $label[$i]") }
+}
+internal fun JSONArray.strings(): List<String> = (0 until length()).mapNotNull { opt(it) as? String }
+internal fun hash(file: File): String = file.inputStream().use { input ->
+    val d = MessageDigest.getInstance("SHA-256"); val buffer = ByteArray(65536)
+    while (true) { val n = input.read(buffer); if (n < 0) break; d.update(buffer, 0, n) }
+    d.digest().joinToString("") { "%02x".format(it) }
+}
+internal fun copyBounded(input: InputStream, out: OutputStream, limit: Long): Long {
+    var total = 0L; val buffer = ByteArray(65536)
+    while (true) { val n = input.read(buffer); if (n < 0) break; total += n
+        require(total <= limit) { "Файл превышает допустимый размер" }; out.write(buffer, 0, n) }
+    return total
+}
+internal fun canonicalUrl(raw: String): String {
+    val u = URI(raw.trim()); val host = u.host?.lowercase() ?: error("Нужна полная ссылка")
+    require(u.scheme?.lowercase() in setOf("https", "http") && u.userInfo == null) { "Поддерживаются HTTP/HTTPS ссылки без пароля" }
+    val instagramPost = instagramPostIdentity(raw)
+    if (instagramPost != null) return "https://www.instagram.com/${instagramPost.first}/${instagramPost.second}/"
+    xPostId(raw)?.let { return xCanonicalPost(it) }
+    val path = u.rawPath.ifBlank { "/" }
+    val query = when {
+        host == "youtu.be" -> null
+        (host == "instagram.com" || host.endsWith(".instagram.com")) -> null
+        host in setOf("youtube.com", "www.youtube.com", "m.youtube.com") -> u.rawQuery?.split('&')?.filter { it.startsWith("v=") }?.joinToString("&")
+        else -> u.rawQuery?.split('&')?.filterNot { it.substringBefore('=').lowercase().let { k -> k.startsWith("utm_") || k in setOf("fbclid", "gclid") } }?.joinToString("&")
+    }
+    if(host=="youtu.be") return "https://www.youtube.com/watch?v="+path.trim('/').substringBefore('/')
+    val port=if(u.port<0 || (u.scheme=="https" && u.port==443) || (u.scheme=="http" && u.port==80)) "" else ":${u.port}"
+    return "${u.scheme.lowercase()}://$host$port$path" + (query?.takeIf { it.isNotBlank() }?.let { "?$it" } ?: "")
+}
+internal fun instagramPostIdentity(url: String): Pair<String, String>? {
+    val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
+    val host = uri.host?.lowercase() ?: return null
+    if (host != "instagram.com" && host != "www.instagram.com" && host != "m.instagram.com") return null
+    if (uri.scheme?.lowercase() !in setOf("https", "http") || uri.userInfo != null || uri.port !in setOf(-1, 80, 443)) return null
+    val segments = uri.path.orEmpty().trim('/').split('/')
+    if (segments.size !in 2..3) return null
+    val route = when (segments[segments.lastIndex - 1].lowercase()) {
+        "p" -> "p"
+        "reel", "reels" -> "reel"
+        "tv" -> "tv"
+        else -> return null
+    }
+    val code = segments.last().takeIf { it.matches(Regex("[A-Za-z0-9_-]+")) } ?: return null
+    return route to code
+}
+internal fun sourceName(url: String): String {
+    val h = runCatching { URI(url).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
+    fun domain(d: String) = h == d || h.endsWith(".$d")
+    return when { domain("instagram.com") -> "Instagram"; domain("youtube.com") || domain("youtu.be") -> "YouTube"
+        domain("t.me") || domain("telegram.me") || domain("telegram.org") -> "Telegram"
+        xHost(h) -> "X"; domain("vc.ru") -> "VC"; h.isBlank() -> "Файлы"; else -> "Internet" }
+}
+internal data class LibraryEntry(val json: JSONObject) {
+    val id get() = json.text("id")
+    val collectionOnly get() = json.text("recoveryPartKind").isNotBlank()
+    val title get():String {
+        val raw=json.text("title")
+        if (json.text("recoveryTitleOrigin") == "user" && raw.isNotBlank()) return raw
+        val fallback=raw.isBlank() || raw==url || runCatching{URI(raw).host!=null}.getOrDefault(false)
+        if(!fallback)return raw
+        return web?.text("title").orEmpty().ifBlank{json.optJSONObject("externalPublication")?.text("title").orEmpty()}.ifBlank{json.optJSONObject("publication")?.text("caption")?.lineSequence()?.firstOrNull{it.isNotBlank()}.orEmpty()}.ifBlank{sourceName(url)}
+    }
+    val url get() = json.text("sourceUrl")
+    val topic get():String {
+        val raw=json.text("topic").ifBlank{"Без темы"}
+        if (json.optBoolean("recoveryTopicEdited") || (raw != "Без темы" && !raw.startsWith("Из "))) return raw
+        val sourceTopic = web?.text("suggestedTopic").orEmpty().takeUnless { it.startsWith("Из ") || it == "Без темы" }
+        return sourceTopic.orEmpty().ifBlank { json.text("recoveryAutoTopic") }.ifBlank { "Без темы" }
+    }
+    val note get() = json.text("note")
+    val manualTags get(): List<String> = json.optJSONArray("tags")?.strings().orEmpty()
+    val automaticTags get(): List<String> =
+        if (json.optBoolean("recoveryTagsEdited")) emptyList() else json.optJSONArray("recoveryAutoTags")?.strings().orEmpty()
+    val tags get(): List<String> {
+        val automatic = automaticTags
+        return if (automatic.isEmpty()) manualTags else cleanTags(manualTags + automatic)
+    }
+    val attachments get() = json.optJSONArray("attachments")?.objects().orEmpty()
+    val web get() = json.optJSONObject("webPublication")
+    val description get() = if (hasReaderBodyOverride) readerBody else web?.text("description").orEmpty().ifBlank { web?.text("readableText").orEmpty() }.ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }.ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
+    val state get() = json.text("state")
+    val importRevision get() = json.optLong("recoveryImportRevision")
+    val needsImport get() = url.isNotBlank() && state in setOf("QUEUED", "PROCESSING")
+    val error get() = json.text("error")
+    val favorite get() = json.optBoolean("favorite")
+    val savedAt get() = json.optLong("savedAt")
+    val source get() = sourceName(url)
+    val hiddenMedia get() = json.optJSONArray("recoveryHiddenMedia")?.objects().orEmpty()
+    fun hidesMedia(asset: JSONObject): Boolean = hiddenMedia.any { hidden ->
+        hidden.text("id") == asset.text("id") ||
+            hidden.text("sha256").let { it.isNotBlank() && it == asset.text("sha256") } ||
+            hidden.text("url").let { it.isNotBlank() && it == mediaIdentity(asset.text("originUrl")) }
+    }
+    fun imageReplacementSource(asset: JSONObject): JSONObject? {
+        val replacements = json.optJSONObject("recoveryImageReplacements") ?: return null
+        val originalId = replacements.keys().asSequence().firstOrNull { key ->
+            key == asset.text("id") || replacements.text(key) == asset.text("id") || replacements.text(key) == asset.text("recoveryRenderedVariantId")
+        } ?: return null
+        return attachments.firstOrNull { it.text("id") == originalId }
+    }
+    fun renderAttachment(asset: JSONObject): JSONObject {
+        val originalId = asset.text("id")
+        val variantId = json.optJSONObject("recoveryImageReplacements")?.text(originalId).orEmpty()
+        if (variantId.isBlank()) return asset
+        val lineage = PhotoLineage(attachments)
+        val variant = lineage.asset(variantId) ?: return asset
+        if (variantId == originalId || variant.text("role") != "EDITED" || hidesMedia(variant) ||
+            !lineage.descendsFrom(variantId, asset)) return asset
+        return JSONObject(variant.toString()).put("id",asset.text("id")).put("role",asset.text("role"))
+            .put("recoveryRenderedVariantId",variantId).put("recoveryOriginalSha256",asset.text("sha256")).also {
+                inheritCarouselPhotoOrigin(asset, it)
+            }
+    }
+    val content get() = attachments.filterNot(::hidesMedia).filter { it.text("role") in setOf("CONTENT", "ORIGINAL", "") }.map(::renderAttachment)
+    val format get() = when {
+        json.text("recoveryPartKind") in setOf("Текст", "Скан") -> json.text("recoveryPartKind")
+        orderedSocialMedia.size > 1 -> "Карусель"
+        xPostId(url) == null && !telegramLinkHost(runCatching { URI(url).host }.getOrNull()) &&
+            web?.text("readableText")?.isNotBlank() == true -> "Статья"
+        (web?.text("instagramKind") == "CAROUSEL" || json.optJSONObject("publication")?.text("kind") == "CAROUSEL") &&
+            content.isNotEmpty() -> "Карусель"
+        content.any { it.text("mimeType").startsWith("video/") } -> "Видео"
+        content.count { it.text("mimeType").startsWith("image/") } > 1 -> "Карусель"
+        content.any { it.text("mimeType").startsWith("image/") } -> "Фото"
+        attachments.any { it.text("mimeType") == "application/pdf" } -> "Документ"
+        url.isBlank() && (json.text("originalText").isNotBlank() || json.has("recoveryReadingText")) -> "Текст"
+        source in setOf("Telegram", "X") && readerBody.isNotBlank() -> "Текст"
+        else -> "Ссылка"
+    }
+    val cover: JSONObject? get() = pickCover { true }
+
+    fun localCover(store: LibraryStore): JSONObject? = if (isVcArticle) {
+        pickCover { store.localFile(it)?.length()?.let { bytes -> bytes > 0 } == true }
+    } else cover
+
+    private val isVcArticle get() = source == "VC" || sourceName(web?.text("resolvedUrl").orEmpty()) == "VC"
+
+    private fun pickCover(available: (JSONObject) -> Boolean): JSONObject? {
+        val visible = visualAttachments
+        if (hiddenMedia.isNotEmpty() && content.none {
+                it.text("mimeType").startsWith("image/") || it.text("mimeType").startsWith("video/")
+            }) return null
+        if (hiddenMedia.isNotEmpty()) {
+            return content.firstOrNull { it.text("mimeType").startsWith("image/") }
+        }
+        val preferred = web?.text("articleCoverId").orEmpty()
+        if (isVcArticle) {
+            val brandedIds = attachments.filter { isVcSocialCover(it.text("originUrl")) }.mapTo(hashSetOf()) { it.text("id") }
+            val images = visible.filter {
+                it.text("id") !in brandedIds && !isVcSocialCover(it.text("originUrl")) &&
+                    it.text("mimeType").startsWith("image/") && it.text("role") !in setOf("FRAME", "EDITED", "ICON") &&
+                    available(it)
+            }
+            val byId = images.associateBy { it.text("id") }
+            return byId[preferred] ?: web?.optJSONArray("readerBlocks")?.objects()?.firstNotNullOfOrNull {
+                if (it.text("kind") == "IMAGE") byId[it.text("attachmentId")] else null
+            } ?: images.firstOrNull()
+        }
+        return visible.firstOrNull { it.text("id") == preferred && it.text("mimeType").startsWith("image/") }
+            ?: visible.firstOrNull { it.text("role") in setOf("POSTER", "COVER") && it.text("mimeType").startsWith("image/") }
+            ?: visible.firstOrNull { it.text("mimeType").startsWith("image/") && it.text("role") !in setOf("FRAME", "EDITED") }
+    }
+}
+
+private fun mediaIdentity(url: String): String = runCatching {
+    val uri = URI(url)
+    if (isInstagramMediaUrl(url) && !uri.path.isNullOrBlank()) uri.path else url
+}.getOrDefault(url)
+
+/** Private local-first store. Original archive fields remain in payload; no destructive upgrade. */
+internal class LibraryStore(
+    context: Context,
+    private val cancelImport: (String, Long) -> Unit = { _, _ -> },
+    internal val projectId: String = "",
+    private val enqueueImport: (String, Long) -> Unit = { _, _ -> },
+) : SQLiteOpenHelper(context.applicationContext, libraryDatabaseName(projectId), null, 7) {
+    private val app = context.applicationContext
+    private val mutableTagAliases = MutableStateFlow(TagAliases())
+    val tagAliases = mutableTagAliases.asStateFlow()
+    val mediaRoot = File(app.filesDir, "library-media").apply { mkdirs() }
+    private val mutable = MutableStateFlow<List<LibraryEntry>>(emptyList())
+    val collections = MutableStateFlow<List<LibraryCollection>>(emptyList())
+    val entries = mutable.asStateFlow()
+    private var hasCatalogSnapshot = false
+    private val catalogRowOrder = mutableMapOf<String, Long>()
+    private val catalogOrder = compareByDescending<LibraryEntry> { it.savedAt }
+        .thenBy { catalogRowOrder.getValue(it.id) }
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE materials(id TEXT PRIMARY KEY NOT NULL, url TEXT UNIQUE, payload TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE VIRTUAL TABLE material_fts USING fts4(id, title, body, topic, tags, tokenize=unicode61)")
+        db.execSQL("CREATE TABLE receipts(name TEXT PRIMARY KEY NOT NULL)")
+        db.execSQL("CREATE TABLE collections(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL UNIQUE,cover TEXT NOT NULL DEFAULT '',settings TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE collection_members(collection_id TEXT NOT NULL,material_id TEXT NOT NULL,PRIMARY KEY(collection_id,material_id))")
+        createCollectionIndexes(db)
+        createTagPolicy(db)
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        check(oldVersion in 1..6 && newVersion == 7) { "Нет миграции $oldVersion → $newVersion" }
+        createTagPolicy(db)
+        val legacy = app.getSharedPreferences("recovery-tag-aliases-$projectId", Context.MODE_PRIVATE).getString("rules", null)
+        if (legacy != null && readTagPolicy(db) == null) writeTagPolicy(db, TagAliases.decode(legacy))
+        if (oldVersion == 6) return
+        val columns = db.rawQuery("PRAGMA table_info(collections)", null).use { cursor ->
+            val name = cursor.getColumnIndexOrThrow("name")
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(name)) }
+        }
+        if ("cover" !in columns) db.execSQL("ALTER TABLE collections ADD COLUMN cover TEXT NOT NULL DEFAULT ''")
+        if ("settings" !in columns) db.execSQL("ALTER TABLE collections ADD COLUMN settings TEXT NOT NULL DEFAULT ''")
+        if (oldVersion >= 4) return
+        createCollectionIndexes(db)
+        val rebuildFts = oldVersion < 3
+        val rows = if (rebuildFts) db.rawQuery("SELECT payload FROM materials", null)
+            else db.rawQuery("SELECT payload FROM materials WHERE payload LIKE ?", arrayOf("%\"recoveryPartOrigin\"%"))
+        rows.use { cursor ->
+            while (cursor.moveToNext()) {
+                val entry = LibraryEntry(JSONObject(cursor.getString(0)))
+                if (rebuildFts) index(db, entry)
+                indexCollectionPhotoCopy(db, entry)
+            }
+        }
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        mutableTagAliases.value = readTagPolicy(db) ?: TagAliases()
+    }
+
+    private fun createTagPolicy(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS tag_policy(id INTEGER PRIMARY KEY CHECK(id=1), rules TEXT NOT NULL)")
+    }
+
+    private fun readTagPolicy(db: SQLiteDatabase): TagAliases? =
+        db.rawQuery("SELECT rules FROM tag_policy WHERE id=1", null).use { cursor ->
+            if (cursor.moveToFirst()) TagAliases.fromJson(JSONObject(cursor.getString(0))) else null
+        }
+
+    private fun writeTagPolicy(db: SQLiteDatabase, value: TagAliases) {
+        val rules = value.toJson()
+        TagAliases.fromJson(rules)
+        db.insertWithOnConflict("tag_policy", null, ContentValues().apply {
+            put("id", 1)
+            put("rules", rules.toString())
+        }, SQLiteDatabase.CONFLICT_REPLACE).also { check(it == 1L) { "Не удалось сохранить правила тегов" } }
+    }
+
+    private fun createCollectionIndexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS collection_members_by_material ON collection_members(material_id, collection_id)")
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS collection_photo_copies(
+                material_id TEXT PRIMARY KEY NOT NULL,
+                source_material_id TEXT NOT NULL,
+                source_attachment_id TEXT NOT NULL,
+                content_sha TEXT NOT NULL
+            )
+        """.trimIndent())
+        db.execSQL("""
+            CREATE INDEX IF NOT EXISTS collection_photo_copies_by_source
+            ON collection_photo_copies(source_material_id, material_id, source_attachment_id, content_sha)
+        """.trimIndent())
+    }
+
+    @Synchronized fun refresh() {
+        val rows = readableDatabase.rawQuery("SELECT rowid,payload FROM materials WHERE deleted=0", null).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.getLong(0) to LibraryEntry(JSONObject(cursor.getString(1))))
+            }
+        }
+        catalogRowOrder.clear()
+        rows.forEach { (row, entry) -> catalogRowOrder[entry.id] = row }
+        mutable.value = rows.map { it.second }.sortedWith(catalogOrder)
+        hasCatalogSnapshot = true
+        refreshCollections()
+    }
+
+    /** Writers sharing this project store call this only after their outer transaction commits. */
+    private fun refreshMaterials(ids: Collection<String>, membershipMayHaveChanged: Boolean = false) {
+        if (ids.isEmpty()) return
+        val db = readableDatabase
+        if (db.inTransaction()) return
+        if (!hasCatalogSnapshot) {
+            refresh()
+            return
+        }
+        val changed = ids.associateWith { id ->
+            db.rawQuery("SELECT rowid,payload FROM materials WHERE id=? AND deleted=0", arrayOf(id)).use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    catalogRowOrder.remove(id)
+                    null
+                } else {
+                    catalogRowOrder[id] = cursor.getLong(0)
+                    LibraryEntry(JSONObject(cursor.getString(1)))
+                }
+            }
+        }
+        val previous = mutable.value
+        val remaining = changed.keys.toMutableSet()
+        var orderChanged = false
+        val next = buildList {
+            for (entry in previous) {
+                if (!remaining.remove(entry.id)) {
+                    add(entry)
+                } else {
+                    val current = changed[entry.id]
+                    if (current != null) {
+                        orderChanged = orderChanged || current.savedAt != entry.savedAt
+                        add(current)
+                    }
+                }
+            }
+            remaining.mapNotNullTo(this) { changed[it] }
+        }
+        val currentCollections = collections.value
+        val manualChanges = if (currentCollections.any { it.settings.rule == null }) changed.mapNotNull { (id, entry) ->
+            if (entry == null || (!membershipMayHaveChanged && id !in remaining)) null
+            else id to collectionsFor(id)
+        }.toMap() else emptyMap()
+        mutable.value = if (orderChanged || remaining.any { changed[it] != null }) next.sortedWith(catalogOrder) else next
+        collections.value = currentCollections.map { collection ->
+            val rule = collection.settings.rule
+            var members: MutableSet<String>? = null
+            for ((id, entry) in changed) {
+                val wasMember = id in collection.visibleMembers
+                val isMember = when {
+                    entry == null -> false
+                    rule != null -> rule.matches(entry, tagAliases.value)
+                    else -> manualChanges[id]?.contains(collection.id) ?: wasMember
+                }
+                if (isMember == wasMember) continue
+                val updated = members ?: collection.visibleMembers.toMutableSet().also { members = it }
+                if (isMember) updated.add(id) else updated.remove(id)
+            }
+            members?.let { collection.copy(count = it.size, visibleMembers = it) } ?: collection
+        }
+    }
+
+    private fun refreshCollections() {
+        if (!hasCatalogSnapshot) {
+            refresh()
+            return
+        }
+        val manual = readableDatabase.rawQuery("SELECT collection_id, material_id FROM collection_members", null).use { cursor ->
+            val result = mutableMapOf<String, MutableSet<String>>()
+            while (cursor.moveToNext()) result.getOrPut(cursor.getString(0), ::hashSetOf).add(cursor.getString(1))
+            result
+        }
+        val active = entries.value
+        val activeIds = active.mapTo(hashSetOf(), LibraryEntry::id)
+        collections.value = collectionRecords().map { collection ->
+            val matchIds = collection.settings.rule?.let { rule ->
+                active.asSequence().filter { rule.matches(it, tagAliases.value) }.map(LibraryEntry::id).toSet()
+            } ?: manual[collection.id].orEmpty().intersect(activeIds)
+            collection.copy(count = matchIds.size, visibleMembers = matchIds)
+        }.sortedWith(collectionOrder)
+    }
+
+    private fun collectionRecords(): List<LibraryCollection> = readableDatabase.rawQuery(
+        "SELECT id,name,cover,settings FROM collections", null,
+    ).use { cursor -> buildList {
+        while (cursor.moveToNext()) add(LibraryCollection(cursor.getString(0), cursor.getString(1), 0,
+            CollectionCover.parse(cursor.getString(2)), CollectionSettings.parse(cursor.getString(3))))
+    } }
+
+    fun collectionCoverFile(cover: CollectionCover): File? = cover.photoSha.takeIf(collectionCoverDigest::matches)
+        ?.let { mediaRoot.resolve(it).takeIf(File::isFile) }
+
+    @Synchronized fun setCollectionCover(id: String, cover: CollectionCover, preparedPhoto: File? = null) {
+        val db = writableDatabase
+        check(db.rawQuery("SELECT 1 FROM collections WHERE id=?", arrayOf(id)).use { it.moveToFirst() }) { "Коллекция недоступна" }
+        val next = if (preparedPhoto == null) cover else {
+            require(preparedPhoto.isFile && preparedPhoto.length() in 1L..COLLECTION_COVER_BYTES) { "Обложка недоступна" }
+            val digest = hash(preparedPhoto)
+            val target = mediaRoot.resolve(digest)
+            if (target.isFile) require(hash(target) == digest) { "Сохранённая обложка повреждена" }
+            else {
+                val stage = File.createTempFile(".cover-", ".jpg", mediaRoot)
+                try {
+                    preparedPhoto.copyTo(stage, overwrite = true)
+                    require(hash(stage) == digest && stage.renameTo(target)) { "Не удалось сохранить обложку" }
+                } finally { stage.delete() }
+            }
+            cover.copy(photoSha = digest)
+        }
+        require(next.photoSha.isEmpty() || collectionCoverFile(next) != null) { "Обложка недоступна" }
+        val values = ContentValues().apply { put("cover", next.encode()) }
+        check(db.update("collections", values, "id=?", arrayOf(id)) == 1) { "Коллекция недоступна" }
+        refreshCollections()
+    }
+    @Synchronized fun find(id: String): LibraryEntry? = readableDatabase.rawQuery("SELECT payload FROM materials WHERE id=? AND deleted=0", arrayOf(id)).use { if (it.moveToFirst()) LibraryEntry(JSONObject(it.getString(0))) else null }
+    fun localFile(attachment: JSONObject): File? {
+        val sha = attachment.text("sha256").lowercase()
+        if (!sha.matches(Regex("[a-f0-9]{64}"))) return null
+        return File(mediaRoot, sha).takeIf { it.isFile }
+    }
+    @Synchronized fun upsert(entry: LibraryEntry, onlyNew: Boolean = false): Boolean {
+        val db = writableDatabase; val normalized = entry.url.takeIf { it.isNotBlank() }?.let { canonicalUrl(it) }
+        val nested=db.inTransaction()
+        db.beginTransaction()
+        try {
+            val exists = if (normalized == null) {
+                db.rawQuery("SELECT id FROM materials WHERE id=?", arrayOf(entry.id)).use { it.moveToFirst() }
+            } else {
+                db.rawQuery("SELECT id FROM materials WHERE id=? OR url=?", arrayOf(entry.id, normalized))
+                    .use { it.moveToFirst() }
+            }
+            if (onlyNew && (exists || normalized?.let(::findLegacyX) != null)) { db.setTransactionSuccessful(); return false }
+            val values = ContentValues().apply { put("id", entry.id); if (normalized == null) putNull("url") else put("url", normalized); put("payload", entry.json.toString()); put("deleted", 0) }
+            require(!exists) { "Материал уже существует; используйте явное редактирование" }
+            db.insertOrThrow("materials", null, values)
+            index(db, entry)
+            indexCollectionPhotoCopy(db, entry)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        if (!nested) refreshMaterials(listOf(entry.id))
+        return true
+    }
+    private fun index(db: SQLiteDatabase, e: LibraryEntry) {
+        db.delete("material_fts", "id=?", arrayOf(e.id))
+        val author = e.web?.text("author").orEmpty()
+        db.insertOrThrow("material_fts", null, ContentValues().apply {
+            put("id", e.id)
+            put("title", if (e.hasReaderBodyOverride) e.readerTitle else e.title)
+            put("body", (listOf(e.note, e.source, e.url, author) + e.indexedReaderSearchText() + e.activeSearchScans()).joinToString("\n"))
+            put("topic", listOfNotNull(e.topic, e.topicSection).joinToString(" "))
+            put("tags", e.tags.joinToString(" "))
+        })
+    }
+
+    private fun indexCollectionPhotoCopy(db: SQLiteDatabase, entry: LibraryEntry) {
+        val origin = entry.json.optJSONObject("recoveryPartOrigin")
+        val sourceId = origin?.text("materialId").orEmpty()
+        val attachmentId = origin?.text("attachmentId").orEmpty()
+        val digest = if (entry.collectionOnly && sourceId.isNotBlank() && attachmentId.isNotBlank())
+            entry.content.singleOrNull()?.text("sha256").orEmpty() else ""
+        if (digest.isBlank()) {
+            db.delete("collection_photo_copies", "material_id=?", arrayOf(entry.id))
+        } else db.replaceOrThrow("collection_photo_copies", null, ContentValues().apply {
+            put("material_id", entry.id)
+            put("source_material_id", sourceId)
+            put("source_attachment_id", attachmentId)
+            put("content_sha", digest)
+        })
+    }
+
+    @Synchronized fun edit(id: String, block: (JSONObject) -> Unit) {
+        val e = find(id) ?: return
+        val oldTopic = e.topic
+        val oldSection = e.topicSection
+        block(e.json)
+        if (e.topic != oldTopic && oldSection != null && e.topicSection == null) applyTopicSection(e.json, null, null)
+        e.json.put("recoveryEditedAt",System.currentTimeMillis()); val db = writableDatabase
+        val nested = db.inTransaction()
+        db.beginTransaction()
+        try {
+            db.update("materials", ContentValues().apply { put("payload", e.json.toString()) }, "id=?", arrayOf(id))
+            index(db, e)
+            indexCollectionPhotoCopy(db, e)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        if (!nested) refreshMaterials(listOf(id))
+    }
+    @Synchronized fun attachFiles(id: String, files: List<JSONObject>) {
+        check(find(id) != null) { "Материал больше недоступен" }
+        edit(id) { record ->
+            val attachments = record.optJSONArray("attachments") ?: JSONArray()
+            val byDigest = attachments.objects().associateBy { it.text("sha256") }.toMutableMap()
+            for (file in files) {
+                val digest = file.text("sha256")
+                val existing = byDigest[digest]
+                if (existing == null) {
+                    attachments.put(file)
+                    byDigest[digest] = file
+                } else if (existing.text("role") in setOf("POSTER", "COVER")) {
+                    existing.put("role", "CONTENT")
+                }
+            }
+            record.put("attachments", attachments)
+        }
+    }
+    @Synchronized fun hideMedia(id: String, attachmentId: String) {
+        val entry = checkNotNull(find(id)) { "Материал недоступен" }
+        val asset = entry.visualAttachments.firstOrNull { it.text("id") == attachmentId }
+            ?: return
+        require(asset.text("mimeType").let { it.startsWith("image/") || it.startsWith("video/") })
+        edit(id) { record ->
+            val hidden = record.optJSONArray("recoveryHiddenMedia") ?: JSONArray()
+            val marker = JSONObject().put("id", attachmentId)
+            if (!entry.isCombinedPhotoCarousel) {
+                marker.put("sha256", asset.text("sha256")).put("url", mediaIdentity(asset.text("originUrl")))
+            }
+            record.put("recoveryHiddenMedia", hidden.put(marker))
+        }
+    }
+
+    @Synchronized fun restoreHiddenMedia(id: String) = edit(id) { it.remove("recoveryHiddenMedia") }
+
+    @Synchronized fun collectionsFor(materialId: String): Set<String> =
+        readableDatabase.rawQuery("SELECT collection_id FROM collection_members WHERE material_id=?", arrayOf(materialId))
+            .use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+
+    @Synchronized fun setMaterialTags(id: String, tags: List<String>) {
+        check(find(id) != null) { "Материал больше недоступен" }
+        edit(id) { record -> record.put("tags", JSONArray(cleanTags(tags))).put("recoveryTagsEdited", true) }
+    }
+
+    @Synchronized fun mergeTagsAsAliases(variants: List<String>, target: String) {
+        writableDatabase
+        saveTagAliases(tagAliases.value.merge(variants, target))
+    }
+
+    @Synchronized fun removeTagAliases(target: String) {
+        writableDatabase
+        saveTagAliases(tagAliases.value.unmerge(target))
+    }
+
+    private fun saveTagAliases(value: TagAliases) {
+        writeTagPolicy(writableDatabase, value)
+        mutableTagAliases.value = value
+        refreshCollections()
+    }
+
+    @Synchronized fun setMaterialTopic(id: String, topic: String?) {
+        check(find(id) != null) { "Материал больше недоступен" }
+        edit(id) { record ->
+            record.put("topic", topic?.trim()?.take(100)?.ifBlank { "Без темы" } ?: "Без темы")
+            record.put("recoveryTopicEdited", topic != null)
+            if (topic == null) applyTopicSection(record, null, null)
+        }
+    }
+
+    @Synchronized fun applyLibrarianTopic(id: String, topic: String): Boolean {
+        val entry = find(id) ?: return false
+        val name = topic.trim()
+        if (entry.collectionOnly || entry.topic != "Без темы" || name.isBlank() || name == "Без темы" || name.length > 100) return false
+        setMaterialTopicAndSection(id, name, null)
+        return true
+    }
+
+    @Synchronized fun setMaterialTopicAndSection(id: String, topic: String?, sectionName: String?) =
+        updateMaterialMetadata(id, null, MaterialOrganizationEdit(topic, sectionName))
+
+    @Synchronized fun updateMaterialMetadata(id: String, title: String?, organization: MaterialOrganizationEdit?) {
+        val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
+        if (title == null && organization == null) return
+        require(title == null || title.isNotBlank()) { "Введите название материала" }
+        edit(id) { record ->
+            if (title != null) {
+                if (entry.source == "Instagram" && record.text("recoveryTitleOrigin") != "user") {
+                    record.put("recoverySourceHeading", entry.title)
+                }
+                record.put("title", title).put("recoveryTitleOrigin", "user")
+            }
+            if (organization != null) {
+                val name = organization.topic?.trim()?.take(100)?.ifBlank { "Без темы" } ?: "Без темы"
+                val requested = organization.section?.let(::cleanTopicSectionName)
+                    ?.takeIf { it.isNotBlank() && name != "Без темы" }
+                val section = requested?.let {
+                    topicSections(entries.value, name).firstOrNull { section ->
+                        topicSectionKey(section.name) == topicSectionKey(it)
+                    }?.name ?: it
+                }
+                record.put("topic", name).put("recoveryTopicEdited", organization.topic != null)
+                applyTopicSection(record, name, section)
+            }
+        }
+    }
+
+    @Synchronized
+    fun saveTopicSection(topic: String, title: String, ids: Set<String>, previousName: String? = null): String {
+        val name = cleanTopicSectionName(title)
+        require(topic.isNotBlank() && topic != "Без темы" && name.isNotBlank()) { "Укажите тему и название раздела" }
+        require(ids.isNotEmpty() || previousName != null) { "Выберите материалы для раздела" }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val chosen = ids.map { id ->
+                val entry = checkNotNull(find(id)) { "Один из материалов больше недоступен" }
+                check(entry.topic == topic && !entry.collectionOnly) { "Выбирайте материалы из темы «$topic»" }
+                entry
+            }
+            val previous = previousName?.let(::topicSectionKey)
+            val peers = entries.value.filter { it.topic == topic && !it.collectionOnly }
+            val target = peers.mapNotNull { it.topicSection }.firstOrNull {
+                topicSectionKey(it) == topicSectionKey(name) && topicSectionKey(it) != previous
+            } ?: name
+            if (previous != null) peers.filter { it.id !in ids && it.topicSection?.let(::topicSectionKey) == previous }
+                .forEach { entry -> edit(entry.id) { applyTopicSection(it, null, null) } }
+            chosen.forEach { entry -> edit(entry.id) { applyTopicSection(it, topic, target) } }
+            if (previous != null && (ids.isEmpty() || topicSectionKey(target) != previous || target != previousName)) {
+                val deleted = deletedEntries().map(DeletedMaterial::entry).filter {
+                    it.topic == topic && it.topicSection?.let(::topicSectionKey) == previous
+                }
+                for (entry in deleted) {
+                    applyTopicSection(entry.json, topic, target.takeIf { ids.isNotEmpty() })
+                    entry.json.put("recoveryEditedAt", System.currentTimeMillis())
+                    db.update("materials", ContentValues().apply { put("payload", entry.json.toString()) },
+                        "id=? AND deleted>0", arrayOf(entry.id))
+                }
+            }
+            db.setTransactionSuccessful()
+            return target
+        } finally {
+            db.endTransaction()
+            refresh()
+        }
+    }
+    @Synchronized fun addDerivedMedia(id: String, asset: JSONObject, temp: File): JSONObject {
+        val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
+        var parentId = asset.text("sourceAttachmentId")
+        var parent = entry.attachments.firstOrNull {
+            it.text("id") == parentId && it.text("sha256") == asset.text("sourceSha256")
+        }
+        if (parent == null) {
+            val rendered = entry.visualAttachments.firstOrNull { it.text("id") == parentId && it.text("sha256") == asset.text("sourceSha256") }
+            val variantId = rendered?.text("recoveryRenderedVariantId").orEmpty()
+            parent = entry.attachments.firstOrNull { it.text("id") == variantId && it.text("sha256") == asset.text("sourceSha256") }
+            if (parent != null) { parentId = variantId; asset.put("sourceAttachmentId", variantId) }
+        }
+        check(parent != null && localFile(parent) != null) { "Исходный файл больше недоступен" }
+        val digest = asset.text("sha256")
+        val role = asset.text("role")
+        entry.attachments.firstOrNull {
+            it.text("sha256") == digest && it.text("role") == role && it.text("sourceAttachmentId") == parentId &&
+                it.optLong("sourceTimeMs", -1) == asset.optLong("sourceTimeMs", -1) && localFile(it) != null
+        }?.let { return it }
+        val target = File(mediaRoot, digest)
+        if (target.exists()) check(hash(target) == digest) { "Сохранённый файл повреждён" }
+        else check(temp.renameTo(target)) { "Не удалось сохранить копию" }
+        edit(id) { record ->
+            val attachments = record.optJSONArray("attachments") ?: JSONArray()
+            record.put("attachments", attachments.put(asset))
+        }
+        return asset
+    }
+
+    private fun storedActiveAsset(entry: LibraryEntry, attachmentId: String, sha: String): JSONObject {
+        val rendered = checkNotNull(entry.visualAttachments.firstOrNull {
+            (it.text("id") == attachmentId || it.text("recoveryRenderedVariantId").let { variant -> variant.isNotBlank() && variant == attachmentId }) && it.text("sha256") == sha
+        }) { "Исходный файл изменился" }
+        val storedId = rendered.text("recoveryRenderedVariantId").ifBlank { rendered.text("id") }
+        return checkNotNull(entry.attachments.firstOrNull { it.text("id") == storedId && it.text("sha256") == sha }) { "Исходный файл недоступен" }
+    }
+
+    private fun activeOcrAsset(entry: LibraryEntry, asset: JSONObject): JSONObject {
+        storedActiveAsset(entry,asset.text("id"),asset.text("sha256"))
+        val current = checkNotNull(entry.visualAttachments.firstOrNull {
+            (it.text("id") == asset.text("id") || it.text("recoveryRenderedVariantId").let { variant -> variant.isNotBlank() && variant == asset.text("id") }) &&
+                it.text("sha256") == asset.text("sha256")
+        }) { "Изображение изменилось; повторите распознавание" }
+        val file = checkNotNull(localFile(current)) { "Файл недоступен" }
+        check(hash(file) == current.text("sha256")) { "Исходный файл повреждён" }
+        return current
+    }
+
+    private fun retainOcr(record: JSONObject, attachmentId: String, scan: JSONObject) {
+        val history = record.optJSONObject("recoveryMediaOcrHistory") ?: JSONObject()
+        val key = "$attachmentId:${scan.text("sha256") }"
+        require(history.has(key) || history.length() < 64) { "Слишком много сохранённых версий распознавания" }
+        history.put(key,JSONObject(scan.toString()))
+        record.put("recoveryMediaOcrHistory",history)
+    }
+
+    private fun switchOcr(record: JSONObject, attachmentId: String, previousSha: String, nextSha: String,
+        nextVersionId: String = attachmentId) {
+        val scans = record.optJSONObject("recoveryMediaOcr") ?: JSONObject()
+        scans.optJSONObject(attachmentId)?.takeIf { it.text("sha256") == previousSha }?.let { retainOcr(record,attachmentId,it) }
+        val restored = record.optJSONObject("recoveryMediaOcrHistory")?.optJSONObject("$attachmentId:$nextSha")
+            ?: scans.optJSONObject(nextVersionId)?.takeIf { it.text("sha256") == nextSha }
+        if (restored == null) scans.remove(attachmentId) else scans.put(attachmentId,JSONObject(restored.toString()))
+        record.put("recoveryMediaOcr",scans)
+    }
+
+    @Synchronized fun setReaderBody(id: String, text: String?) {
+        require(text == null || text.length <= 200_000) { "Текст слишком большой" }
+        check(find(id) != null) { "Материал недоступен" }
+        edit(id) { if (text == null) it.remove("recoveryReadingText") else it.put("recoveryReadingText", text) }
+    }
+
+    @Synchronized fun replaceImage(id: String, originalAttachmentId: String, prepared: PreparedImage): JSONObject {
+        val entry = checkNotNull(find(id)) { "Материал недоступен" }
+        val supplied = entry.attachments.firstOrNull { it.text("id") == originalAttachmentId } ?: error("Изображение недоступно")
+        val original = entry.imageReplacementSource(supplied) ?: supplied
+        val current = entry.renderAttachment(original)
+        require(original.text("mimeType").startsWith("image/") && prepared.asset.text("mimeType").startsWith("image/"))
+        val currentFile = checkNotNull(localFile(current)) { "Исходный файл недоступен" }
+        check(hash(currentFile) == current.text("sha256")) { "Исходный файл повреждён" }
+        require(prepared.asset.text("sourceAttachmentId") in setOf(original.text("id"),current.text("recoveryRenderedVariantId").ifBlank { original.text("id") })) { "Копия относится к другому изображению" }
+        require(prepared.file.length() in 1..64L*1024*1024) { "Копия превышает допустимый размер" }
+        require(prepared.asset.text("sourceSha256") == current.text("sha256")) { "Изображение уже изменилось" }
+        require(prepared.file.isFile && hash(prepared.file) == prepared.asset.text("sha256") && prepared.file.length() == prepared.asset.optLong("byteSize")) { "Копия повреждена" }
+        val asset = JSONObject(prepared.asset.toString()).put("role","EDITED").put("recoveryReplacementVariant",true)
+            .put("sourceAttachmentId",current.text("recoveryRenderedVariantId").ifBlank { original.text("id") })
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val stored = addDerivedMedia(id,asset,prepared.file)
+            edit(id) { record ->
+                switchOcr(record,original.text("id"),current.text("sha256"),stored.text("sha256"))
+                val map = record.optJSONObject("recoveryImageReplacements") ?: JSONObject()
+                record.put("recoveryImageReplacements",map.put(original.text("id"),stored.text("id")))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        refreshMaterials(listOf(id))
+        return checkNotNull(find(id)).renderAttachment(original)
+    }
+
+    @Synchronized fun restoreImage(id: String, attachmentId: String) {
+        val entry = checkNotNull(find(id)) { "Материал недоступен" }
+        val selected = entry.attachments.firstOrNull { it.text("id") == attachmentId } ?: error("Изображение недоступно")
+        val original = entry.imageReplacementSource(selected) ?: return
+        activatePhotoVersion(id, original.text("id"), original.text("id"))
+    }
+
+    @Synchronized fun activatePhotoVersion(id: String, originalId: String, versionId: String) {
+        val entry = checkNotNull(find(id)) { "Материал недоступен" }
+        val lineage = PhotoLineage(entry.attachments)
+        val original = checkNotNull(lineage.asset(originalId)?.takeIf {
+            !entry.hidesMedia(it) && lineage.descendsFrom(versionId, it)
+        }) {
+            "Версия относится к другому изображению или уже недоступна"
+        }
+        val next = checkNotNull(lineage.asset(versionId)?.takeUnless(entry::hidesMedia)) { "Версия недоступна" }
+        val file = checkNotNull(localFile(next)) { "Файл версии недоступен" }
+        check(file.length() > 0 && hash(file) == next.text("sha256")) { "Файл версии повреждён" }
+        val current = entry.renderAttachment(original)
+        if (current.text("recoveryRenderedVariantId").ifBlank { originalId } == versionId) return
+        edit(id) { record ->
+            switchOcr(record, originalId, current.text("sha256"), next.text("sha256"), versionId)
+            val replacements = record.optJSONObject("recoveryImageReplacements") ?: JSONObject()
+            if (versionId == originalId) replacements.remove(originalId) else replacements.put(originalId, versionId)
+            record.put("recoveryImageReplacements", replacements)
+        }
+    }
+
+    @Synchronized fun saveMediaOcr(id: String, asset: JSONObject, text: String, region: ImageEdit = ImageEdit(),
+        model: String = "tessdata_best", engine: String = "Tesseract 5.5.1", editedText: String? = null) {
+        val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
+        val active = activeOcrAsset(entry,asset)
+        require(active.text("mimeType").startsWith("image/")) { "Для распознавания нужно изображение" }
+        require(text.length <= 100_000) { "Текст распознавания слишком большой" }
+        edit(id) { record ->
+            val scans = record.optJSONObject("recoveryMediaOcr") ?: JSONObject()
+            val result = JSONObject().put("text", text).put("sha256", asset.text("sha256"))
+                .put("language", "rus+eng").put("engine", engine).put("at", System.currentTimeMillis())
+                .put("model", model)
+            if (region.changed) result.put("region", region.editMetadata())
+            if (editedText != null) {
+                require(editedText.isNotBlank() && editedText.length <= 100_000) { "Проверьте длину текста" }
+                if (editedText != text) result.put("editedText", editedText)
+            } else {
+                scans.optJSONObject(active.text("id"))?.takeIf { it.text("sha256") == asset.text("sha256") }
+                    ?.text("editedText")?.takeIf(String::isNotBlank)?.let { result.put("editedText", it) }
+            }
+            scans.put(active.text("id"), result)
+            retainOcr(record,active.text("id"),result)
+            record.put("recoveryMediaOcr", scans)
+        }
+    }
+
+    @Synchronized fun editMediaOcr(id: String, asset: JSONObject, text: String?) {
+        val entry = checkNotNull(find(id)) { "Материал недоступен" }
+        val active = activeOcrAsset(entry,asset)
+        val scan = checkNotNull(entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(active.text("id"))
+            ?.takeIf { it.text("sha256") == asset.text("sha256") }) { "Результат распознавания недоступен" }
+        require(text == null || text.isNotBlank() && text.length <= 100_000) { "Проверьте длину текста" }
+        if (text == null) scan.remove("editedText") else scan.put("editedText", text)
+        edit(id) { record ->
+            retainOcr(record,active.text("id"),scan)
+            record.getJSONObject("recoveryMediaOcr").put(active.text("id"), scan)
+        }
+    }
+    @Synchronized fun setDeleted(id: String, deleted: Boolean) {
+        val activeImport = if (deleted) find(id)?.takeIf(LibraryEntry::needsImport) else null
+        val values=ContentValues().apply { put("deleted", if (deleted) System.currentTimeMillis() else 0) }
+        if (!deleted) readableDatabase.rawQuery("SELECT payload,deleted FROM materials WHERE id=?", arrayOf(id)).use { cursor ->
+            if (cursor.moveToFirst()) {
+                val record = JSONObject(cursor.getString(0)).put("recoveryEditedAt", System.currentTimeMillis())
+                val entry = LibraryEntry(record)
+                if (cursor.getLong(1) != 0L && entry.needsImport) {
+                    record.put("recoveryImportRevision", entry.importRevision + 1).put("state", "QUEUED")
+                }
+                values.put("payload", record.toString())
+            }
+        }
+        val db = writableDatabase
+        val updated = db.update("materials",values,"id=?",arrayOf(id))
+        if (!db.inTransaction()) {
+            if (updated != 0) refreshMaterials(listOf(id))
+            activeImport?.let { cancelImport(it.id, it.importRevision) }
+            if (!deleted) enqueuePendingImports(listOf(id))
+        }
+    }
+
+    @Synchronized fun deletedEntries(): List<DeletedMaterial> = readableDatabase.rawQuery(
+        "SELECT payload,deleted FROM materials WHERE deleted>0 ORDER BY deleted DESC,id", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(DeletedMaterial(LibraryEntry(JSONObject(cursor.getString(0))), cursor.getLong(1)))
+        }
+    }
+
+    @Synchronized fun restoreDeleted(ids: Set<String>): Int {
+        val restored = mutableSetOf<String>()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in ids) {
+                val deleted = db.rawQuery("SELECT 1 FROM materials WHERE id=? AND deleted>0", arrayOf(id))
+                    .use { it.moveToFirst() }
+                if (deleted) {
+                    setDeleted(id, false)
+                    restored += id
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (restored.isNotEmpty()) {
+            refreshMaterials(restored)
+            enqueuePendingImports(restored)
+        }
+        return restored.size
+    }
+
+    @Synchronized fun cancelPendingImport(id: String): Boolean {
+        val entry = find(id)?.takeIf(LibraryEntry::needsImport) ?: return false
+        edit(id) {
+            it.put("recoveryImportRevision", entry.importRevision + 1).put("state", "CANCELLED").remove("error")
+            recordDownloadOutcome(entry, it, this)
+        }
+        cancelImport(id, entry.importRevision)
+        return true
+    }
+
+    @Synchronized fun requestImportRetry(id: String) {
+        if (markImportRetry(id, includeReady = true)) enqueuePendingImports(listOf(id))
+    }
+
+    @Synchronized fun retryExistingImports(revisions: Map<String, Long>) {
+        if (revisions.isEmpty()) return
+        val queued = mutableSetOf<String>()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            revisions.forEach { (id, revision) ->
+                val entry = find(id) ?: return@forEach
+                if (entry.importRevision == revision && entry.state != "CANCELLED" && entry.hiddenMedia.isEmpty() &&
+                    markImportRetry(entry.id, includeReady = true)) queued += id
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        refreshMaterials(queued)
+    }
+
+    private fun markImportRetry(id: String, includeReady: Boolean): Boolean {
+        val entry = find(id) ?: return false
+        val retryable = entry.state in setOf("PARTIAL", "FAILED", "ERROR") ||
+            includeReady && entry.state in setOf("READY", "CANCELLED")
+        if (entry.url.isBlank() || !retryable) return false
+        edit(id) { it.put("recoveryImportRevision", entry.importRevision + 1).put("state", "QUEUED").remove("error") }
+        return true
+    }
+
+    @Synchronized fun enqueuePendingImports(ids: Collection<String>? = null) {
+        val candidates = if (ids == null) entries.value else ids.mapNotNull(::find)
+        candidates.filter(LibraryEntry::needsImport).forEach { enqueueImport(it.id, it.importRevision) }
+    }
+
+    @Synchronized fun editImport(id: String, revision: Long?, block: (JSONObject) -> Unit): Boolean {
+        val entry = find(id) ?: return false
+        if (revision != null && (!entry.needsImport || entry.importRevision != revision)) return false
+        edit(id) { record ->
+            block(record)
+            recordDownloadOutcome(entry, record, this)
+        }
+        return true
+    }
+
+    @Synchronized fun claimImport(id: String, revision: Long): LibraryEntry? {
+        val claimed = editImport(id, revision) { it.put("state", "PROCESSING").remove("error") }
+        return if (claimed) find(id) else null
+    }
+
+    @Synchronized fun requeueImport(id: String, revision: Long): Boolean {
+        val entry = find(id) ?: return false
+        if (entry.importRevision != revision || entry.state != "PARTIAL") return false
+        edit(id) { it.put("state", "QUEUED") }
+        return true
+    }
+    @Synchronized fun search(query: String): Set<String> {
+        val words = librarySearchTerms(query)
+        if (words.isEmpty()) return entries.value.map { it.id }.toSet()
+        val db = readableDatabase
+        val aliases = tagAliases.value
+        if (aliases.rules.isNotEmpty()) return searchCandidates(words, null, aliases = aliases) {}.map(LibraryEntry::id).toSet()
+        return db.rawQuery("SELECT material_fts.id $activeSearchRows", arrayOf(searchMatchExpression(words)))
+            .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+    }
+
+    fun rankedSearch(query: String, allowedIds: Set<String>? = null, checkCancelled: () -> Unit = {}): List<LibrarySearchHit> {
+        val terms = librarySearchTerms(query)
+        if (terms.isEmpty() || allowedIds?.isEmpty() == true) return emptyList()
+        val aliases = synchronized(this) {
+            readableDatabase
+            tagAliases.value
+        }
+        return rankLibrarySearch(searchCandidates(terms, allowedIds, aliases = aliases, checkCancelled = checkCancelled),
+            terms, tagNames = { aliases.searchable(it.tags) }, checkCancelled = checkCancelled)
+    }
+
+    fun rankedTitlePreview(query: String, allowedIds: Set<String>? = null, limit: Int = 24,
+        checkCancelled: () -> Unit = {}): List<LibrarySearchHit> {
+        val terms = librarySearchTerms(query)
+        if (terms.isEmpty() || limit <= 0 || allowedIds?.isEmpty() == true) return emptyList()
+        return rankLibraryTitlePreview(searchCandidates(terms, allowedIds, titleOnly = true, checkCancelled = checkCancelled),
+            terms, limit, checkCancelled)
+    }
+
+    private fun searchCandidates(terms: List<String>, allowedIds: Set<String>?, titleOnly: Boolean = false,
+        aliases: TagAliases = TagAliases(),
+        checkCancelled: () -> Unit): Sequence<LibraryEntry> {
+        val (catalog, rows) = synchronized(this) {
+            checkCancelled()
+            val db = readableDatabase
+            val snapshot = entries.value.takeIf { hasCatalogSnapshot && !db.inTransaction() }
+            val fields = if (snapshot == null) "material_fts.id, materials.payload" else "material_fts.id"
+            val index = if (titleOnly) "material_fts.title" else "material_fts"
+            val groups = if (titleOnly) emptyList() else terms.map(aliases::keysForSearchWord)
+            if (groups.any { it.isNotEmpty() }) {
+                val entries = snapshot ?: db.rawQuery("SELECT payload FROM materials WHERE deleted=0", null).use { cursor ->
+                    buildList { while (cursor.moveToNext()) { checkCancelled(); add(LibraryEntry(JSONObject(cursor.getString(0)))) } }
+                }
+                val matchesByWord = terms.map { word ->
+                    db.rawQuery("SELECT material_fts.id ${searchRows(index)}", arrayOf(searchMatchExpression(listOf(word)))).use { cursor ->
+                        buildSet { while (cursor.moveToNext()) { checkCancelled(); add(cursor.getString(0)) } }
+                    }
+                }
+                return entries.asSequence().filter { entry ->
+                    checkCancelled()
+                    if (allowedIds != null && entry.id !in allowedIds) return@filter false
+                    val keys = entry.tags.mapTo(hashSetOf()) { tagKey(aliases.canonical(it)) }
+                    terms.indices.all { entry.id in matchesByWord[it] || keys.any(groups[it]::contains) }
+                }
+            }
+            val matches = db.rawQuery("SELECT $fields ${searchRows(index)}", arrayOf(searchMatchExpression(terms))).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        checkCancelled()
+                        val id = cursor.getString(0)
+                        if (allowedIds == null || id in allowedIds) add(if (snapshot == null) cursor.getString(1) else id)
+                    }
+                }
+            }
+            snapshot to matches
+        }
+        // The IDs and the published entry list describe the same committed state. No payloads need
+        // to be copied or parsed for a loaded catalog. Inside a transaction, read uncommitted rows directly.
+        return when {
+            rows.isEmpty() -> emptySequence()
+            catalog == null -> rows.asSequence().map { LibraryEntry(JSONObject(it)) }
+            else -> {
+                val ids = rows.toHashSet()
+                catalog.asSequence().filter { entry ->
+                    checkCancelled()
+                    entry.id in ids
+                }
+            }
+        }
+    }
+
+    private val activeSearchRows: String
+        get() = searchRows("material_fts")
+
+    private fun searchRows(index: String) = "FROM material_fts JOIN materials ON materials.id=material_fts.id " +
+        "WHERE $index MATCH ? AND materials.deleted=0"
+    @Synchronized
+    fun saveLinks(links: List<String>, topic: String? = null, tags: List<String> = emptyList(), sharedText: String = "",
+        collectionId: String? = null, newCollectionName: String? = null, retryIncomplete: Boolean = false,
+        collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null): List<String> {
+        require(links.size in 1..MAX_LINKS_PER_SAVE) { "Можно сохранить до $MAX_LINKS_PER_SAVE ссылок за раз" }
+        val caption = sharedText.take(32_000).trim().takeIf { text ->
+            val payloadLink = importLinksFromText(text).singleOrNull()
+            links.size == 1 && payloadLink != null && canonicalUrl(payloadLink) == canonicalUrl(links.single())
+        }.orEmpty()
+        val db = writableDatabase
+        db.beginTransaction()
+        val ids = try {
+            val target = collectionId ?: newCollectionName?.let(::resolveCollection)
+                ?: if (generalCollection && collectionIds.isEmpty()) generalCollectionId() else null
+            val targets = collectionIds + listOfNotNull(target)
+            val ids = links.map { saveLink(it, topic, cleanTags(tags), caption) }.distinct()
+            if (topicSection != null) ids.forEach { id -> edit(id) { applyTopicSection(it, topic, topicSection) } }
+            ids.forEach { id -> targets.forEach { setMembership(it, id, true) } }
+            if (retryIncomplete) ids.forEach { markImportRetry(it, includeReady = false) }
+            db.setTransactionSuccessful()
+            ids
+        } finally {
+            db.endTransaction()
+        }
+        if (newCollectionName != null || (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
+        else refreshMaterials(ids, membershipMayHaveChanged = collectionId != null || collectionIds.isNotEmpty())
+        enqueuePendingImports(ids)
+        return ids
+    }
+
+    fun saveUrl(raw: String): String = saveLinks(listOf(raw)).single()
+
+    private fun saveLink(raw: String, topic: String?, tags: List<String>, sharedText: String): String {
+        val normalized = canonicalUrl(raw)
+        val old = readableDatabase.rawQuery("SELECT id,deleted FROM materials WHERE url=?", arrayOf(normalized)).use { c ->
+            if (c.moveToFirst()) c.getString(0) to (c.getLong(1) != 0L) else null
+        } ?: findLegacyInstagram(normalized) ?: findLegacyX(normalized)
+        if (old != null) {
+            val (id, deleted) = old
+            if (deleted) setDeleted(id, false)
+            if (topic != null || tags.isNotEmpty() || sharedText.isNotBlank() || find(id)?.json?.has("recoveryAutoTags") == false) edit(id) { record ->
+                val oldTags = record.optJSONArray("tags")?.strings().orEmpty()
+                val captionAdded = record.text("recoveryShareText").isBlank() && sharedText.isNotBlank()
+                if (captionAdded) record.put("recoveryShareText", sharedText)
+                val entry = LibraryEntry(record)
+                if ((!record.has("recoveryAutoTags") || captionAdded) && !entry.hasReaderBodyOverride) {
+                    record.applyAutomaticOrganization(organizeLink(entry.url, entry.readerTitle, entry.description,
+                        articleText = entry.web?.text("readableText").orEmpty(), sharedCaption = entry.sharedCaption))
+                }
+                if (topic != null) record.put("topic", topic).put("recoveryTopicEdited", true)
+                if (tags.isNotEmpty()) {
+                    record.put("tags", JSONArray(cleanTags(oldTags + tags)))
+                }
+            }
+            return id
+        }
+        val id = UUID.randomUUID().toString()
+        val j = JSONObject().put("id",id).put("sourceUrl",raw.trim()).put("title",when(sourceName(raw)){
+            "Instagram" -> if (instagramPostIdentity(raw)?.first == "reel") "Reel из Instagram" else "Публикация Instagram"
+            "YouTube" -> "Видео YouTube"
+            "X" -> "Публикация X"
+            else -> URI(raw.trim()).host
+        }).put("originalText",raw.trim()).put("recoveryTitleOrigin","fallback").put("note","")
+            .put("topic",topic ?: "Без темы").put("recoveryTopicEdited",topic != null)
+            .put("tags",JSONArray(tags)).put("attachments",JSONArray()).put("savedAt",System.currentTimeMillis()).put("state","QUEUED")
+        if (sharedText.isNotBlank()) j.put("recoveryShareText", sharedText)
+        j.applyAutomaticOrganization(organizeLink(raw.trim(), sharedCaption = LibraryEntry(j).sharedCaption))
+        upsert(LibraryEntry(j)); return id
+    }
+
+    fun savePhotoCarousel(
+        selection: List<CarouselPhotoSelection>,
+        title: String,
+        topic: String?,
+        sectionName: String? = null,
+    ): String = savePhotoCarousel(selection, title, topic, sectionName, ::hash)
+
+    internal fun savePhotoCarousel(
+        selection: List<CarouselPhotoSelection>,
+        title: String,
+        topic: String?,
+        sectionName: String?,
+        digestFile: (File) -> String,
+    ): String {
+        val ordered = selection.toList()
+        require(ordered.size in 2..MaxCarouselPhotos) { "Выберите от 2 до $MaxCarouselPhotos фото" }
+        require(ordered.distinct().size == ordered.size) { "В списке повторяются фото" }
+        val root = mediaRoot.canonicalFile
+        val selectedFiles = synchronized(this) { activeCarouselCandidates(ordered).map(CarouselPhotoCandidate::file) }
+        val verified = selectedFiles.distinct().associateWith { file ->
+            val version = carouselFileVersion(file, root)
+            check(digestFile(file).equals(file.name, ignoreCase = true) && carouselFileVersion(file, root) == version) {
+                "Одно из выбранных фото повреждено или изменилось"
+            }
+            version
+        }
+        return synchronized(this) {
+            val candidates = activeCarouselCandidates(ordered)
+            for (file in candidates.map(CarouselPhotoCandidate::file).distinct()) {
+                check(verified[file] == carouselFileVersion(file, root)) { "Одно из выбранных фото изменилось" }
+            }
+            val attachments = candidates.map { candidate ->
+                val item = candidate.selection
+                val stored = storedActiveAsset(candidate.entry, item.attachmentId, item.sha256)
+                combinedCarouselAttachment(candidate, stored)
+            }
+            val entry = combinedCarouselRecord(title, topic, sectionName, attachments)
+            upsert(entry)
+            entry.id
+        }
+    }
+
+    private fun activeCarouselCandidates(selection: List<CarouselPhotoSelection>): List<CarouselPhotoCandidate> {
+        val sources = selection.map(CarouselPhotoSelection::materialId).distinct().map { materialId ->
+            checkNotNull(find(materialId)) { "Один из исходных материалов больше недоступен" }
+        }
+        val available = carouselPhotoCandidates(sources, this).associateBy(CarouselPhotoCandidate::selection)
+        return selection.map { item ->
+            checkNotNull(available[item]) { "Одно из выбранных фото изменилось или больше недоступно" }
+        }
+    }
+
+    @Synchronized fun saveSharedContent(text: String, attachments: JSONArray, topic: String? = null,
+        tags: List<String> = emptyList(), collectionId: String? = null, newCollectionName: String? = null,
+        collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null): String {
+        val body = text.take(32_000).trim()
+        require(body.isNotBlank() || attachments.length() != 0) { "Добавьте текст или файл" }
+        val id = UUID.randomUUID().toString()
+        val title = body.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
+            ?: attachments.objects().firstOrNull()?.text("displayName")?.takeIf(String::isNotBlank)
+            ?: "Файлы · ${attachments.length()}"
+        val record = JSONObject().put("id", id).put("sourceUrl", "").put("title", title).put("recoverySharedContent", true)
+            .put("note", "").put("originalText", body).put("topic", topic ?: "Без темы")
+            .put("recoveryTopicEdited", topic != null).put("tags", JSONArray(cleanTags(tags)))
+            .put("savedAt", System.currentTimeMillis()).put("attachments", attachments).put("state", "READY")
+        record.applyAutomaticOrganization(organizeLink("", sharedCaption = body))
+        if (topicSection != null) applyTopicSection(record, topic, topicSection)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val target = collectionId ?: newCollectionName?.let(::resolveCollection)
+                ?: if (generalCollection && collectionIds.isEmpty()) generalCollectionId() else null
+            upsert(LibraryEntry(record))
+            (collectionIds + listOfNotNull(target)).forEach { setMembership(it, id, true) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (newCollectionName != null || (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
+        else refreshMaterials(listOf(id))
+        return id
+    }
+
+    private fun resolveCollection(name: String): String =
+        readableDatabase.rawQuery("SELECT id FROM collections WHERE name=?", arrayOf(name.trim())).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: createCollection(name)
+
+    private fun generalCollectionId(): String {
+        val (name, collection) = generalCollectionTarget(collectionRecords())
+        return collection?.id ?: createCollection(name)
+    }
+
+    // Older databases may have stored an Instagram link with an author prefix or without a trailing slash.
+    private fun findLegacyInstagram(normalized: String): Pair<String, Boolean>? {
+        val identity = instagramPostIdentity(normalized) ?: return null
+        return readableDatabase.rawQuery("SELECT id,deleted,url FROM materials WHERE url LIKE ?", arrayOf("%instagram.com/%")).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (instagramPostIdentity(cursor.getString(2)) == identity) return@use cursor.getString(0) to (cursor.getLong(1) != 0L)
+            }
+            null
+        }
+    }
+    private fun findLegacyX(normalized: String): Pair<String, Boolean>? {
+        val id = xPostId(normalized) ?: return null
+        return readableDatabase.rawQuery(
+            "SELECT id,deleted,url FROM materials WHERE url LIKE ? OR url LIKE ? ORDER BY deleted, rowid",
+            arrayOf("%//%x.com/%", "%//%twitter.com/%"),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (xPostId(cursor.getString(2)) == id) return@use cursor.getString(0) to (cursor.getLong(1) != 0L)
+            }
+            null
+        }
+    }
+    @Synchronized fun seedDelivered() {
+        val bundledArchives = app.assets.list("delivery").orEmpty().toSet()
+        for (name in listOf("requested-library.zip", "requested-library-2026-11-23.zip")) {
+            if (name !in bundledArchives) continue
+            val imported = readableDatabase.rawQuery("SELECT 1 FROM receipts WHERE name=?", arrayOf(name)).use { it.moveToFirst() }
+            if (!imported) { app.assets.open("delivery/$name").use { importArchive(it) }; writableDatabase.insertOrThrow("receipts", null, ContentValues().apply { put("name",name) }) }
+        }; refresh()
+    }
+    /** Validate complete archive into bounded staging before changing the database. */
+    @Synchronized fun importArchive(input: InputStream): Int = importArchiveInternal(input,portable=false).visibleImported
+
+    @Synchronized fun importPortableArchive(input: InputStream, keepLocalTagRules: Boolean = false): ArchiveImportReport =
+        importArchiveInternal(input, portable = true, keepLocalTagRules = keepLocalTagRules)
+
+    private fun importArchiveInternal(input: InputStream, portable: Boolean, keepLocalTagRules: Boolean = false): ArchiveImportReport {
+        val stage = File(app.cacheDir, "restore-${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            var total = 0L; var count = 0
+            val stagedFiles = mutableMapOf<String, File>()
+            ZipInputStream(input).use { zip ->
+                while (true) {
+                    val z = zip.nextEntry ?: break
+                    require(++count <= 10000) { "Слишком много файлов" }
+                    val name=z.name
+                    require(!name.contains('\\') && !name.startsWith('/') && name.split('/').none { it==".." || it=="." }) { "Небезопасный путь в архиве" }
+                    if (z.isDirectory) {
+                        require(name == "library-media/" && zip.read() == -1) { "Некорректная папка вложений" }
+                        continue
+                    }
+                    require(name=="library.json" || (name.startsWith("library-media/") && name.removePrefix("library-media/").isNotBlank() && !name.removePrefix("library-media/").contains('/'))) { "Неизвестная структура архива" }
+                    // ZIP names are archive identifiers and may exceed the filesystem's filename limit.
+                    val f = File(stage, count.toString())
+                    require(stagedFiles.putIfAbsent(name, f) == null) { "Повтор пути в архиве" }
+                    f.outputStream().use { total+=copyBounded(zip,it,if(name=="library.json") 16L*1024*1024 else 64L*1024*1024) }
+                    require(total<=512L*1024*1024) { "Архив слишком велик" }
+                }
+            }
+            val manifest = requireNotNull(stagedFiles["library.json"]) { "В архиве отсутствует описание библиотеки" }
+            val root = JSONObject(manifest.readText())
+            require(root.text("format")=="inspira-library" && root.optInt("schemaVersion") in 1..6) { "Нужен поддерживаемый архив материалов Inspira (схема 1–6)" }
+            val archivedTags = if (root.has("recoveryTagAliases")) TagAliases.fromJson(root.opt("recoveryTagAliases")) else null
+            val visibleRecords=strictObjects(root.opt("entries"),"entries").map(::LibraryEntry)
+            val deletedRecords=if(root.has("recoveryDeletedEntries"))strictObjects(root.opt("recoveryDeletedEntries"),"recoveryDeletedEntries")else emptyList()
+            val records=visibleRecords+deletedRecords.map { LibraryEntry(it.getJSONObject("payload")) }
+            records.forEach { sanitizeDownloadHistory(it.json) }
+            val newCollections=if(root.has("recoveryCollections"))strictObjects(root.opt("recoveryCollections"),"recoveryCollections")else emptyList()
+            val members=if(root.has("recoveryMembers"))strictObjects(root.opt("recoveryMembers"),"recoveryMembers")else emptyList()
+            require(newCollections.size<=10000 && newCollections.all { it.text("id").isNotBlank() && it.text("name").isNotBlank() && it.text("name").length<=120 })
+            require(newCollections.map { it.text("id") }.distinct().size == newCollections.size &&
+                newCollections.map { it.text("name") }.distinct().size == newCollections.size) { "В архиве повторяются коллекции" }
+            val archivedCollectionSettings = newCollections.associate { row ->
+                require(!row.has("settings") || row.opt("settings") is String) { "Неверные настройки коллекции" }
+                row.text("id") to CollectionSettings.parse(row.text("settings"))
+            }
+            validateArchiveCollectionParents(archivedCollectionSettings.mapValues { it.value.parentId })
+            require(members.none { archivedCollectionSettings[it.text("collectionId")]?.rule != null }) {
+                "Умная коллекция в архиве не может содержать ручные связи"
+            }
+            require(deletedRecords.all { it.optLong("deletedAt")>0 })
+            require(records.size<=10000 && records.map { it.id }.distinct().size==records.size && records.all { it.id.isNotBlank() }) { "Неверные идентификаторы" }
+            for(e in records) {
+                strictObjects(e.json.opt("attachments"),"attachments")
+                for(key in listOf("id","title","sourceUrl","note","topic","originalText"))require(!e.json.has(key)||e.json.isNull(key)||e.json.opt(key) is String) { "Неверное текстовое поле: $key" }
+                if(e.json.has("tags")) { val value=e.json.opt("tags");require(value is JSONArray && (0 until value.length()).all{value.opt(it) is String}) { "Неверные теги" } }
+            }
+            val copies=mutableMapOf<File,File>()
+            val hashes = mutableMapOf<File, String>()
+            for(e in records) for(a in e.attachments) {
+                val name=a.text("fileName"); require(name.isNotBlank() && !name.contains('/') && !name.contains('\\') && name!="..")
+                val file = requireNotNull(stagedFiles["library-media/$name"]) { "Отсутствует вложение $name" }
+                val sha=a.text("sha256").lowercase();require(sha.matches(Regex("[a-f0-9]{64}")) && hashes.getOrPut(file) { hash(file) } == sha) { "Контрольная сумма вложения не совпала" }
+                require(a.optLong("byteSize",file.length())==file.length()) { "Размер вложения не совпал" }
+                copies[file]=File(mediaRoot,sha)
+            }
+            for (collection in newCollections) {
+                val cover = CollectionCover.parse(collection.text("cover"))
+                if (cover.photoSha.isBlank()) continue
+                val file = stagedFiles["library-media/${cover.archiveFileName}"]
+                require(file != null && file.length() in 1L..COLLECTION_COVER_BYTES &&
+                    hashes.getOrPut(file) { hash(file) } == cover.photoSha) { "Повреждена обложка коллекции" }
+                copies[file] = mediaRoot.resolve(cover.photoSha)
+            }
+            val db=writableDatabase;var added=0
+            var importedCount=0
+            var collectionsImported=0
+            var restoredTagPolicy = false
+            val enrichedTargets=hashSetOf<String>()
+            val historyTargets=hashSetOf<String>()
+            db.beginTransaction()
+            try {
+                if (archivedTags != null) {
+                    val localTags = readTagPolicy(db)
+                    if (localTags == null) {
+                        writeTagPolicy(db, archivedTags)
+                        restoredTagPolicy = true
+                    } else if (localTags.rules != archivedTags.rules && !keepLocalTagRules) {
+                        throw ArchiveMergeConflictException(ArchiveImportReport(conflicts = listOf(
+                            ArchiveMergeConflict("tagPolicy", "", "", "Объединения тегов", listOf("recoveryTagAliases")),
+                        )))
+                    }
+                }
+                val inserted = mutableSetOf<String>()
+                val visibleIds = visibleRecords.mapTo(hashSetOf()) { it.id }
+                val materialMap = mutableMapOf<String, String>()
+                val archivedById = records.associateBy { it.id }
+                fun stored(id: String): Pair<LibraryEntry, Long>? =
+                    db.rawQuery("SELECT payload,deleted FROM materials WHERE id=?", arrayOf(id)).use { cursor ->
+                        if (cursor.moveToFirst()) LibraryEntry(JSONObject(cursor.getString(0))) to cursor.getLong(1) else null
+                    }
+                // Resolve every canonical group first; an alias may precede a safe fresh ID.
+                for (entry in records) if (entry.url.isBlank()) materialMap[entry.id] = entry.id
+                val sourceGroups = records.filter { it.url.isNotBlank() }.groupBy { canonicalUrl(it.url) }
+                for ((normalized, aliases) in sourceGroups) {
+                    val existing = db.rawQuery("SELECT id FROM materials WHERE url=?",arrayOf(normalized)).use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                    val target = existing ?: findLegacyInstagram(normalized)?.first ?: findLegacyX(normalized)?.first
+                        ?: aliases.firstOrNull { stored(it.id) == null }?.id ?: run {
+                        if (portable) throw ArchiveMergeConflictException(ArchiveImportReport(conflicts=aliases.map {
+                            ArchiveMergeConflict("material",it.id,it.id,it.title.take(120),listOf("id","sourceUrl"))
+                        }))
+                        error("Конфликт идентификатора исходника в архиве; текущие данные не изменены")
+                    }
+                    aliases.forEach { materialMap[it.id] = target }
+                }
+                fun isEmptyLink(entry: LibraryEntry): Boolean {
+                    val original = entry.json.text("originalText").trim()
+                    return entry.state != "CANCELLED" && !entry.collectionOnly && entry.attachments.isEmpty() && entry.web == null &&
+                        entry.json.optJSONObject("publication") == null && entry.json.optJSONObject("externalPublication") == null &&
+                        !entry.hasReaderBodyOverride && !entry.json.has("recoveryVideoTranscripts") && entry.sharedCaption.isBlank() &&
+                        (original.isBlank() || original == entry.url.trim())
+                }
+                val contentFields = setOf(
+                    "attachments", "webPublication", "publication", "externalPublication", "originalText", "state", "error",
+                    "recoverySnapshotAttachmentId", "recoveryMediaOcr", "recoveryMediaOcrHistory", "recoveryImageReplacements",
+                    "recoveryReadingText", "recoveryHiddenMedia", "ocr",
+                    POST_PROOFREAD_KEY,
+                    "recoveryImageFraming",
+                    "recoveryVideoTranscripts",
+                )
+                if (portable) {
+                    val conflicts = portableArchiveConflicts(db,records,deletedRecords.mapTo(hashSetOf()) { it.getJSONObject("payload").text("id") },newCollections,materialMap,::isEmptyLink)
+                    if (conflicts.isNotEmpty()) throw ArchiveMergeConflictException(ArchiveImportReport(conflicts=conflicts))
+                }
+                for (entry in records) {
+                    if (entry.id == materialMap.getValue(entry.id) && upsert(entry, true)) {
+                        inserted += entry.id
+                        if (entry.id in visibleIds) added++
+                    }
+                }
+                for (entry in records) {
+                    if (entry.id !in inserted && entry.id in visibleIds && entry.url.isNotBlank()) {
+                        val targetId = materialMap.getValue(entry.id)
+                        val local = stored(targetId)
+                        // Only a genuinely empty active link may receive verified archive content.
+                        // Manual metadata, live local originals, tombstones and reader deletion intent win.
+                        if (local != null && local.second == 0L && isEmptyLink(local.first) &&
+                            canEnrichFromArchive(entry)) {
+                            val record = JSONObject(local.first.json.toString())
+                            val oldText = record.text("originalText")
+                            for (field in contentFields) if (entry.json.has(field)) {
+                                if (field != "originalText" || entry.json.text(field).isNotBlank()) {
+                                    record.put(field, entry.json.get(field))
+                                }
+                            }
+                            if (oldText != record.text("originalText") && !record.has("recoveryStubOriginalText")) {
+                                record.put("recoveryStubOriginalText", oldText)
+                            }
+                            if (!entry.json.has("error") && entry.state == "READY") record.remove("error")
+                            val filled = LibraryEntry(record)
+                            check(db.update("materials", ContentValues().apply { put("payload", record.toString()) }, "id=?", arrayOf(targetId)) == 1)
+                            index(db, filled)
+                            indexCollectionPhotoCopy(db, filled)
+                            enrichedTargets += targetId
+                        }
+                    }
+                }
+                // Only structured sanitized terminal evidence is unioned; local material content stays authoritative.
+                for (entry in records) {
+                    if (entry.id in inserted || entry.url.isBlank()) continue
+                    val targetId=materialMap[entry.id] ?: continue
+                    val local=stored(targetId)?.first ?: continue
+                    if (!runCatching { canonicalUrl(local.url)==canonicalUrl(entry.url) }.getOrDefault(false)) continue
+                    if (mergeDownloadHistory(local.json,entry.json)) {
+                        check(db.update("materials",ContentValues().apply { put("payload",local.json.toString()) },"id=?",arrayOf(targetId)) == 1)
+                        historyTargets += targetId
+                    }
+                }
+                for (fragment in records) {
+                    if (fragment.id !in inserted) continue // Never rewrite an existing user's fragment.
+                    if (remapCarouselPhotoOrigins(fragment, archivedById, materialMap) { stored(it)?.first }) {
+                        check(db.update("materials", ContentValues().apply { put("payload", fragment.json.toString()) },
+                            "id=?", arrayOf(fragment.id)) == 1)
+                        index(db, fragment)
+                    }
+                    val origin = fragment.json.optJSONObject("recoveryPartOrigin") ?: continue
+                    val oldSourceId = origin.text("materialId")
+                    val archivedSource = archivedById[oldSourceId] ?: continue // Historical missing parent remains a snapshot.
+                    val targetId = materialMap[oldSourceId] ?: continue
+                    val target = stored(targetId)?.first ?: continue
+                    fun sourceUrl(entry: LibraryEntry): String = entry.url.ifBlank { entry.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() }
+                    fun sameSourceUrl(first: String, second: String): Boolean = first.isNotBlank() && second.isNotBlank() &&
+                        runCatching { canonicalUrl(first) == canonicalUrl(second) }.getOrDefault(false)
+                    val archivedUrl = sourceUrl(archivedSource)
+                    val targetUrl = sourceUrl(target)
+                    if ((archivedUrl.isNotBlank() || targetUrl.isNotBlank()) && !sameSourceUrl(archivedUrl,targetUrl)) continue
+                    if (origin.text("url").isNotBlank() && !sameSourceUrl(origin.text("url"),archivedUrl)) continue
+                    val next = JSONObject(origin.toString())
+                    val sha = origin.text("sha256")
+                    val attachmentId = origin.text("attachmentId")
+                    if (sha.isNotBlank() && attachmentId.isNotBlank()) {
+                        if (archivedSource.attachments.count { it.text("id") == attachmentId && it.text("sha256").equals(sha,true) } != 1) continue
+                        val exact = target.attachments.filter { it.text("id") == attachmentId && it.text("sha256").equals(sha,true) }
+                        val matched = if (exact.size == 1) exact.single() else if (exact.isEmpty())
+                            target.attachments.filter { it.text("sha256").equals(sha,true) }.singleOrNull() else null
+                        if (matched == null) continue // Ambiguous or unavailable bytes never manufacture provenance.
+                        next.put("attachmentId",matched.text("id"))
+                    } else {
+                        if (sha.isNotBlank() || attachmentId.isNotBlank() || archivedSource.readerBody.isBlank() || archivedSource.readerBody != target.readerBody) continue
+                    }
+                    next.put("materialId",targetId)
+                    if (next.toString() == origin.toString()) continue
+                    if (!fragment.json.has("recoveryPartOriginSnapshot")) {
+                        fragment.json.put("recoveryPartOriginSnapshot", JSONObject(origin.toString()))
+                    }
+                    fragment.json.put("recoveryPartOrigin", next)
+                    check(db.update("materials", ContentValues().apply { put("payload", fragment.json.toString()) }, "id=?", arrayOf(fragment.id)) == 1)
+                    index(db, fragment)
+                    indexCollectionPhotoCopy(db, fragment)
+                }
+                for(item in deletedRecords) {
+                    val payload = item.getJSONObject("payload")
+                    val id=payload.text("id");val deletedAt=item.getLong("deletedAt")
+                    // A duplicate canonical source cannot delete an unrelated row which reused its archive ID.
+                    if (materialMap[id]?.let { it != id } == true) continue
+                    db.rawQuery("SELECT payload,deleted FROM materials WHERE id=?",arrayOf(id)).use { c->if(c.moveToFirst() && (id in inserted || deletedAt>JSONObject(c.getString(0)).optLong("recoveryEditedAt")) && deletedAt>c.getLong(1))db.update("materials",ContentValues().apply{put("deleted",deletedAt)},"id=?",arrayOf(id)) }
+                }
+                val collectionMap = mutableMapOf<String,String>()
+                val resolvedCollectionTargets = hashSetOf<String>()
+                val insertedCollections = mutableSetOf<String>()
+                for (collection in newCollections) {
+                    val candidates = db.rawQuery("SELECT id FROM collections WHERE id=? OR name=?",arrayOf(collection.text("id"),collection.text("name"))).use { cursor ->
+                        buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+                    }
+                    require(candidates.size <= 1) { "Неоднозначное совпадение идентификатора и имени коллекции" }
+                    val target = candidates.singleOrNull() ?: collection.text("id")
+                    require(resolvedCollectionTargets.add(target)) { "Разные коллекции архива совпали с одной локальной коллекцией" }
+                    collectionMap[collection.text("id")] = target
+                    if (candidates.isEmpty()) {
+                        db.insertOrThrow("collections",null,ContentValues().apply {
+                            put("id",target); put("name",collection.text("name"))
+                            put("cover",CollectionCover.parse(collection.text("cover")).encode())
+                            put("settings","")
+                        })
+                        insertedCollections += target
+                    }
+                }
+                collectionsImported=insertedCollections.size
+                // All rows and aliases exist before forward parent references are resolved.
+                for (collection in newCollections) {
+                    val target = collectionMap.getValue(collection.text("id"))
+                    if (target !in insertedCollections) continue // Existing local hierarchy/rules/order always win.
+                    val settings = archivedCollectionSettings.getValue(collection.text("id"))
+                    val parent = settings.parentId?.let { collectionMap.getValue(it) }
+                    val remapped = settings.copy(parentId=parent)
+                    check(db.update("collections",ContentValues().apply { put("settings",remapped.encode()) },"id=?",arrayOf(target)) == 1)
+                }
+                val effectiveSettings = db.rawQuery("SELECT id,settings FROM collections",null).use { cursor ->
+                    buildMap { while (cursor.moveToNext()) put(cursor.getString(0),CollectionSettings.parse(cursor.getString(1))) }
+                }
+                validateArchiveCollectionParents(effectiveSettings.mapValues { it.value.parentId })
+                for (member in members) {
+                    val collectionId = collectionMap[member.text("collectionId")] ?: member.text("collectionId")
+                    val materialId = materialMap[member.text("materialId")] ?: member.text("materialId")
+                    require(effectiveSettings.containsKey(collectionId) && db.rawQuery("SELECT 1 FROM materials WHERE id=?",arrayOf(materialId)).use { it.moveToFirst() }) { "Повреждена связь коллекции" }
+                    // A legacy manual collection may alias a newer local smart collection; do not override its rule.
+                    if (effectiveSettings.getValue(collectionId).rule != null) continue
+                    db.insertWithOnConflict("collection_members",null,ContentValues().apply {
+                        put("collection_id",collectionId); put("material_id",materialId)
+                    },SQLiteDatabase.CONFLICT_IGNORE)
+                }
+                // Validate all pre-existing blobs before publishing any new one. The pool is shared
+                // with other projects and workers, so a transaction must never delete a digest file.
+                val canonicalMediaRoot = mediaRoot.canonicalFile
+                val missing = copies.entries.distinctBy { it.value }.filter { (src, dst) ->
+                    require(dst.canonicalFile == File(canonicalMediaRoot, dst.name)) { "Недопустимое расположение вложения" }
+                    if (!dst.exists()) true
+                    else {
+                        require(dst.isFile && dst.length() == src.length() && hash(dst) == dst.name) {
+                            "Повреждён существующий файл"
+                        }
+                        false
+                    }
+                }
+                for ((src, dst) in missing) {
+                    val temp = File(mediaRoot, ".incoming-${UUID.randomUUID()}")
+                    try {
+                        src.inputStream().use { source ->
+                            java.io.FileOutputStream(temp).use { target ->
+                                copyBounded(source, target, 64L * 1024 * 1024)
+                                target.fd.sync()
+                            }
+                        }
+                        require(temp.renameTo(dst)) { "Не удалось сохранить вложение" }
+                    } finally {
+                        temp.delete()
+                    }
+                }
+                root.optJSONArray("recoveryReceipts")?.strings()?.filter{it in setOf("requested-library.zip","requested-library-2026-11-23.zip")}?.forEach { name->db.insertWithOnConflict("receipts",null,ContentValues().apply{put("name",name)},SQLiteDatabase.CONFLICT_IGNORE) }
+                importedCount=inserted.size
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            if (restoredTagPolicy && archivedTags != null) mutableTagAliases.value = archivedTags
+            refresh()
+            enqueuePendingImports()
+            return ArchiveImportReport(imported=importedCount,visibleImported=added,enriched=enrichedTargets.size,
+                skipped=records.size-importedCount-enrichedTargets.size,historiesMerged=historyTargets.size,
+                collectionsImported=collectionsImported, tagAliasesImported = if (restoredTagPolicy) archivedTags?.rules?.size ?: 0 else 0)
+        } finally { stage.deleteRecursively() }
+    }
+    /** A consistent metadata snapshot; slow immutable-blob validation never holds the Store monitor. */
+    fun prepareArchiveExport(): ArchiveExport {
+        val snapshot = synchronized(this) { captureArchiveExport() }
+        return snapshot.also { it.revalidate() }
+    }
+
+    /** Compatibility entry point. SAF callers should prepare before launching the document picker. */
+    fun exportArchive(out: OutputStream) = prepareArchiveExport().writeTo(out)
+
+    private fun validateArchiveCollectionParents(parents: Map<String,String?>) {
+        val complete = hashSetOf<String>()
+        for (id in parents.keys) {
+            val path = hashSetOf<String>()
+            var current: String? = id
+            while (current != null && current !in complete) {
+                require(parents.containsKey(current)) { "Родительская коллекция отсутствует в архиве" }
+                require(path.add(current)) { "Цикл в иерархии коллекций" }
+                current = parents.getValue(current)
+            }
+            complete.addAll(path)
+        }
+    }
+
+    private fun captureArchiveExport(): ArchiveExport {
+        val db = readableDatabase
+        check(!db.inTransaction()) { "Дождитесь завершения сохранения перед экспортом" }
+        var metadataBytes = 0L
+        fun budget(value: String) {
+            metadataBytes += value.toByteArray(Charsets.UTF_8).size
+            require(metadataBytes <= 16L * 1024 * 1024) { "Описание архива превышает 16 МБ" }
+        }
+        val visible = mutableListOf<LibraryEntry>()
+        val deleted = mutableListOf<JSONObject>()
+        val ids = hashSetOf<String>()
+        val savedCollections = mutableListOf<JSONObject>()
+        val members = mutableListOf<JSONObject>()
+        val receipts = mutableListOf<String>()
+        val exportedTagPolicy: JSONObject?
+        db.beginTransaction()
+        try {
+            exportedTagPolicy = readTagPolicy(db)?.toJson()
+            exportedTagPolicy?.let { budget(it.toString()) }
+            db.rawQuery("SELECT id,payload,deleted FROM materials",null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    require(ids.size < 10000) { "В архиве более 10000 материалов" }
+                    val payload = cursor.getString(1)
+                    budget(payload)
+                    val entry = LibraryEntry(JSONObject(payload))
+                    sanitizeDownloadHistory(entry.json)
+                    require(entry.id.isNotBlank() && entry.id == cursor.getString(0) && ids.add(entry.id)) { "Неверный идентификатор материала" }
+                    strictObjects(entry.json.opt("attachments"),"attachments")
+                    for (key in listOf("id","title","sourceUrl","note","topic","originalText")) {
+                        require(!entry.json.has(key) || entry.json.isNull(key) || entry.json.opt(key) is String) { "Неверное текстовое поле: $key" }
+                    }
+                    if (entry.json.has("tags")) {
+                        val tags = entry.json.opt("tags")
+                        require(tags is JSONArray && (0 until tags.length()).all { tags.opt(it) is String }) { "Неверные теги" }
+                    }
+                    val deletedAt = cursor.getLong(2)
+                    require(deletedAt >= 0) { "Неверная отметка удаления" }
+                    if (deletedAt == 0L) visible += entry
+                    else deleted += JSONObject().put("payload",entry.json).put("deletedAt",deletedAt)
+                }
+            }
+            db.rawQuery("SELECT id,name,cover,settings FROM collections",null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    require(savedCollections.size < 10000) { "В архиве более 10000 коллекций" }
+                    val row = JSONObject().put("id",cursor.getString(0)).put("name",cursor.getString(1))
+                    cursor.getString(2).takeIf(String::isNotBlank)?.let { row.put("cover", it) }
+                    val settings = cursor.getString(3)
+                    CollectionSettings.parse(settings)
+                    settings.takeIf(String::isNotBlank)?.let { row.put("settings",it) }
+                    require(row.text("id").isNotBlank() && row.text("name").isNotBlank() && row.text("name").length <= 120) { "Неверная коллекция" }
+                    budget(row.toString()); savedCollections += row
+                }
+            }
+            val settingsById = savedCollections.associate { it.text("id") to CollectionSettings.parse(it.text("settings")) }
+            validateArchiveCollectionParents(settingsById.mapValues { it.value.parentId })
+            val collectionIds = settingsById.keys
+            db.rawQuery("SELECT collection_id,material_id FROM collection_members",null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val row = JSONObject().put("collectionId",cursor.getString(0)).put("materialId",cursor.getString(1))
+                    require(row.text("collectionId") in collectionIds && row.text("materialId") in ids) { "Повреждена связь коллекции" }
+                    require(settingsById.getValue(row.text("collectionId")).rule == null) { "Умная коллекция содержит ручные связи" }
+                    budget(row.toString()); members += row
+                }
+            }
+            db.rawQuery("SELECT name FROM receipts",null).use { cursor ->
+                while (cursor.moveToNext()) { val name = cursor.getString(0); budget(name); receipts += name }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        val all = visible + deleted.map { LibraryEntry(it.getJSONObject("payload")) }
+        val files = linkedMapOf<String,ArchiveBlob>()
+        val namesByDigest = mutableMapOf<String,String>()
+        val canonicalRoot = mediaRoot.canonicalFile
+        for (row in savedCollections) {
+            val cover = CollectionCover.parse(row.text("cover"))
+            if (cover.photoSha.isBlank()) continue
+            val file = checkNotNull(collectionCoverFile(cover)) { "Нет обложки коллекции" }
+            require(file.canonicalFile.parentFile == canonicalRoot && file.length() in 1L..COLLECTION_COVER_BYTES) { "Повреждена обложка коллекции" }
+            files[cover.archiveFileName] = ArchiveBlob(cover.archiveFileName, file, cover.photoSha, file.length())
+            namesByDigest[cover.photoSha] = cover.archiveFileName
+            require(files.size + 1 <= 10000) { "В архиве более 10000 файлов" }
+        }
+        for (entry in all) for (asset in entry.attachments) {
+            val file = localFile(asset) ?: error("Нет вложения: ${asset.text("fileName")}")
+            require(file.canonicalFile.parentFile == canonicalRoot) { "Недопустимое расположение вложения" }
+            val bytes = file.length()
+            require(bytes <= 64L * 1024 * 1024 && bytes == asset.optLong("byteSize",bytes)) { "Размер вложения изменился или превышает 64 МБ" }
+            val name = asset.text("fileName")
+            require(name.isNotBlank() && name !in setOf(".","..") && !name.contains('/') && !name.contains('\\') && !name.contains('\u0000')) { "Недопустимое имя вложения" }
+            var archiveName = namesByDigest[file.name] ?: name
+            while (files[archiveName]?.let { it.sha256 != file.name } == true) archiveName = "${file.name}-$archiveName"
+            require(("library-media/$archiveName").toByteArray(Charsets.UTF_8).size <= 65535) { "Слишком длинное имя вложения" }
+            if (archiveName != name) asset.put("fileName",archiveName)
+            files[archiveName] = ArchiveBlob(archiveName,file,file.name,bytes)
+            namesByDigest[file.name] = archiveName
+            require(files.size + 1 <= 10000) { "В архиве более 10000 файлов" }
+        }
+        val doc = JSONObject().put("format","inspira-library").put("schemaVersion",6).put("exportedAt",System.currentTimeMillis())
+            .put("entries",JSONArray(visible.sortedByDescending { it.savedAt }.map { it.json }))
+            .put("recoveryDeletedEntries",JSONArray(deleted)).put("recoveryCollections",JSONArray(savedCollections))
+            .put("recoveryMembers",JSONArray(members)).put("recoveryReceipts",JSONArray(receipts))
+        exportedTagPolicy?.let { doc.put("recoveryTagAliases", it) }
+        val bytes = doc.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= 16 * 1024 * 1024 && files.values.sumOf { it.bytes } + bytes.size <= 512L * 1024 * 1024) {
+            "Библиотека превышает лимиты восстановления этой проверочной версии (512 МБ суммарно, 64 МБ на файл). Архив не создан."
+        }
+        return ArchiveExport(bytes,files.values.toList())
+    }
+
+    internal data class ArchiveBlob(val name: String, val file: File, val sha256: String, val bytes: Long)
+
+    /** Metadata and references are private and immutable; stored content-addressed blobs have no GC writer. */
+    class ArchiveExport internal constructor(private val manifest: ByteArray, private val files: List<ArchiveBlob>) {
+        fun revalidate() { files.forEach { transfer(it,null) } }
+
+        fun writeTo(openDestination: () -> OutputStream) {
+            revalidate()
+            writeValidated(openDestination())
+        }
+
+        fun writeTo(out: OutputStream) {
+            revalidate()
+            writeValidated(out)
+        }
+
+        private fun writeValidated(out: OutputStream) {
+            ZipOutputStream(out).use { zip ->
+                zip.putNextEntry(ZipEntry("library.json")); zip.write(manifest); zip.closeEntry()
+                files.forEach { blob ->
+                    zip.putNextEntry(ZipEntry("library-media/${blob.name}"))
+                    transfer(blob,zip)
+                    zip.closeEntry()
+                }
+            }
+        }
+
+        /** Even an unexpected external mutation cannot cause an unbounded read or silent success. */
+        private fun transfer(blob: ArchiveBlob, output: OutputStream?) {
+            require(blob.file.isFile && blob.file.length() == blob.bytes) { "Вложение изменилось после подготовки архива" }
+            val digest = MessageDigest.getInstance("SHA-256")
+            var copied = 0L
+            blob.file.inputStream().use { input ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    check(count > 0) { "Нет прогресса чтения вложения" }
+                    require(count <= blob.bytes - copied) { "Вложение изменилось после подготовки архива" }
+                    digest.update(buffer,0,count); output?.write(buffer,0,count); copied += count
+                }
+            }
+            val actual = digest.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
+            require(copied == blob.bytes && actual == blob.sha256) { "Вложение повреждено или изменилось после подготовки архива" }
+        }
+    }
+
+    @Synchronized fun savePartToCollection(
+        sourceId: String,
+        part: PostPart,
+        collectionId: String?,
+        newCollectionName: String? = null,
+    ): String {
+        val source = checkNotNull(find(sourceId)) { "Исходный материал недоступен" }
+        require((collectionId == null) != (newCollectionName == null))
+        val db = writableDatabase
+        val nested = db.inTransaction()
+        db.beginTransaction()
+        try {
+            val target = collectionId ?: createCollection(checkNotNull(newCollectionName))
+            requireManualCollection(target)
+            val id = UUID.randomUUID().toString()
+            val origin = JSONObject().put("materialId", sourceId)
+                .put("url", source.url.ifBlank { source.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() })
+            val record = JSONObject().put("id", id).put("recoveryPartKind", part.label)
+                .put("state", "READY").put("savedAt", System.currentTimeMillis())
+                .put("attachments", JSONArray()).put("recoveryPartOrigin", origin)
+            val sourceAsset = when (part) {
+                is PostPart.Media -> part.prepared?.asset?.let { item ->
+                    storedActiveAsset(source,item.text("sourceAttachmentId"),item.text("sourceSha256"))
+                } ?: storedActiveAsset(source,part.asset.text("id"),part.asset.text("sha256"))
+                is PostPart.Text -> part.source?.let { storedActiveAsset(source,it.text("id"),it.text("sha256")) }
+            }
+            if (sourceAsset != null) {
+                require(source.attachments.any {
+                    it.text("id") == sourceAsset.text("id") && it.text("sha256") == sourceAsset.text("sha256")
+                }) { "Исходный файл недоступен" }
+                origin.put("attachmentId", sourceAsset.text("id")).put("sha256", sourceAsset.text("sha256"))
+            }
+            when (part) {
+                is PostPart.Text -> {
+                    require(part.body.isNotBlank()) { "Текст пуст" }
+                    record.put("title", part.label).put("originalText", part.body)
+                    if (part.blocks.isNotEmpty()) record.put("webPublication",
+                        JSONObject().put("readerBlocks", JSONArray(part.blocks)))
+                }
+                is PostPart.Media -> {
+                    val file = partFile(this, part)
+                    val attachment = JSONObject(part.asset.toString())
+                    attachment.remove("recoveryReplacementVariant")
+                    attachment.remove("recoveryRenderedVariantId")
+                    attachment.remove("recoveryOriginalSha256")
+                    if (part.prepared != null) {
+                        attachment.put("sourceAttachmentId",checkNotNull(sourceAsset).text("id"))
+                    }
+                    if (part.prepared != null) {
+                        val blob = File(mediaRoot, attachment.text("sha256"))
+                        if (blob.exists()) check(hash(blob) == blob.name) { "Сохранённый файл повреждён" }
+                        else check(file.renameTo(blob)) { "Не удалось сохранить копию" }
+                    }
+                    val name = attachment.text("fileName").ifBlank { attachment.text("sha256") }
+                    record.put("title", attachment.text("displayName").takeIf {
+                        it.isNotBlank() && !it.startsWith(attachment.text("sha256"))
+                    } ?: part.label)
+                    attachment.put("fileName", name).put("id", UUID.randomUUID().toString()).put("role", "CONTENT")
+                    record.getJSONArray("attachments").put(attachment)
+                }
+            }
+            upsert(LibraryEntry(record))
+            db.insertOrThrow("collection_members", null, ContentValues().apply {
+                put("collection_id", target)
+                put("material_id", id)
+            })
+            db.setTransactionSuccessful()
+            return id
+        } finally {
+            db.endTransaction()
+            if (!nested) refresh()
+        }
+    }
+
+    private data class CollectionPhotoKey(val attachmentId: String, val digest: String)
+
+    private fun collectionPhotoKey(asset: JSONObject) = CollectionPhotoKey(
+        asset.text("recoveryRenderedVariantId").ifBlank { asset.text("id") },
+        asset.text("sha256"),
+    )
+
+    private fun collectionPhotoCopies(sourceId: String, collectionId: String? = null): Map<String, Map<CollectionPhotoKey, String>> {
+        val targetClause = if (collectionId == null) "" else "AND members.collection_id = ?"
+        val args = if (collectionId == null) arrayOf(sourceId) else arrayOf(sourceId, collectionId)
+        return readableDatabase.rawQuery("""
+            SELECT members.collection_id, copy.source_attachment_id, copy.content_sha, copy.material_id
+            FROM collection_photo_copies copy
+            JOIN collection_members members ON members.material_id = copy.material_id
+            JOIN materials item ON item.id = copy.material_id AND item.deleted = 0
+            JOIN collections ON collections.id = members.collection_id
+            WHERE copy.source_material_id = ? $targetClause
+            ORDER BY copy.material_id
+        """.trimIndent(), args).use { cursor ->
+            val copiesByCollection = mutableMapOf<String, MutableMap<CollectionPhotoKey, String>>()
+            while (cursor.moveToNext()) {
+                val collection = copiesByCollection.getOrPut(cursor.getString(0)) { mutableMapOf() }
+                val key = CollectionPhotoKey(cursor.getString(1), cursor.getString(2))
+                collection.putIfAbsent(key, cursor.getString(3))
+            }
+            copiesByCollection
+        }
+    }
+
+    @Synchronized fun collectionsWithAllPhotos(id: String): Set<String> {
+        val source = find(id) ?: return emptySet()
+        val photos = source.collectionPhotos.mapTo(hashSetOf(), ::collectionPhotoKey)
+        if (photos.isEmpty()) return emptySet()
+        return collectionPhotoCopies(id).filterValues { it.keys.containsAll(photos) }.keys
+    }
+
+    @Synchronized fun savePhotosToCollection(sourceId: String, collectionId: String?, newCollectionName: String? = null): List<String> {
+        require((collectionId == null) != (newCollectionName == null))
+        val source = checkNotNull(find(sourceId)) { "Материал недоступен" }
+        val photos = source.collectionPhotos
+        require(photos.isNotEmpty()) { "Нет фотографий" }
+        photos.forEach { asset ->
+            val file = checkNotNull(localFile(asset)) { "Фотография недоступна" }
+            check(hash(file) == asset.text("sha256")) { "Фотография повреждена" }
+        }
+        val db = writableDatabase
+        val nested = db.inTransaction()
+        var changed = false
+        var committed = false
+        db.beginTransaction()
+        try {
+            val target = collectionId ?: createCollection(checkNotNull(newCollectionName))
+            requireManualCollection(target)
+            val existing = collectionPhotoCopies(sourceId, target)[target].orEmpty().toMutableMap()
+            val result = photos.map { asset ->
+                existing.getOrPut(collectionPhotoKey(asset)) {
+                    savePartToCollection(sourceId, PostPart.Media(asset), target).also { changed = true }
+                }
+            }
+            db.setTransactionSuccessful()
+            changed = changed || collectionId == null
+            committed = true
+            return result
+        } finally {
+            db.endTransaction()
+            if (committed && changed && !nested) refresh()
+        }
+    }
+
+    @Synchronized fun createCollection(name: String, materialId: String? = null, parentId: String? = null,
+        rule: CollectionRule? = null, selectedCollections: Set<String> = emptySet(), shownCollections: Set<String> = emptySet()): String {
+        require(name.trim().isNotBlank() && name.length <= 120) { "Введите название до 120 символов" }
+        require(materialId == null || materialExists(materialId)) { "Материал недоступен" }
+        require(materialId == null || rule == null) { "Умная коллекция заполняется по правилам" }
+        parentId?.let(::requireCollectionSettings)
+        val settings = CollectionSettings.parse(CollectionSettings(parentId = parentId, rule = rule).encode())
+        val id = UUID.randomUUID().toString()
+        val db = writableDatabase
+        val nested = db.inTransaction()
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("collections", null, ContentValues().apply {
+                put("id", id); put("name", name.trim()); put("settings", settings.encode())
+            })
+            if (materialId != null) db.insertOrThrow("collection_members", null, ContentValues().apply {
+                put("collection_id", id)
+                put("material_id", materialId)
+            })
+            if (materialId != null && shownCollections.isNotEmpty()) {
+                setMaterialCollections(materialId, selectedCollections, shownCollections)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (!nested) refreshCollections()
+        return id
+    }
+
+    private fun requireCollectionSettings(id: String): CollectionSettings = readableDatabase.rawQuery(
+        "SELECT settings FROM collections WHERE id=?", arrayOf(id),
+    ).use { cursor ->
+        check(cursor.moveToFirst()) { "Коллекция недоступна" }
+        CollectionSettings.parse(cursor.getString(0))
+    }
+
+    private fun requireManualCollection(id: String) {
+        require(requireCollectionSettings(id).rule == null) { "Умная коллекция заполняется по правилам" }
+    }
+
+    private fun updateCollectionSettings(id: String, settings: CollectionSettings) {
+        check(writableDatabase.update("collections", ContentValues().apply { put("settings", settings.encode()) },
+            "id=?", arrayOf(id)) == 1) { "Коллекция недоступна" }
+    }
+
+    @Synchronized fun setCollectionPinned(id: String, pinned: Boolean) {
+        val settings = requireCollectionSettings(id)
+        updateCollectionSettings(id, settings.copy(pinned = pinned, position = 0))
+        refreshCollections()
+    }
+
+    @Synchronized fun setCollectionRule(id: String, rule: CollectionRule) {
+        val settings = requireCollectionSettings(id)
+        require(settings.rule != null) { "Правила доступны для умных коллекций" }
+        updateCollectionSettings(id, settings.copy(rule = CollectionRule.parse(rule.toJson())))
+        refreshCollections()
+    }
+
+    @Synchronized fun setCollectionParent(id: String, parentId: String?) {
+        val all = collectionRecords().associateBy(LibraryCollection::id)
+        val current = checkNotNull(all[id]) { "Коллекция недоступна" }
+        val visited = mutableSetOf(id)
+        var ancestor = parentId
+        while (ancestor != null) {
+            require(visited.add(ancestor)) { "Нельзя переместить коллекцию внутрь самой себя" }
+            ancestor = checkNotNull(all[ancestor]) { "Родительская коллекция недоступна" }.settings.parentId
+        }
+        if (current.settings.parentId != parentId) {
+            updateCollectionSettings(id, current.settings.copy(parentId = parentId, position = 0))
+            refreshCollections()
+        }
+    }
+
+    @Synchronized fun moveCollection(id: String, direction: Int) {
+        require(direction == -1 || direction == 1)
+        val all = collectionRecords()
+        val item = checkNotNull(all.firstOrNull { it.id == id }) { "Коллекция недоступна" }
+        val siblings = all.filter { it.settings.parentId == item.settings.parentId && it.settings.pinned == item.settings.pinned }
+            .sortedWith(collectionOrder).toMutableList()
+        val from = siblings.indexOf(item)
+        val to = from + direction
+        if (to !in siblings.indices) return
+        siblings.add(to, siblings.removeAt(from))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            siblings.forEachIndexed { index, collection ->
+                val position = index + 1L
+                if (collection.settings.position != position) updateCollectionSettings(collection.id, collection.settings.copy(position = position))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        refreshCollections()
+    }
+
+    @Synchronized fun memberIds(collectionId: String): Set<String> {
+        if (requireCollectionSettings(collectionId).rule != null) {
+            if (!hasCatalogSnapshot) refresh()
+            return collections.value.firstOrNull { it.id == collectionId }?.visibleMembers.orEmpty()
+        }
+        return readableDatabase.rawQuery("SELECT material_id FROM collection_members WHERE collection_id=?", arrayOf(collectionId))
+            .use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+    }
+
+    @Synchronized fun setMaterialCollections(materialId: String, selected: Set<String>, shown: Set<String>) {
+        require(selected.all { it in shown })
+        require(materialExists(materialId)) { "Материал недоступен" }
+        val current = collectionsFor(materialId).intersect(shown)
+        val db = writableDatabase
+        val nested = db.inTransaction()
+        db.beginTransaction()
+        try {
+            (current - selected).forEach { setMembership(it, materialId, false) }
+            (selected - current).forEach { setMembership(it, materialId, true) }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        if (!nested) refreshCollections()
+    }
+
+    @Synchronized fun setMembership(collectionId:String,materialId:String,member:Boolean) {
+        require(materialExists(materialId))
+        requireManualCollection(collectionId)
+        if(member)writableDatabase.insertWithOnConflict("collection_members",null,ContentValues().apply { put("collection_id",collectionId);put("material_id",materialId) },SQLiteDatabase.CONFLICT_IGNORE)
+        else writableDatabase.delete("collection_members","collection_id=? AND material_id=?",arrayOf(collectionId,materialId))
+        if (!writableDatabase.inTransaction()) refreshCollections()
+    }
+
+    private fun materialExists(id: String): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM materials WHERE id=? AND deleted=0", arrayOf(id),
+    ).use { it.moveToFirst() }
+    companion object {
+        private val stores = mutableMapOf<String, LibraryStore>()
+        fun get(context: Context, projectId: String = ""): LibraryStore = synchronized(this) {
+            val app = context.applicationContext
+            // A recreated Application must never inherit another application's open database handle.
+            stores[projectId]?.takeIf { it.app === app } ?: LibraryStore(app,
+                cancelImport = { id, revision -> cancelScheduledImport(app, id, revision, projectId) },
+                projectId = projectId) { id, revision -> scheduleImport(app, id, revision, projectId) }
+                .also { stores[projectId] = it }
+        }
+    }
+}
+
+internal data class LibraryCollection(
+    val id: String,
+    val name: String,
+    val count: Int,
+    val cover: CollectionCover = CollectionCover(),
+    val settings: CollectionSettings = CollectionSettings(),
+    val visibleMembers: Set<String> = emptySet(),
+)
+internal data class DeletedMaterial(val entry: LibraryEntry, val deletedAt: Long)

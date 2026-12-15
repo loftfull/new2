@@ -1,0 +1,249 @@
+{
+  "schemaVersion": 1,
+  "archive": {
+    "fileName": "insta-canonical-highres-png.zip",
+    "byteLength": 25398748,
+    "sha256": "a9626f7dd81901a383403872d797e8c398e9ecd0c0802199dd6b4aa78d60325a"
+  },
+  "assets": [
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/detail_good_design.png",
+      "byteLength": 56211,
+      "sha256": "f2bb9d367aea4aaab0a0c750718f58802b6bd64a1f10d607efcead87c19585f7",
+      "gitBlobSha1": "7f67f46ba9b1e151f89f28c2aeb566e6469a1dbf",
+      "widthPx": 350,
+      "heightPx": 116
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/detail_minimalism.png",
+      "byteLength": 58379,
+      "sha256": "b80045333fa4f8a21eb3b7e6a3b13ca9c9e83f92fad31cb5068dac30fb5e3ba4",
+      "gitBlobSha1": "2c1b960169b1e5221a61b0c971be9105b690cffb",
+      "widthPx": 350,
+      "heightPx": 116
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/detail_workspace_hero.png",
+      "byteLength": 348734,
+      "sha256": "fc24d529f4a3a5d853e98531c291acf34d795e85303a8a157efc1a687900f859",
+      "gitBlobSha1": "e9ac0fa1655d52f1032d5b059d949c5ddf2695ba",
+      "widthPx": 716,
+      "heightPx": 382
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/home_good_design.png",
+      "byteLength": 75386,
+      "sha256": "e244970e01b868be75d57d3e2e2127b9d2ded62a1d72aa579efd345c73ffc142",
+      "gitBlobSha1": "ea43c829367a447d056adfc49d9e3e47bbd9270c",
+      "widthPx": 232,
+      "heightPx": 223
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/home_morning.png",
+      "byteLength": 86158,
+      "sha256": "832385b6de824f07e7dee0321cac48acd9460086c5992d219199ea96d2c67f3f",
+      "gitBlobSha1": "1c208877bca45445eb5b54fca7555e4f32e646c0",
+      "widthPx": 232,
+      "heightPx": 223
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/home_mountains.png",
+      "byteLength": 96592,
+      "sha256": "548d36c66d2703ff9457cff0a14b319f918695b66c3220e09c6933ef52825072",
+      "gitBlobSha1": "bdd3a39fed410904742b8d7cc3595c2884f22642",
+      "widthPx": 232,
+      "heightPx": 220
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/home_sketches.png",
+      "byteLength": 87637,
+      "sha256": "4b0a2e26cb7c73889972889af221b6d35619d65d7aa5a4919f438e1537e72bc1",
+      "gitBlobSha1": "4c725d126baa02bf79170ec82af9367674fac79a",
+      "widthPx": 232,
+      "heightPx": 220
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/home_small_steps.png",
+      "byteLength": 63616,
+      "sha256": "718766027c7f61d9c59fef1d63fc52697542f045d39d254a3f1df3435a05bf54",
+      "gitBlobSha1": "df76fda3618c19e914419f9fa25c490ecd398a6b",
+      "widthPx": 232,
+      "heightPx": 220
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/home_workspace.png",
+      "byteLength": 81654,
+      "sha256": "5316c9d9997e5f4dcb061d6494818447e924b2959a41bad23dfe0029cb8011d9",
+      "gitBlobSha1": "3b3cec4202a6983c6d48a4f1ba07cc3895783a51",
+      "widthPx": 232,
+      "heightPx": 223
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/saved_good_design.png",
+      "byteLength": 106507,
+      "sha256": "a4e39aa09bed40fbaa9a0c2d04f3c1206fe974c91d6d514d60fd7f034ef65c2d",
+      "gitBlobSha1": "9029bbbcd3c1d6ca8d874e9f75cc4a4861f9ab8f",
+      "widthPx": 351,
+      "heightPx": 211
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/saved_morning_coffee.png",
+      "byteLength": 104116,
+      "sha256": "0c77e6affe22e158b8713e7855a44463e20f6b2592216e68d073a34378f61133",
+      "gitBlobSha1": "07cc92fd8d0223d91009b4670ac1c6da56160933",
+      "widthPx": 350,
+      "heightPx": 206
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/saved_mountains.png",
+      "byteLength": 131805,
+      "sha256": "362d928f2f89d9131673310a8100ff3d853a30fa096ddb4f0234a93353a53681",
+      "gitBlobSha1": "35a9d85e366b3849eaf2c873b9c542839ce34fa5",
+      "widthPx": 351,
+      "heightPx": 206
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/saved_pasta.png",
+      "byteLength": 136974,
+      "sha256": "8488711925cebef657cdb65ad696b29e8adc566fbf52f0de80fbf8aeadb7e7e4",
+      "gitBlobSha1": "0450018c097ee504cc34f5ad3388398c892a3bce",
+      "widthPx": 351,
+      "heightPx": 212
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/saved_sketches.png",
+      "byteLength": 98704,
+      "sha256": "b182f2a3a5abf4c35348b6a0160de68872ac81b5228ce4dc430128138f9f62dd",
+      "gitBlobSha1": "fd1988b5da35e8a8d0bd03f06cf868c673ce10a6",
+      "widthPx": 350,
+      "heightPx": 160
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/saved_workspace.png",
+      "byteLength": 100056,
+      "sha256": "7cc9e18caa8cda07cf5fb27dd0073280baea7a193b8cc76d724b0d994a3ee2cc",
+      "gitBlobSha1": "bd2f6b0a0a6e018d47037154c6ca163d40748286",
+      "widthPx": 350,
+      "heightPx": 211
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/search_good_design.png",
+      "byteLength": 49336,
+      "sha256": "8ef8c6c4ef0a89dc09a93aa8c148de0172477f46a19d66488a18344a228d2ba0",
+      "gitBlobSha1": "751f9bb825403b3d5ea6d9a4ba1623ff784d5d95",
+      "widthPx": 203,
+      "heightPx": 173
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/search_morning_coffee.png",
+      "byteLength": 57211,
+      "sha256": "8d3691a53d9f2d8aa15409c8305a2d4cb66aa78ce3b3859a96e996de3737d746",
+      "gitBlobSha1": "4f504dbe0fe7f6891a7dc6884646c489b9e715c6",
+      "widthPx": 203,
+      "heightPx": 172
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/search_workspace.png",
+      "byteLength": 70312,
+      "sha256": "16e8bd02e5ce2a7858d9f90a06f4359672eb4aa949d2c79c62aec360a7ac7d3e",
+      "gitBlobSha1": "b0bbdd127cea0c72b9691a87785b8b4b28ad5953",
+      "widthPx": 203,
+      "heightPx": 226
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/tags_good_design.png",
+      "byteLength": 56094,
+      "sha256": "9a5662b45af7779a70d1bd516c02666f932120ef54300ce1027b26e3a38aeaa2",
+      "gitBlobSha1": "848a4c8cbf582e9275f457b37cd148fa09d507d2",
+      "widthPx": 232,
+      "heightPx": 191
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/tags_minimalism.png",
+      "byteLength": 60815,
+      "sha256": "2f51af6885be48e283a063814da36669c5c4470737107d454231c50e1e49814f",
+      "gitBlobSha1": "553a3059b4c9b7a848ce1453eb6704e0ccc53c5f",
+      "widthPx": 232,
+      "heightPx": 191
+    },
+    {
+      "kind": "media",
+      "path": "app/src/main/res/drawable-nodpi/tags_workspace.png",
+      "byteLength": 67829,
+      "sha256": "3b58390006c74678454ec8550b707729509f181f2e66b2541b631d01d6700579",
+      "gitBlobSha1": "d512fe17ce3f4bab0cab36ec2d7c17eac987a6f8",
+      "widthPx": 232,
+      "heightPx": 191
+    },
+    {
+      "kind": "reference",
+      "path": "design/reference/derived/material-detail-reference.png",
+      "screenId": "material-detail",
+      "byteLength": 1148183,
+      "sha256": "5990b5c7fd2240b3403813d76377d2661f1fef3b8440e7ebf40a3d0e30bfa59c",
+      "gitBlobSha1": "538321bf60d35d87bca775e024f905a503e7a56a",
+      "widthPx": 768,
+      "heightPx": 1480
+    },
+    {
+      "kind": "reference",
+      "path": "design/reference/derived/saved-grid-reference.png",
+      "screenId": "saved",
+      "byteLength": 1338481,
+      "sha256": "9e73bf01919c283ff8fe09cf3b24426ea22d29437c8195d0d24163a797971e89",
+      "gitBlobSha1": "99ebeb85a51e81eefe4ab845493d9fbc4c69f3d9",
+      "widthPx": 768,
+      "heightPx": 1480
+    },
+    {
+      "kind": "reference",
+      "path": "design/reference/derived/search-results-reference.png",
+      "screenId": "search",
+      "byteLength": 1066066,
+      "sha256": "be611493d56c1084b1c56ef904756266fe9dcff69d7848c6048f29d8d701b4df",
+      "gitBlobSha1": "a5d6d8c2f12246762e9a3c257c693f2c41c25ae9",
+      "widthPx": 768,
+      "heightPx": 1480
+    },
+    {
+      "kind": "reference",
+      "path": "design/reference/derived/tags-library-reference.png",
+      "screenId": "tags",
+      "byteLength": 1039863,
+      "sha256": "10226bf374b49e6de6b214403e9a2a7f502a69777997b34a575d701050bae649",
+      "gitBlobSha1": "6d8c0008d4d9547cf44fc45b059d3bc949384416",
+      "widthPx": 768,
+      "heightPx": 1480
+    },
+    {
+      "kind": "reference",
+      "path": "design/reference/derived/topics-home-reference.png",
+      "screenId": "topics",
+      "byteLength": 1223308,
+      "sha256": "1d3437a053380d0cd18876e10d5e9d3eb8a72a0096e97f62ae0f23df87ba5118",
+      "gitBlobSha1": "0fd40cd5b994ec8b6af14d690bfdb7c2ccb03dfd",
+      "widthPx": 768,
+      "heightPx": 1480
+    }
+  ]
+}

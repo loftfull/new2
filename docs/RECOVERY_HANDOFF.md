@@ -1,0 +1,56 @@
+# Передача разработки Knowledge Hub Recovery 0.79.4
+
+Рабочая ветка для продолжения — `loftfull/new2/main`. Точка выпуска — тег `v0.79.4`. Исходный снимок взят из `recovery/0.79-catalog-layouts` на коммите `81da1a22079e118ec47d6bb91d26c29fea22aaec`. В `new2` сохранена история его собственной ветки `main`.
+
+## Что входит в текущую версию
+
+- Локальная библиотека, тематическая организация, коллекции, поиск, импорт материалов Android, экспорт и восстановление архива библиотеки.
+- Горизонтальная строка тем. «Все темы» закреплена первой, остальные темы ранжируются по числу материалов. Поддерживаются встроенные иллюстрации и собственные обложки из файлов телефона.
+- Каталог с видами «Лента», «В строку», «2 столбца», «3 столбца» и отдельным просмотром Reels. Лента использует рамку 16:9. Редактор ракурса работает с фактической рамкой карточки.
+- Локальное распознавание текста с комплектом моделей и словарей. Подключение ИИ-провайдеров настраивается на устройстве. Доступность результатов сетевого импорта зависит от данных, которые предоставляет источник.
+
+## Карта проекта
+
+| Задача | С чего начать |
+| --- | --- |
+| Запуск и навигация | `RecoveryApp.kt` и `app/src/main/AndroidManifest.xml` |
+| Каталог, темы и размеры | `RecoveryCatalog.kt`, `TopicCovers.kt`, `TopicPhotoPreferences.kt`, `RecoveryTheme.kt` |
+| Хранилище, архивы и профили | `LibraryStore.kt`, `LibraryProjects.kt` |
+| Импорт публикаций и обработка медиа | `PublicationImport.kt`, `InstagramPublicMedia.kt`, `RecoveryMedia.kt`, `ImageFraming.kt` |
+| Дизайн и визуальная проверка | `DESIGN.md`, `docs/RECOVERY_DESIGN_COVERAGE.md`, `design/`, `tools/visual_qa/` |
+| Проверки Android | `app/src/test`, `app/src/androidTest`, `.github/workflows/recovery-android.yml` |
+
+Имена файлов Kotlin в таблице относятся к `app/src/main/java/com/inspira/app/recovery`. Проект использует Kotlin, Jetpack Compose, SQLite, WorkManager и Media3. Документы `CODEX_HANDOFF.md`, `GITHUB_HANDOFF.md`, материалы Phase 1 и панель Mission Control хранят контекст предыдущих этапов. При продолжении Recovery ориентируйтесь на этот документ, `AGENTS.md`, актуальную спецификацию и исходники на `main`.
+
+## Сборка и проверки
+
+Используйте JDK 21, Android SDK Platform 37, Android Build-Tools 37.0.0 и Gradle Wrapper 9.6.0. Если SDK установлен, выставьте `ANDROID_HOME`. Для сборки и тестов нужны зависимости из репозиториев Gradle и Android. На Linux запускайте `./gradlew`, на Windows — `gradlew.bat`.
+
+```sh
+./gradlew :app:assembleDebug :app:lintDebug
+python3 tools/verify_recovery_apk.py app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:testDebugUnitTest --tests 'com.inspira.app.recovery.*'
+./gradlew :app:recordRoborazziDebug --tests '*TopicCatalogRuntimeTest' --tests '*CatalogBadgeRuntimeTest'
+./gradlew :app:connectedDebugAndroidTest
+```
+
+Последняя команда требует подключённое устройство или эмулятор. Для локального запуска Robolectric с заранее загруженным SDK можно указать `-ProbolectricSdkDir=/path/to/jars`.
+
+Для релизной сборки владелец проекта предоставляет существующий Recovery-ключ через локальные `RECOVERY_KEYSTORE`, `RECOVERY_STORE_PASSWORD` и `RECOVERY_KEY_PASSWORD`.
+
+```sh
+./gradlew :app:assembleRelease :app:lintRelease -PrecoveryArmOnly=true
+python3 tools/verify_recovery_apk.py app/build/outputs/apk/release/app-release.apk
+```
+
+Не коммитьте ключ подписи, пароли, данные пользователей, локальные базы и резервные архивы. Исходные пользовательские файлы, история закрытого репозитория и тестовые каталоги с личным содержимым не входят в пакет передачи. Пользовательские фото обложек хранятся на устройстве и пока не входят в ZIP-архив библиотеки.
+
+## Опубликованный APK
+
+- Приложение `com.inspira.app.recovery`, `versionName 0.79.4-recovery`, `versionCode 88`.
+- Android 8 и новее, ABI `arm64-v8a` и `armeabi-v7a`. Размер 108 066 329 байт.
+- APK SHA-256 `fe73a1a1da1ff8d0a3540411164ccb127dc4021e2b2c28218f33d159bbca74db`.
+- Сертификат подписи SHA-256 `cebd6b332f1b14eb0608a2a2c3dc38da89369fc29098d2fbbb6683a18ed88ada`.
+- Для 0.79.4 прошёл 31 целевой тест каталога, тем, коллекций, метаданных, источников и увеличенного текста. Проверены подпись, содержимое APK и SHA-256 полного файла, реконструированного из частей на прежней странице. Физическое устройство не проверялось.
+
+[Релиз 0.79.4](https://github.com/loftfull/new2/releases/tag/v0.79.4) · [Контрольная сумма](release-0.79.4/SHA256SUMS) · [Экран тем](release-0.79.4/topics.png) · [Виды каталога](release-0.79.4/layouts.png)

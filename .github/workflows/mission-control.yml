@@ -1,0 +1,35 @@
+name: Mission Control
+
+on:
+  push:
+    branches: ["ops/mission-control", "main"]
+    paths:
+      - "mission-control/**"
+      - "START-MISSION-CONTROL.ps1"
+      - ".github/workflows/mission-control.yml"
+  pull_request:
+    paths:
+      - "mission-control/**"
+      - "START-MISSION-CONTROL.ps1"
+      - ".github/workflows/mission-control.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Syntax check
+        run: |
+          node --check mission-control/server.mjs
+          node --check mission-control/lib/github.mjs
+          node --check mission-control/public/app.js
+      - name: Unit tests
+        working-directory: mission-control
+        run: npm test

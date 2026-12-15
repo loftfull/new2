@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "screenId": "saved",
+  "status": "measured-canonical-app-content-crop-v1",
+  "measurementMethod": "direct pixel measurement of the accepted 941x1672 canonical source; excludes phone bezel/system chrome while preserving all Inspira-owned pixels",
+  "source": {
+    "fileName": "сохранённое_идеи_и_вдохновение.png",
+    "sha256": "71f21c7e9a398168d51296ddf3230413aff3702c77e40b21537b5534675091db",
+    "widthPx": 941,
+    "heightPx": 1672
+  },
+  "derivedReferenceSha256": "9e73bf01919c283ff8fe09cf3b24426ea22d29437c8195d0d24163a797971e89",
+  "crop": {"xPx": 87, "yPx": 100, "widthPx": 768, "heightPx": 1480},
+  "lockedRobolectricProfile": {"sdk": 35, "qualifiers": "w384dp-h740dp-xhdpi", "expectedRootWidthPx": 768, "expectedRootHeightPx": 1480},
+  "masks": [],
+  "macroBoundsPx": {
+    "titleBand": {"x": 28, "y": 25, "width": 716, "height": 48},
+    "filterChipsBand": {"x": 28, "y": 92, "width": 716, "height": 58},
+    "resultSortBand": {"x": 28, "y": 166, "width": 716, "height": 52},
+    "materialGrid": {"x": 24, "y": 232, "width": 721, "bottomY": 1390},
+    "bottomNavigation": {"x": 0, "y": 1392, "width": 768, "height": 88}
+  },
+  "notes": [
+    "No app-content pixels are masked.",
+    "The 941x1672 immutable source remains authoritative; this crop is a deterministic comparison derivative.",
+    "Macro bounds are diagnostic gates and will be tightened from reference/actual diff evidence; they are not permission to redesign."
+  ]
+}

@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 2,
+  "screenId": "search",
+  "uiTreeExpectations": [
+    {
+      "id": "search-title-band",
+      "selector": {"testTag": "search-title-band"},
+      "expectedBounds": [28, 25, 744, 68],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/search-results-reference.png",
+        "measurementPath": "design/reference/measurement/search-results.json#macroBoundsPx.titleBand",
+        "method": "Canonical title diagnostic rectangle; font-driven semantics-node height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "search-query-field",
+      "selector": {"testTag": "search-query-field"},
+      "expectedBounds": [28, 82, 744, 155],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/search-results-reference.png",
+        "measurementPath": "design/reference/measurement/search-results.json#macroBoundsPx.queryField",
+        "method": "Canonical query-field diagnostic rectangle; exact outer semantics-node edge convention remains unproven.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "search-recent-queries",
+      "selector": {"testTag": "search-recent-queries"},
+      "expectedBounds": [28, 175, 744, 261],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/search-results-reference.png",
+        "measurementPath": "design/reference/measurement/search-results.json#macroBoundsPx.recentQueries",
+        "method": "Canonical recent-query diagnostic region; text/chip-driven Column bounds are not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "search-segmented-filter",
+      "selector": {"testTag": "search-segmented-filter"},
+      "expectedBounds": [28, 281, 744, 338],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/search-results-reference.png",
+        "measurementPath": "design/reference/measurement/search-results.json#macroBoundsPx.segmentedFilter",
+        "method": "Canonical segmented-filter diagnostic rectangle; exact outer semantics-node edge convention remains unproven.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "search-topic-section",
+      "selector": {"testTag": "search-topic-section"},
+      "expectedBounds": [28, 367, 744, 546],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/search-results-reference.png",
+        "measurementPath": "design/reference/measurement/search-results.json#macroBoundsPx.topicSection",
+        "method": "Canonical topic-section diagnostic region; independent pixel audit shows macro bottom y=546 cuts through visible topic-card content, so it cannot be accepted as the tagged section's full layout box.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "search-tag-section",
+      "selector": {"testTag": "search-tag-section"},
+      "expectedBounds": [28, 575, 744, 711],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/search-results-reference.png",
+        "measurementPath": "design/reference/measurement/search-results.json#macroBoundsPx.tagSection",
+        "method": "Canonical tag-section diagnostic region; full text/card-driven semantics-node bounds are not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "search-post-section",
+      "selector": {"testTag": "search-post-section"},
+      "expectedBounds": [28, 728, 744, 1390],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/search-results-reference.png",
+        "measurementPath": "design/reference/measurement/search-results.json#macroBoundsPx.postSection",
+        "method": "Canonical visible post-section diagnostic region; y=1390 is a pre-navigation viewport cutoff rather than an independently measured full semantics-node bottom.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "bottom-navigation",
+      "selector": {"testTag": "bottom-navigation"},
+      "expectedBounds": [0, 1392, 768, 1480],
+      "tolerancePx": 4,
+      "boundKind": "layout",
+      "measurementEvidence": {
+        "sourceType": "canonical-layout-boundary",
+        "canonicalReference": "design/reference/derived/search-results-reference.png",
+        "measurementPath": "design/reference/measurement/search-results.json#macroBoundsPx.bottomNavigation",
+        "method": "Direct canonical navigation boundary repeated across all five P0 references; fixed app-owned bottom-navigation region spans y=1392..1480 independently of production source dimensions.",
+        "implementationIndependent": true,
+        "authorityScope": "shared-cross-screen"
+      }
+    }
+  ],
+  "notes": [
+    "Issue #22 provenance review: only boundKind=layout entries carry UI-tree pass/fail authority, and shared-cross-screen layout evidence cannot by itself unlock a screen geometry PASS.",
+    "Diagnostic rectangles remain preserved as evidence but cannot by themselves pass or fail geometry.",
+    "Tolerance 4px equals the locked +/-2dp geometry policy at xhdpi for authoritative layout bounds.",
+    "Production source dimensions may disprove a macro rectangle but are never used as the canonical target."
+  ]
+}

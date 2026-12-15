@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="inspira_background">#F7F8FC</color>
+    <color name="inspira_system_bar">#F7F8FC</color>
+    <color name="inspira_launcher_background">#F1EEFF</color>
+</resources>

@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 2,
+  "screenId": "saved",
+  "uiTreeExpectations": [
+    {
+      "id": "saved-title-band",
+      "selector": {"testTag": "saved-title-band"},
+      "expectedBounds": [28, 25, 744, 73],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/saved-grid-reference.png",
+        "measurementPath": "design/reference/measurement/saved-grid.json#macroBoundsPx.titleBand",
+        "method": "Canonical title diagnostic rectangle; font-driven semantics-node height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "saved-filter-chips-band",
+      "selector": {"testTag": "saved-filter-chips-band"},
+      "expectedBounds": [28, 92, 744, 150],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/saved-grid-reference.png",
+        "measurementPath": "design/reference/measurement/saved-grid.json#macroBoundsPx.filterChipsBand",
+        "method": "Canonical filter diagnostic rectangle; macro edge convention is not independently proven as the full tagged Row layout box.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "saved-result-sort-band",
+      "selector": {"testTag": "saved-result-sort-band"},
+      "expectedBounds": [28, 166, 744, 218],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/saved-grid-reference.png",
+        "measurementPath": "design/reference/measurement/saved-grid.json#macroBoundsPx.resultSortBand",
+        "method": "Canonical result/sort diagnostic rectangle; independent review found 52px macro height conflicts with fixed 28dp controls in the tagged Row, so production must not be tuned to this rectangle.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "saved-material-grid",
+      "selector": {"testTag": "saved-material-grid"},
+      "expectedBounds": [24, 232, 745, 1390],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/saved-grid-reference.png",
+        "measurementPath": "design/reference/measurement/saved-grid.json#macroBoundsPx.materialGrid",
+        "method": "Canonical visible grid diagnostic rectangle; exact media corroborates the top/side lane, but variable-height cards do not independently establish y=1390 as the full semantics-node bottom.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "saved-media-workspace",
+      "selector": {"testTag": "saved-media-workspace"},
+      "expectedBounds": [24, 232, 374, 443],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/saved-grid-reference.png",
+        "measurementPath": "design/reference/measurement/saved-media-slices.json#slices[resourceName=saved_workspace]",
+        "method": "Lossless immutable-reference crop x=24,y=232,w=350,h=211 proves the visible photographic media region, but does not yet prove the full tagged Compose layout box because the parent card border draws over the same uninset child geometry.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "bottom-navigation",
+      "selector": {"testTag": "bottom-navigation"},
+      "expectedBounds": [0, 1392, 768, 1480],
+      "tolerancePx": 4,
+      "boundKind": "layout",
+      "measurementEvidence": {
+        "sourceType": "canonical-layout-boundary",
+        "canonicalReference": "design/reference/derived/saved-grid-reference.png",
+        "measurementPath": "design/reference/measurement/saved-grid.json#macroBoundsPx.bottomNavigation",
+        "method": "Direct canonical navigation boundary repeated across all five P0 references; fixed app-owned bottom-navigation region spans y=1392..1480 independently of production source dimensions.",
+        "implementationIndependent": true,
+        "authorityScope": "shared-cross-screen"
+      }
+    }
+  ],
+  "notes": [
+    "Issue #22 provenance review: only boundKind=layout entries carry UI-tree pass/fail authority, and shared-cross-screen layout evidence cannot by itself unlock a screen geometry PASS.",
+    "Issue #27 correction: saved-media-workspace remains a geometry-neutral semantics hook, but the exact visible-photo crop is diagnostic until canonical outer layout-box ownership is independently proven.",
+    "Diagnostic rectangles remain preserved as evidence but cannot by themselves pass or fail geometry.",
+    "Tolerance 4px equals the locked +/-2dp geometry policy at xhdpi for authoritative layout bounds.",
+    "Production source dimensions may disprove a macro rectangle but are never used as the canonical target."
+  ]
+}

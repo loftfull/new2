@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 2,
+  "screenId": "material-detail",
+  "uiTreeExpectations": [
+    {
+      "id": "detail-top-bar",
+      "selector": {"testTag": "detail-top-bar"},
+      "expectedBounds": [28, 22, 744, 81],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.topBar",
+        "method": "Canonical top-bar diagnostic rectangle; font/icon-driven Row height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "detail-hero-media",
+      "selector": {"testTag": "detail-hero-media"},
+      "expectedBounds": [28, 93, 744, 475],
+      "tolerancePx": 4,
+      "boundKind": "layout",
+      "measurementEvidence": {
+        "sourceType": "exact-canonical-media-frame",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail-media-slices.json#slices.workspace-hero",
+        "method": "Exact canonical media frame independently measured at x=28,y=93,w=716,h=382 and corroborated by the persisted byte-locked hero slice.",
+        "implementationIndependent": true,
+        "authorityScope": "screen-specific"
+      }
+    },
+    {
+      "id": "detail-carousel-dots",
+      "selector": {"testTag": "detail-carousel-dots"},
+      "expectedBounds": [331, 478, 436, 500],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.carouselDots",
+        "method": "Canonical dot-ink diagnostic rectangle; independent source audit proves the testTag is on a fillMaxWidth Row, so this 105px region is not that Row's full layout box.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "detail-title-band",
+      "selector": {"testTag": "detail-title-band"},
+      "expectedBounds": [28, 507, 744, 583],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.titleBand",
+        "method": "Canonical title diagnostic rectangle; typography and full text layout bounds remain visually unproven.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "detail-metadata-cards",
+      "selector": {"testTag": "detail-metadata-cards"},
+      "expectedBounds": [28, 600, 744, 679],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.metadataCards",
+        "method": "Canonical metadata-card diagnostic rectangle; exact full semantics Row edge convention remains unproven.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "detail-tags-band",
+      "selector": {"testTag": "detail-tags-band"},
+      "expectedBounds": [28, 692, 744, 737],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.tagsBand",
+        "method": "Canonical tags diagnostic rectangle; text/padding-driven semantics-node height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "detail-author-comment",
+      "selector": {"testTag": "detail-author-comment"},
+      "expectedBounds": [28, 750, 744, 922],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.authorComment",
+        "method": "Canonical author-comment diagnostic region; content-driven semantics-node bounds are not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "detail-action-row",
+      "selector": {"testTag": "detail-action-row"},
+      "expectedBounds": [28, 940, 744, 1055],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.actionRow",
+        "method": "Canonical action-row diagnostic rectangle; exact full semantics Row edge convention remains unproven.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "detail-related-heading",
+      "selector": {"testTag": "detail-related-heading"},
+      "expectedBounds": [28, 1092, 744, 1133],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.relatedHeading",
+        "method": "Canonical heading diagnostic rectangle; font-driven semantics-node height is not independently established.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "detail-related-grid",
+      "selector": {"testTag": "detail-related-grid"},
+      "expectedBounds": [28, 1132, 744, 1390],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.relatedGrid",
+        "method": "Canonical visible related-grid diagnostic region; exact media supports internal photo placement but variable card text and viewport cutoff do not establish a full semantics-node bottom.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "bottom-navigation",
+      "selector": {"testTag": "bottom-navigation"},
+      "expectedBounds": [0, 1392, 768, 1480],
+      "tolerancePx": 4,
+      "boundKind": "layout",
+      "measurementEvidence": {
+        "sourceType": "canonical-layout-boundary",
+        "canonicalReference": "design/reference/derived/material-detail-reference.png",
+        "measurementPath": "design/reference/measurement/material-detail.json#macroBoundsPx.bottomNavigation",
+        "method": "Direct canonical navigation boundary repeated across all five P0 references; fixed app-owned bottom-navigation region spans y=1392..1480 independently of production source dimensions.",
+        "implementationIndependent": true,
+        "authorityScope": "shared-cross-screen"
+      }
+    }
+  ],
+  "notes": [
+    "Issue #22 provenance review: only boundKind=layout entries carry UI-tree pass/fail authority, and shared-cross-screen layout evidence cannot by itself unlock a screen geometry PASS.",
+    "Material Detail currently has screen-specific layout authority only through the exact canonical hero media frame; bottom-navigation remains shared-cross-screen evidence.",
+    "Diagnostic rectangles remain preserved as evidence but cannot by themselves pass or fail geometry.",
+    "Tolerance 4px equals the locked +/-2dp geometry policy at xhdpi for authoritative layout bounds.",
+    "Production source dimensions may disprove a macro rectangle but are never used as the canonical target."
+  ]
+}

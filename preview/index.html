@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>INSTA / Inspira — R65 preview</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Arial;background:#f1f3f8;color:#181b24}
+.page{min-height:100vh;display:grid;grid-template-columns:minmax(260px,1fr) 420px minmax(260px,1fr);gap:28px;align-items:center;padding:28px}
+.side{max-width:420px}.side h1{font-size:34px;line-height:1.05;margin:0 0 12px}.side p{color:#6f7480;line-height:1.5}
+.badge{display:inline-block;background:#fff;border:1px solid #e0e4ec;border-radius:999px;padding:7px 11px;font-size:12px;margin-bottom:12px}
+.sha{font:600 10px ui-monospace,monospace;color:#6d7280;word-break:break-all;margin-bottom:16px}
+.phone{width:420px;height:810px;background:#15161b;border-radius:48px;padding:18px;box-shadow:0 25px 70px #24293830}
+.app{width:384px;height:774px;background:#fafbfe;border-radius:32px;overflow:hidden;position:relative}
+.screen{height:718px;padding:12px 12px 18px 14px;overflow:auto;display:none;scrollbar-width:none}.screen.active{display:block}
+h2{font-size:25px;margin:2px 0 9px}h3{font-size:18px;margin:0}.muted{color:#777d89}.row{display:flex;align-items:center}.spacer{flex:1}.search{height:36px;border-radius:10px;background:#f0f3ff;padding:0 12px;display:flex;align-items:center;gap:9px;margin:8px 0 10px;font-weight:650}
+.banner{border:1px solid #dfe3ed;background:#f3f1ff;border-radius:13px;padding:10px;margin:8px 0 15px;font-size:11px}
+.section{display:flex;align-items:center;margin:12px 0 8px}.action{margin-left:auto;color:#737988;font-size:11.5px;cursor:pointer}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}.topic,.card,.tag,.cluster,.result{background:#fff;border:1px solid #e1e5ed;border-radius:9px}
+.topic{height:47px;padding:6px 7px;font-size:10px;display:flex;align-items:center;gap:6px}.ico{width:28px;height:28px;border-radius:9px;background:#f0edff;color:#6656f5;display:grid;place-items:center}
+.card{overflow:hidden;cursor:pointer}.media{height:92px;background:linear-gradient(145deg,#ece6da 0 40%,#8e8172 41% 45%,#d5cec0 46% 66%,#616667 67%)}.media.coffee{background:radial-gradient(circle,#6d4026 0 18%,#eadac0 19% 31%,#9b704b 32% 46%,#51433b 47%)}.media.mountain{background:linear-gradient(#9ec4d8 0 44%,#dce4e3 45% 54%,#6c897d 55% 72%,#405b54 73%)}
+.cb{padding:6px}.ct{font-size:10.5px;line-height:12px;min-height:25px}.chips{display:flex;gap:3px;overflow:hidden;margin-top:4px}.chip{background:#f1f4fc;border-radius:8px;padding:2px 4px;color:#6e7481;font-size:8.5px;white-space:nowrap}.saved{font-size:9px;color:#159b8d;margin-top:5px}
+.filters{display:flex;gap:6px;overflow:hidden;margin:9px 0}.filter{padding:6px 9px;border-radius:13px;border:1px solid #e2e5ed;background:#fff;font-size:10px}.filter.active{background:#f2f0ff;border-color:#7767ff;color:#4937e9}
+.segment{height:28px;border:1px solid #e1e4eb;border-radius:9px;display:grid;grid-template-columns:repeat(4,1fr);overflow:hidden;margin:10px 0 14px}.seg{display:grid;place-items:center;font-size:11px;cursor:pointer}.seg.active{background:#f2f0ff;color:#4937e9;border:1px solid #7767ff;border-radius:9px}
+.recents{display:flex;gap:6px;overflow:hidden;margin:6px 0 12px}.recent{background:#f2f4fb;border-radius:14px;padding:6px 10px;font-size:10px}
+.tags{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}.tag{height:40px;padding:6px 8px;font-size:10px;cursor:pointer}.tag b{display:block;font-size:11px}.tag.sel{background:#f3f1ff;border-color:#7767ff}
+.clusters{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.cluster{height:92px;padding:9px;font-size:11px;cursor:pointer}.cluster small{display:block;color:#777d89;margin-top:20px}
+.post{display:flex;background:#fff;border:1px solid #e1e5ed;border-radius:8px;overflow:hidden;margin-bottom:6px;cursor:pointer}.pm{width:102px;min-height:90px;background:linear-gradient(145deg,#ece4d8,#a79382)}.pb{padding:7px;flex:1}.pt{font-size:11px;font-weight:650}.meta{font-size:9.5px;color:#777d89;margin-top:2px}
+.detailHero{height:280px;border-radius:12px;background:linear-gradient(145deg,#ece6da 0 40%,#8e8172 41% 45%,#d5cec0 46% 66%,#616667 67%);margin:8px 0 12px}.detailTitle{font-size:21px;font-weight:800}.back{font-size:25px;cursor:pointer}
+.bottom{height:56px;background:#fff;border-top:1px solid #e1e4ea;display:grid;grid-template-columns:repeat(4,1fr)}.nav{border:0;background:transparent;font-size:10px;color:#30343d;cursor:pointer}.nav.active{color:#6555f4;font-weight:700}
+.note{background:#fff;border:1px solid #e1e4ec;border-radius:14px;padding:12px;margin:9px 0;font-size:12px;line-height:1.4}.ok{color:#147a6d}
+@media(max-width:980px){.page{grid-template-columns:1fr;padding:18px}.side{max-width:620px;margin:auto}.phone{justify-self:center}.right{display:none}}
+</style></head>
+<body>
+<div class="page">
+<section class="side">
+<div class="badge">INSTA / Inspira · R65 source-derived preview</div>
+<div class="sha">1f48934d647ba01c322f0adeced4a75539cae3d1 · draft PR #102</div>
+<h1>Текущий визуальный каркас приложения</h1>
+<p>Интерактивная браузерная визуализация production Compose-структуры. Это не APK и не Android runtime screenshot.</p>
+<div class="note"><b>R56–R60:</b> Saved/Search/Home state сохраняется через Detail.</div>
+<div class="note"><b>R61–R64:</b> Tags сохраняет selected tag, query и режим «Все теги / Все кластеры».</div>
+<div class="note"><b>R65:</b> Search сохраняет позицию прокрутки через Detail и сбрасывает её при уходе с вкладки.</div>
+</section>
+<div class="phone"><div class="app">
+<section class="screen active" id="topics">
+<div class="row"><h2>Библиотека знаний</h2><span class="spacer"></span>⌕</div>
+<div class="banner"><b>Сохранение через Поделиться в Instagram</b><br><span class="muted">Instagram → Поделиться → выбрать это приложение</span></div>
+<div class="section"><h3>Темы</h3><span class="action" onclick="openAllTopics()">Все темы →</span></div>
+<div class="grid3">
+<div class="topic"><span class="ico">AI</span><span>AI<br><small>24</small></span></div><div class="topic"><span class="ico">↗</span><span>Маркетинг<br><small>18</small></span></div><div class="topic"><span class="ico">✦</span><span>Дизайн<br><small>32</small></span></div>
+<div class="topic"><span class="ico">△</span><span>Путешествия<br><small>27</small></span></div><div class="topic"><span class="ico">⌁</span><span>Рецепты<br><small>16</small></span></div><div class="topic"><span class="ico">◎</span><span>Финансы<br><small>21</small></span></div>
+</div>
+<div class="section"><h3>Сохранённое</h3><span class="action" id="homeSort" onclick="toggleHomeSort()">Сначала новое ⇅</span></div>
+<div class="grid3" id="homeCards">
+<div class="card" onclick="openDetail('topics')"><div class="media"></div><div class="cb"><div class="ct">Рабочее пространство, которое вдохновляет</div><div class="chips"><span class="chip">#дизайн</span></div><div class="saved">♥ Сохранено</div></div></div>
+<div class="card" onclick="openDetail('topics')"><div class="media coffee"></div><div class="cb"><div class="ct">Хороший дизайн — лучшее мышление</div><div class="chips"><span class="chip">#дизайн</span></div><div class="saved">♥ Сохранено</div></div></div>
+<div class="card" onclick="openDetail('topics')"><div class="media mountain"></div><div class="cb"><div class="ct">Горы учат видеть главное</div><div class="chips"><span class="chip">#путешествия</span></div><div class="saved">♥ Сохранено</div></div></div>
+</div>
+</section>
+
+<section class="screen" id="saved">
+<div class="row"><h2>Сохранённое</h2><span class="spacer"></span>⌕ &nbsp;▽</div>
+<div class="filters"><span class="filter active">Все</span><span class="filter">Фото</span><span class="filter">Видео</span><span class="filter">Карусели</span></div>
+<div class="row muted" style="font-size:11px;margin:8px 0">Найдено 24 материала<span class="spacer"></span><span class="filter">Сначала новое⌄</span></div>
+<div class="grid3">
+<div class="card" onclick="openDetail('saved')"><div class="media"></div><div class="cb"><div class="ct">Рабочее пространство, которое вдохновляет</div><div class="saved">♥ Сохранено</div></div></div>
+<div class="card" onclick="openDetail('saved')"><div class="media coffee"></div><div class="cb"><div class="ct">Утренние ритуалы и красивая подача</div><div class="saved">♥ Сохранено</div></div></div>
+<div class="card" onclick="openDetail('saved')"><div class="media mountain"></div><div class="cb"><div class="ct">Горы учат видеть главное</div><div class="saved">♥ Сохранено</div></div></div>
+</div>
+</section>
+
+<section class="screen" id="tags">
+<div id="tagsOverview">
+<div class="row"><h2>Теги</h2><span class="spacer"></span>⌕</div>
+<div class="muted" style="font-size:12px">Теги добавляются автоматически из сохранённых публикаций и помогают быстрее находить нужное.</div>
+<div class="search" style="background:#fff;border:1px solid #e1e5ed"><span>⌕</span><input id="tagQuery" placeholder="Поиск по тегам" oninput="setTagQuery(this.value)" style="border:0;outline:0;width:100%;font:inherit;background:transparent"></div>
+<div id="tagDefault">
+<div class="section"><h3>Популярные теги</h3><span class="action" onclick="setTagMode('allTags')">Все теги →</span></div>
+<div class="tags"><div class="tag sel" onclick="selectTag('#дизайн')"><b>#дизайн</b><small>32 публикации</small></div><div class="tag"><b>#интерьер</b><small>27 публикаций</small></div><div class="tag"><b>#мотивация</b><small>24 публикации</small></div><div class="tag" onclick="selectTag('#путешествия')"><b>#путешествия</b><small>21 публикация</small></div><div class="tag"><b>#рецепты</b><small>16 публикаций</small></div><div class="tag"><b>#финансы</b><small>14 публикаций</small></div></div>
+<div class="section"><h3>Кластеры</h3><span class="action" onclick="setTagMode('allClusters')">Все кластеры →</span></div>
+<div class="clusters"><div class="cluster">Рабочее пространство<small>48 публикаций</small></div><div class="cluster">Визуальный стиль<small>36 публикаций</small></div><div class="cluster">Продуктивность<small>28 публикаций</small></div><div class="cluster">Кофе и ритуалы<small>19 публикаций</small></div></div>
+</div>
+<div id="allTags" style="display:none"><div class="row"><span class="back" onclick="setTagMode('default')">‹</span><h3>Все теги</h3></div><div class="tag" style="margin-top:12px" onclick="selectTag('#еда')"><b>#еда</b><small>1 в локальной библиотеке</small></div><div class="tag" style="margin-top:7px" onclick="selectTag('#дизайн')"><b>#дизайн</b><small>6 в локальной библиотеке</small></div></div>
+<div id="allClusters" style="display:none"><div class="row"><span class="back" onclick="setTagMode('default')">‹</span><h3>Все кластеры</h3></div><div class="clusters" style="margin-top:12px"><div class="cluster" onclick="selectTag('#лайфстайл')">Кофе и ритуалы<small>#лайфстайл</small></div><div class="cluster" onclick="selectTag('#интерьер')">Рабочее пространство<small>#интерьер</small></div></div></div>
+<div id="tagResults" style="display:none"><div class="row"><span class="back" onclick="backToTags()">‹</span><h3 id="tagResultTitle">По тегу #дизайн</h3></div><div class="post" style="margin-top:12px" onclick="openDetail('tags')"><div class="pm"></div><div class="pb"><div class="pt" id="tagMaterialTitle">Хороший дизайн — лучшее мышление</div><div class="meta">Фото · Instagram</div><div class="saved">♥ Сохранено</div></div></div></div>
+</div>
+</section>
+
+<section class="screen" id="search">
+<div class="row"><h2>Поиск</h2></div>
+<div class="search"><span>⌕</span><input id="searchQuery" value="дизайн" oninput="searchQuery=this.value" style="border:0;outline:0;width:100%;font:inherit;background:transparent"></div>
+<div class="row" style="font-size:13px;font-weight:650">Недавние запросы<span class="action" onclick="clearRecents()">Очистить все</span></div>
+<div class="recents" id="recentRow"><span class="recent">↶ маркетинг</span><span class="recent">↶ кофе</span><span class="recent">↶ путешествия</span></div>
+<div class="segment"><span class="seg active" onclick="scope('Все',this)">Все</span><span class="seg" onclick="scope('Темы',this)">Темы</span><span class="seg" onclick="scope('Теги',this)">Теги</span><span class="seg" onclick="scope('Посты',this)">Посты</span></div>
+<div class="section"><h3>Темы (1)</h3><span class="action">Все темы →</span></div><div class="result" style="padding:10px"><b>Дизайн</b><br><span class="muted" style="font-size:10px">32 сохранённых материала</span></div>
+<div class="section"><h3>Теги (4)</h3><span class="action">Все теги →</span></div><div class="tags"><div class="tag sel"><b>#дизайн</b><small>6 постов</small></div><div class="tag"><b>#эстетика</b><small>4 поста</small></div><div class="tag"><b>#интерьер</b><small>3 поста</small></div></div>
+<div class="section"><h3>Посты (3)</h3></div>
+<div class="post" onclick="openDetail('search')"><div class="pm"></div><div class="pb"><div class="pt">Хороший дизайн — лучшее мышление</div><div class="meta">Фото · Instagram</div><div class="saved">♥ Сохранено</div></div></div>
+<div class="post"><div class="pm" style="background:#a98362"></div><div class="pb"><div class="pt">Утренний кофе как маленький ритуал</div><div class="meta">Видео · Instagram</div></div></div>
+<div style="height:420px"></div>
+<div class="post" onclick="openDetail('search')"><div class="pm" style="background:#d08c61"></div><div class="pb"><div class="pt">Простой рецепт пасты за 15 минут</div><div class="meta">Видео · Instagram</div></div></div>
+</section>
+
+<section class="screen" id="detail"><div class="row"><span class="back" onclick="backFromDetail()">‹</span><span class="spacer"></span>🔖 &nbsp;•••</div><div class="detailHero"></div><div class="detailTitle">Рабочее пространство, которое вдохновляет</div><div class="chips"><span class="chip">#дизайн</span><span class="chip">#интерьер</span><span class="chip">#продуктивность</span></div><div class="section"><h3>Похожие материалы</h3></div><div class="post"><div class="pm"></div><div class="pb"><div class="pt">Хороший дизайн — лучшее мышление</div></div></div></section>
+
+<nav class="bottom"><button class="nav active" data-t="topics" onclick="go('topics')">▦<br>Темы</button><button class="nav" data-t="saved" onclick="go('saved')">♡<br>Сохранённое</button><button class="nav" data-t="tags" onclick="go('tags')">#<br>Теги</button><button class="nav" data-t="search" onclick="go('search')">⌕<br>Поиск</button></nav>
+</div></div>
+<section class="side right"><h3 style="font-size:20px">Что проверить</h3><div class="note ok">Карточки открывают Detail как route, а не пятую вкладку.</div><div class="note ok">Tags: откройте «Все теги», выберите #еда, откройте Detail и вернитесь — режим сохраняется.</div><div class="note ok">Search: очистите recent queries или прокрутите вниз, откройте Detail и вернитесь — состояние сохраняется.</div><div class="note">Browser preview визуализирует source-состояние; Android/Roborazzi runtime пока не подтверждён.</div></section>
+</div>
+<script>
+let current='topics', prev='topics', searchQuery='дизайн', tagMode='default', tagQuery='', selectedTag=null;
+function show(id){document.querySelectorAll('.screen').forEach(x=>x.classList.remove('active'));document.getElementById(id).classList.add('active');document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n.dataset.t===id))}
+function go(id){if(current==='search'&&id!=='search')document.getElementById('search').scrollTop=0;if(id!=='tags'){selectedTag=null;tagQuery='';tagMode='default';document.getElementById('tagQuery').value='';renderTags()}if(id!=='search')resetRecents();current=id;prev=id;show(id)}
+function openDetail(from){prev=from;current='detail';show('detail');document.querySelectorAll('.nav').forEach(n=>n.classList.remove('active'))}
+function backFromDetail(){current=prev;show(prev)}
+function toggleHomeSort(){const e=document.getElementById('homeSort');e.textContent=e.textContent.includes('новое')?'Сначала старое ⇅':'Сначала новое ⇅'}
+function openAllTopics(){go('search');document.getElementById('searchQuery').value='';searchQuery='';scope('Темы',document.querySelectorAll('.seg')[1])}
+function clearRecents(){document.getElementById('recentRow').innerHTML=''}
+function resetRecents(){document.getElementById('recentRow').innerHTML='<span class="recent">↶ маркетинг</span><span class="recent">↶ кофе</span><span class="recent">↶ путешествия</span>'}
+function scope(name,el){document.querySelectorAll('.seg').forEach(x=>x.classList.remove('active'));el.classList.add('active')}
+function setTagQuery(v){tagQuery=v;if(v)tagMode='default';renderTags()}
+function setTagMode(m){tagMode=m;renderTags()}
+function renderTags(){const def=document.getElementById('tagDefault'),all=document.getElementById('allTags'),cl=document.getElementById('allClusters'),res=document.getElementById('tagResults');def.style.display=tagMode==='default'&&!selectedTag?'block':'none';all.style.display=tagMode==='allTags'&&!selectedTag?'block':'none';cl.style.display=tagMode==='allClusters'&&!selectedTag?'block':'none';res.style.display=selectedTag?'block':'none';if(tagQuery&&!selectedTag){def.style.display='block';all.style.display='none';cl.style.display='none'}}
+function selectTag(t){selectedTag=t;document.getElementById('tagResultTitle').textContent='По тегу '+t;document.getElementById('tagMaterialTitle').textContent=t==='#еда'?'Простой рецепт пасты за 15 минут':'Хороший дизайн — лучшее мышление';renderTags()}
+function backToTags(){selectedTag=null;renderTags()}
+renderTags();
+</script>
+</body></html>

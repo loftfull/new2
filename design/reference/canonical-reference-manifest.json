@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "product": "Inspira",
+  "referencePolicy": "first-accepted-high-resolution-family-wins",
+  "sourceArchive": {"libraryPath": "/INSTA/insta-canonical-highres-png.zip", "fileCount": 17},
+  "canonicalPhoneSourceSizePx": [941, 1672],
+  "binariesInGit": true,
+  "binariesInGitNote": "The protected P0 runner set is persisted as ordinary Git blobs: five derived 768x1480 canonical references under design/reference/derived and 21 exact media slices under app/src/main/res/drawable-nodpi (PR #11 and PR #16). The immutable 17-file high-resolution source archive remains in ChatGPT Library and is not duplicated wholesale in Git. Persisted binary presence is not visual approval: media must satisfy byteLength + SHA-256 + independently computed Git blob SHA-1 integrity, and each screen still requires real executable ACTUAL + runtime Compose UI-tree + DIFF/metrics. Base64/text connector bridges remain forbidden.",
+  "references": [
+    {"screenId":"topics","fileName":"библиотека_знаний_сохранённые_идеи.png","priority":"P0","widthPx":941,"heightPx":1672,"byteSize":1617825,"sha256":"87ab35279a811cde183f0d35225a5e70ef511040ea7844919c37dce5cd599e6d","immutable":true},
+    {"screenId":"saved","fileName":"сохранённое_идеи_и_вдохновение.png","priority":"P0","widthPx":941,"heightPx":1672,"byteSize":1726232,"sha256":"71f21c7e9a398168d51296ddf3230413aff3702c77e40b21537b5534675091db","immutable":true},
+    {"screenId":"tags","fileName":"библиотека_тегов_дизайн_и_вдохновение.png","priority":"P0","widthPx":941,"heightPx":1672,"byteSize":1435948,"sha256":"7f89d5d4133e0de9fbe803d3f076d4dcc7615f70db49a67de2598d185a0c7fc0","immutable":true},
+    {"screenId":"search","fileName":"поиск_дизайна_в_библиотеке_знаний.png","priority":"P0","widthPx":941,"heightPx":1672,"byteSize":1467684,"sha256":"52db4811ae06925bdf8df90e423a066456acf6ebba8d448848541bf8bf2f9c6e","immutable":true},
+    {"screenId":"material-detail","fileName":"детали_публикации_вдохновляющее_рабочее_пространс.png","priority":"P0","widthPx":941,"heightPx":1672,"byteSize":1559591,"sha256":"664c1143baf8e8125b1003946b65509d76cc0e0fb0af1585e6b392a7a5dffd2d","immutable":true},
+    {"screenId":"image-viewer","fileName":"просмотр_вдохновляющего_рабочего_пространства.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1663096,"sha256":"1709fcbfc37e0ad00df311f1b76f196aba0db8ad7642974efa4b0ec67d0504a4","immutable":true},
+    {"screenId":"material-editor","fileName":"редактирование_рабочего_пространства.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1391544,"sha256":"fd9f687a9687b2e18cf305a29da269435c76d37711fd67149d81b3c011866662","immutable":true},
+    {"screenId":"ocr-scanner","fileName":"ocr_сканер_с_выделенным_текстом.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1628604,"sha256":"16bb4d57b7a42d33194c6d6bd542f45a135aa29fd46db9dec9335b1e99cd9857","immutable":true},
+    {"screenId":"ocr-result","fileName":"экран_результата_ocr_с_заметками.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1318821,"sha256":"368b7e52b6716ac84adccc9ec75e968ff735f731d44ae7320aa02bc9876f807c","immutable":true},
+    {"screenId":"video-player","fileName":"видео_паста_за_15_минут.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1637636,"sha256":"eff90ac320ec8856a3f64ff6f75998d7270714e8d91cd71d32f595e9d7874a00","immutable":true},
+    {"screenId":"ai-actions","fileName":"экран_смартфона_с_ai_действиями.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1403527,"sha256":"8e9b609f882014cefa6f39e8504f745e90287868567ab4780dd26d8112dd2d9b","immutable":true},
+    {"screenId":"ai-analysis","fileName":"ai_анализ_вдохновляющего_рабочего_пространства.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1572484,"sha256":"2411dcf4670d75e71b3f1785ee1eed70ce65b414101a5947891530af95906c6d","immutable":true},
+    {"screenId":"found-objects","fileName":"найденные_объекты_из_instagram.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1344155,"sha256":"f3042ac9cf81bba318106725206fc5b826122aa9682ec4737624640327d98cab","immutable":true},
+    {"screenId":"notifications-processing","fileName":"уведомления_и_обработка_inspira.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1556227,"sha256":"fdb65c61a6b65fedb95a966ed29a25c039ee8ea52db30e2331ae5933f050b100","immutable":true},
+    {"screenId":"presentation-create","fileName":"создание_презентации_о_дизайне_кухни.png","priority":"P2","widthPx":941,"heightPx":1672,"byteSize":1373438,"sha256":"3a32fa73dae44ba76b1bac58e99b0f7beed44a310a8af11e93e5fd80c84db39f","immutable":true},
+    {"screenId":"post-actions-sheet","fileName":"действия_с_сохранённой_публикацией.png","priority":"P1","widthPx":941,"heightPx":1672,"byteSize":1380295,"sha256":"001950dde1d40d9e582e2c7c7b722e725fede24da09ee33674f40a0fe673b91e","immutable":true},
+    {"screenId":"route-map","fileName":"маршрутная_карта_приложения_inspira.png","priority":"P0","widthPx":1448,"heightPx":1086,"byteSize":1537743,"sha256":"c9d9a773342d2019c67b09fef9f890cbe5639bc040ec95193e918dac8d65ae33","immutable":true}
+  ]
+}

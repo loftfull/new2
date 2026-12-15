@@ -1,0 +1,22 @@
+# Windows shells are the only consumers of these, and cmd is documented to need
+# CRLF: an LF-only batch file can mis-execute `goto` targets and parenthesised
+# blocks, which is most of the control flow in build-apk.cmd and
+# tools/desktop/Inspira.cmd. eol=crlf makes the checkout right on every
+# platform, not only where core.autocrlf happens to be set.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Everything the build and the tools read stays LF.
+*.sh  text eol=lf
+*.kt  text eol=lf
+*.kts text eol=lf
+*.py  text eol=lf
+
+# Binary, never normalised.
+*.ico binary
+*.png binary
+*.apk binary
+
+# Вендорный файл Gradle - оставляем ровно таким, каким его положил wrapper.
+gradlew.bat -text

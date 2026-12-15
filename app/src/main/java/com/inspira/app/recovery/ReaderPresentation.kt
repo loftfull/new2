@@ -1,0 +1,163 @@
+package com.inspira.app.recovery
+
+import org.json.JSONObject
+import java.net.URI
+
+private val instagramHeading = Regex(
+    """^(.+?)\s+on Instagram(?::\s*["“«](.*)["”»])?$""",
+    setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+)
+private val instagramMetrics = Regex(
+    """^\s*[\d.,]+\s*[KMB]?\s+likes?(?:\s*[,·]\s*[\d.,]+\s*[KMB]?\s+comments?)?\s*[-–—]\s*[^\r\n:]+$""",
+    RegexOption.IGNORE_CASE,
+)
+private val instagramMetricCaption = Regex(
+    """^\s*[\d.,]+\s*[KMB]?\s+likes?.*?\s[-–—]\s.*?:\s*["“](.*)["”]\.?\s*$""",
+    setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+)
+
+internal fun splitInstagramHeading(raw: String): Pair<String, String?> {
+    val title = displayText(raw).trim()
+    val match = instagramHeading.matchEntire(title) ?: return title to null
+    return match.groupValues[1].trim() to match.groupValues[2].trim().takeIf(String::isNotBlank)
+}
+
+internal fun instagramCaption(raw: String): String {
+    val caption = raw.trim()
+    val quotedCaption = instagramMetricCaption.matchEntire(caption)?.groupValues?.get(1)?.trim()
+    return quotedCaption ?: caption.takeUnless(instagramMetrics::matches).orEmpty()
+}
+
+private val readerWhitespace = Regex("""[\s\u00a0]+""")
+
+internal fun sameReaderText(first: String, second: String): Boolean {
+    if (first == second && '&' !in first) return first.isNotBlank()
+    // Compare the first divergent letters before normalizing thousands of characters.
+    // Whitespace, entities and punctuation still go through the original comparison.
+    for (i in 0 until minOf(first.length, second.length)) {
+        val a = first[i]
+        val b = second[i]
+        if (a == '&' || b == '&') break
+        if (a != b) {
+            if (a.isLetterOrDigit() && b.isLetterOrDigit()) return false
+            break
+        }
+    }
+    fun normalized(text: String) = displayText(text).replace(readerWhitespace, " ").trim()
+    val left = normalized(first)
+    return left.isNotBlank() && left == normalized(second)
+}
+
+internal fun JSONObject.readerBlockText(): String =
+    optJSONArray("runs")?.objects().orEmpty().joinToString("") { it.text("text") }
+
+internal val LibraryEntry.readerTitle: String
+    get() = if (source == "Instagram" && json.text("recoveryTitleOrigin") != "user") {
+        splitInstagramHeading(title).first
+    } else displayText(title)
+
+internal val LibraryEntry.hasReaderBodyOverride: Boolean
+    get() = json.has("recoveryReadingText") && json.opt("recoveryReadingText") is String
+
+internal val LibraryEntry.readerBody: String
+    get() {
+        if (hasReaderBodyOverride) return json.text("recoveryReadingText")
+        val body = web?.text("readableText").orEmpty()
+            .ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }
+            .ifBlank {
+                val description = web?.text("description").orEmpty()
+                if (source == "Instagram") instagramCaption(description) else description
+            }
+            .ifBlank {
+                if (source == "Instagram") {
+                    val original = json.text("recoverySourceHeading").ifBlank { title }
+                    splitInstagramHeading(original).second.orEmpty()
+                } else ""
+            }
+            .ifBlank { sharedCaption }
+            .ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
+        return if (json.optBoolean("recoverySharedContent")) body else body.takeUnless { sameReaderText(it, readerTitle) }.orEmpty()
+    }
+
+internal val LibraryEntry.sharedCaption: String
+    get() = json.text("recoveryShareText").lineSequence().filterNot { line ->
+        val value = line.trim()
+        value.startsWith("content://") || value.startsWith("file://") ||
+            (linksFromText(value).singleOrNull() == value)
+    }.joinToString("\n").trim()
+
+internal val LibraryEntry.readerBlocks: List<JSONObject>
+    get() {
+        val blocks = web?.optJSONArray("readerBlocks")?.objects().orEmpty()
+        if (hasReaderBodyOverride) {
+            val replacement = readerBody.takeIf(String::isNotEmpty)?.let { body ->
+                JSONObject().put("kind", "PARAGRAPH").put("runs", org.json.JSONArray().put(JSONObject().put("text", body)))
+            }
+            val result = mutableListOf<JSONObject>()
+            var inserted = false
+            for (block in blocks) {
+                if (block.readerBlockText().isNotBlank()) {
+                    if (!inserted) { replacement?.let(result::add); inserted = true }
+                } else result += block
+            }
+            if (!inserted && replacement != null) result.add(0, replacement)
+            return result
+        }
+        val firstText = blocks.indexOfFirst { it.readerBlockText().isNotBlank() }
+        return blocks.filterIndexed { index, block ->
+            index != firstText || block.text("kind") !in setOf("HEADING", "PARAGRAPH") ||
+                !sameReaderText(block.readerBlockText(), readerTitle)
+        }
+    }
+
+internal val LibraryEntry.snapshotAttachmentId: String?
+    get() {
+        val snapshotKinds = setOf("LINK_SNAPSHOT", "METADATA_SNAPSHOT", "READER_SNAPSHOT")
+        val storedId = web?.text("previewAttachmentId").orEmpty().takeIf { web?.text("previewKind") in snapshotKinds }
+        return storedId?.takeIf(String::isNotBlank) ?: json.text("recoverySnapshotAttachmentId").takeIf(String::isNotBlank)
+    }
+
+internal val LibraryEntry.visualAttachments: List<JSONObject>
+    get() {
+        val snapshot = snapshotAttachmentId
+        return attachments.filter { it.text("id") != snapshot && !hidesMedia(it) && !it.optBoolean("recoveryReplacementVariant") &&
+            !(it.text("role") == "EDITED" && json.optJSONObject("recoveryImageReplacements")?.let { map -> map.keys().asSequence().any { key -> map.text(key) == it.text("id") } } == true)
+        }.map(::renderAttachment)
+    }
+
+internal val LibraryEntry.orderedSocialMedia: List<String>
+    get() = if (telegramLinkHost(runCatching { URI(url).host }.getOrNull()) || xPostId(url) != null) {
+        val contentIds = content.mapTo(hashSetOf()) { it.text("id") }
+        readerBlocks.asSequence()
+        .filter { it.text("kind") in setOf("IMAGE", "VIDEO") }
+        .map { it.text("attachmentId") }.filter { it in contentIds }.distinct().toList()
+    } else emptyList()
+
+internal fun sameReaderImage(first: JSONObject, second: JSONObject): Boolean {
+    if (first.text("id").isNotBlank() && first.text("id") == second.text("id")) return true
+    if (first.text("sha256").isNotBlank() && first.text("sha256") == second.text("sha256")) return true
+    val firstUrl = first.text("originUrl")
+    val secondUrl = second.text("originUrl")
+    if (firstUrl.isNotBlank() && firstUrl == secondUrl) return true
+    fun ixbtOriginal(url: String) = runCatching {
+        val uri = URI(url)
+        val marker = "/ixbt-images/"
+        uri.rawPath?.substringAfter(marker, "")?.takeIf { uri.host == "media.ixbt.site" && it.isNotBlank() }
+    }.getOrNull()
+    val original = ixbtOriginal(firstUrl)
+    return original != null && original == ixbtOriginal(secondUrl)
+}
+
+/** Current logical photos, excluding retained superseded downloads and derived history. */
+internal val LibraryEntry.collectionPhotos: List<JSONObject>
+    get() {
+        val photos = content.filter { it.text("mimeType").startsWith("image/") }
+        val order = web?.optJSONArray("instagramOriginalIds")?.strings().orEmpty().ifEmpty {
+            if ((web?.optInt("pinterestExpectedAssets") ?: 0) > 0) {
+                readerBlocks.filter { it.text("kind") == "IMAGE" }.map { it.text("attachmentId") }.filter(String::isNotBlank)
+            } else emptyList()
+        }
+        if (order.isEmpty()) return photos
+        val byId = photos.associateBy { it.text("id") }
+        return order.distinct().mapNotNull(byId::get)
+    }

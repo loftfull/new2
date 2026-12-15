@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 2,
+  "screenId": "material-detail",
+  "status": "measured-canonical-app-content-crop-v1",
+  "measurementMethod": "direct pixel measurement of the accepted 941x1672 canonical source; excludes phone bezel/system chrome while preserving all Inspira-owned pixels",
+  "source": {
+    "fileName": "детали_публикации_вдохновляющее_рабочее_пространс.png",
+    "sha256": "664c1143baf8e8125b1003946b65509d76cc0e0fb0af1585e6b392a7a5dffd2d",
+    "widthPx": 941,
+    "heightPx": 1672
+  },
+  "derivedReferenceSha256": "5990b5c7fd2240b3403813d76377d2661f1fef3b8440e7ebf40a3d0e30bfa59c",
+  "crop": {"xPx": 87, "yPx": 100, "widthPx": 768, "heightPx": 1480},
+  "lockedRobolectricProfile": {"sdk": 35, "qualifiers": "w384dp-h740dp-xhdpi", "expectedRootWidthPx": 768, "expectedRootHeightPx": 1480},
+  "masks": [],
+  "macroBoundsPx": {
+    "topBar": {"x": 28, "y": 22, "width": 716, "height": 59},
+    "heroMedia": {"x": 28, "y": 93, "width": 716, "height": 382},
+    "carouselDots": {"x": 331, "y": 478, "width": 105, "height": 22},
+    "titleBand": {"x": 28, "y": 507, "width": 716, "height": 76},
+    "metadataCards": {"x": 28, "y": 600, "width": 716, "height": 79},
+    "tagsBand": {"x": 28, "y": 692, "width": 716, "height": 45},
+    "authorComment": {"x": 28, "y": 750, "width": 716, "height": 172},
+    "actionRow": {"x": 28, "y": 940, "width": 716, "height": 115},
+    "relatedHeading": {"x": 28, "y": 1092, "width": 716, "height": 41},
+    "relatedGrid": {"x": 28, "y": 1132, "width": 716, "bottomY": 1390},
+    "bottomNavigation": {"x": 0, "y": 1392, "width": 768, "height": 88}
+  },
+  "notes": [
+    "No app-content pixels are masked.",
+    "The 941x1672 immutable source remains authoritative; this crop is a deterministic comparison derivative.",
+    "heroMedia was independently re-measured from canonical pixels: interior photo starts at y=93, remains photographic through y=474, and transitions to background at y=475..476; bounds are x=28,y=93,width=716,height=382.",
+    "Macro bounds are diagnostic gates and will be tightened from reference/actual diff evidence; they are not permission to redesign."
+  ]
+}

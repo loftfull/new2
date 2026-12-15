@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "screenId": "material-detail",
+  "sourceReference": {
+    "fileName": "детали_публикации_вдохновляющее_рабочее_пространс.png",
+    "sha256": "664c1143baf8e8125b1003946b65509d76cc0e0fb0af1585e6b392a7a5dffd2d",
+    "appCrop": {
+      "xPx": 87,
+      "yPx": 100,
+      "widthPx": 768,
+      "heightPx": 1480
+    }
+  },
+  "coordinateSpace": "derived 768x1480 app-owned crop",
+  "slices": [
+    {
+      "materialId": "workspace-hero",
+      "resourceName": "detail_workspace_hero",
+      "xPx": 28,
+      "yPx": 93,
+      "widthPx": 716,
+      "heightPx": 382,
+      "derivedPngSha256": "fc24d529f4a3a5d853e98531c291acf34d795e85303a8a157efc1a687900f859"
+    },
+    {
+      "materialId": "minimalism-related",
+      "resourceName": "detail_minimalism",
+      "xPx": 28,
+      "yPx": 1148,
+      "widthPx": 350,
+      "heightPx": 116,
+      "derivedPngSha256": "b80045333fa4f8a21eb3b7e6a3b13ca9c9e83f92fad31cb5068dac30fb5e3ba4"
+    },
+    {
+      "materialId": "good-design-related",
+      "resourceName": "detail_good_design",
+      "xPx": 394,
+      "yPx": 1148,
+      "widthPx": 350,
+      "heightPx": 116,
+      "derivedPngSha256": "f2bb9d367aea4aaab0a0c750718f58802b6bd64a1f10d607efcead87c19585f7"
+    }
+  ],
+  "policy": [
+    "Lossless deterministic crops from the immutable accepted reference.",
+    "Coordinates are canonical pixel measurements; production placeholder Box sizes are never a measurement source.",
+    "Do not alter slice geometry to make an inaccurate implementation pass.",
+    "Resource byte hashes are immutable once accepted."
+  ]
+}

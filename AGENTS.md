@@ -1,0 +1,84 @@
+## Продолжение Knowledge Hub Recovery в `loftfull/new2`
+
+Начинайте с [README.md](README.md) и [передачи Recovery](docs/RECOVERY_HANDOFF.md). Точка переноса на `main` — 0.79.4-recovery. Для этого приложения действуют актуальный [DESIGN.md](DESIGN.md) и пожелания владельца. Текущая навигация — «Библиотека», «Коллекции», «Добавить», «Поиск», «AI». Правила Phase 1 ниже сохраняют исторические эталоны раннего интерфейса. Требования о сохранности данных, проверке поведения и независимой проверке применяются к Recovery.
+
+## Current owner direction — 2026-12-10
+Owner explicitly requires autonomous recovery and real app changes. Original 0.18 source/key not found in reachable GitHub/Drive backups. Use isolated recovery branch/appId; preserve original APK and personal archive fields. Implement genuine persistent catalog/import/offline reader, no fixtures in runtime. Latest owner-selected compact unified Themes catalog and five accesses supersede historical four-tab layout. Do not claim compatible update or all previous functions recovered; no old-app uninstall/data clear. Independent review required.
+
+# INSTA / Inspira — Agent Rules
+
+## Absolute visual source of truth
+1. The **first accepted high-resolution design family from the design conversation** is the visual and interaction source of truth. Later exploratory renders may add a feature, but MUST NOT silently change architecture, navigation, component hierarchy, spacing, or visual language.
+2. The canonical first-reference home screen is the Russian `Библиотека знаний` design. Its bottom navigation is exactly: `Темы · Сохранённое · Теги · Поиск`.
+3. `design/approved/00-visual-overview.svg` is only an overview. `product/screen-manifest.json` identifies which source render is canonical for each screen. `docs/VISUAL_FIDELITY_PROTOCOL.md` defines the objective parity gate.
+4. Product behavior lives in `docs/superpowers/specs/2026-09-09-inspira-design.md`; visual/navigation corrections are authoritatively amended by `docs/superpowers/specs/2026-09-09-inspira-fidelity-amendment.md`.
+5. When documents conflict with the canonical visual reference on layout/navigation/style, the canonical visual reference and fidelity amendment win unless the user explicitly approves a redesign.
+
+## Non-negotiable fidelity rule
+The goal is NOT “similar”, “inspired by”, “Material-like”, or “same style”. The goal is the closest technically achievable reproduction of the accepted reference.
+
+Forbidden without explicit user approval:
+- moving sections or actions;
+- replacing the bottom-navigation architecture;
+- adding/removing permanent navigation destinations;
+- changing card density, grid structure, hierarchy, or information placement;
+- substituting generic Material components that visibly alter geometry;
+- changing typography scale because a framework default looks cleaner;
+- introducing dynamic color, large adaptive redesigns, decorative whitespace, or a new design language;
+- approving a screen by visual opinion alone.
+
+## Navigation contract
+Primary bottom navigation is exactly the original accepted reference:
+- **Темы**
+- **Сохранённое**
+- **Теги**
+- **Поиск**
+
+`Создать` is an action/flow launched from the relevant content context, not a permanent replacement for `Теги` unless the user explicitly changes the reference architecture.
+
+## Rendering implementation rule
+- Android + Jetpack Compose is the implementation technology, not the visual authority.
+- Material 3 may provide platform primitives, semantics and infrastructure, but its stock paddings, minimum sizes, shapes, navigation bars, chips, buttons and tonal behavior must NOT override reference geometry.
+- Prefer custom Compose primitives (`Box`, `Row`, `Column`, `Lazy*`, `BasicText`, custom `Surface`/shape wrappers) and explicit design tokens when stock components cannot reproduce the reference.
+- Disable Material You/dynamic color for the reference theme.
+- Use deterministic local fonts/assets in visual tests.
+- Keep original media immutable; derived edits are separate objects.
+
+## Pixel-accuracy workflow
+For every visually important screen:
+1. locate the canonical high-resolution reference;
+2. extract/confirm viewport, component bounds, spacing, radii, palette, typography and icon geometry;
+3. implement with explicit tokens rather than guesses;
+4. render the exact fixture state at the locked test viewport;
+5. run automated screenshot comparison;
+6. inspect reference / actual / diff overlay;
+7. fix the largest geometric differences first, then typography/colors/icon details;
+8. repeat until the screen meets the parity gate in `docs/VISUAL_FIDELITY_PROTOCOL.md`;
+9. only then mark visual QA complete.
+
+A screenshot test baseline MUST NOT be regenerated from an inaccurate implementation merely to make CI green. Reference updates require an explicit approved design change.
+
+## Product boundary
+Inspira is an Android knowledge library for user-selected Instagram material. Core loop: Share -> import -> analyze -> organize -> inspect -> extract -> edit -> connect -> reuse.
+
+Do not turn the app into a social network, full Photoshop/video editor, or generic primary chatbot. Editing exists to preserve and reuse knowledge.
+
+## Data provenance
+Every AI-derived object must retain provenance to source material: note block, OCR block, extracted object, fragment, transcript segment, AI statement and presentation slide.
+
+## AI behavior
+AI is contextual to material/image/video/fragment/topic/selection/library. Generated content is editable and clearly distinguished from original source content.
+
+## Engineering rules
+- Keep import, media, OCR, AI, search, storage and UI behind clear interfaces.
+- External AI/OCR providers must be replaceable without rewriting domain/UI layers.
+- Prefer local-first metadata and resilient background processing.
+- Never claim a processing step completed before its state is persisted.
+- Behavior changes use red-green-refactor.
+- Loading, empty, success, partial and failure states are real states, not static mock screens.
+
+## Security/privacy
+- Never commit API keys or tokens.
+- Request only Android permissions required by a concrete feature.
+- Treat imported media and derived knowledge as private user data.
+- Preserve the original source link and original media representation when available.

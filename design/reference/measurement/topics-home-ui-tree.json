@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 2,
+  "screenId": "topics",
+  "uiTreeExpectations": [
+    {
+      "id": "home-share-banner",
+      "selector": {"testTag": "home-share-banner"},
+      "expectedBounds": [28, 94, 744, 195],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/topics-home-reference.png",
+        "measurementPath": "design/reference/measurement/topics-home.json#macroBoundsPx.shareBanner",
+        "method": "Canonical share-banner diagnostic rectangle; fixed-height source differs by 1px and is not the canonical target.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "home-topic-grid",
+      "selector": {"testTag": "home-topic-grid"},
+      "expectedBounds": [28, 273, 744, 471],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/topics-home-reference.png",
+        "measurementPath": "design/reference/measurement/topics-home.json#macroBoundsPx.topicGrid",
+        "method": "Canonical topic-grid diagnostic rectangle; independent review found current fixed-row source stack does not establish this macro rectangle as the full semantics-node layout box.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "home-saved-grid",
+      "selector": {"testTag": "home-saved-grid"},
+      "expectedBounds": [28, 564, 744, 1390],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/topics-home-reference.png",
+        "measurementPath": "design/reference/measurement/topics-home.json#macroBoundsPx.savedGrid",
+        "method": "Canonical visible viewport diagnostic rectangle; variable-height material cards do not independently establish y=1390 as the full semantics-node bottom.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "home-media-workspace",
+      "selector": {"testTag": "home-media-workspace"},
+      "expectedBounds": [28, 565, 260, 788],
+      "tolerancePx": 4,
+      "boundKind": "diagnostic",
+      "measurementEvidence": {
+        "sourceType": "canonical-diagnostic-region",
+        "canonicalReference": "design/reference/derived/topics-home-reference.png",
+        "measurementPath": "design/reference/measurement/topics-media-slices.json#slices[resourceName=home_workspace]",
+        "method": "Lossless immutable-reference crop x=28,y=565,w=232,h=223 proves the visible photographic media region, but does not yet prove the full tagged Compose layout box because the parent card border draws over the same uninset child geometry.",
+        "implementationIndependent": true
+      }
+    },
+    {
+      "id": "bottom-navigation",
+      "selector": {"testTag": "bottom-navigation"},
+      "expectedBounds": [0, 1392, 768, 1480],
+      "tolerancePx": 4,
+      "boundKind": "layout",
+      "measurementEvidence": {
+        "sourceType": "canonical-layout-boundary",
+        "canonicalReference": "design/reference/derived/topics-home-reference.png",
+        "measurementPath": "design/reference/measurement/topics-home.json#macroBoundsPx.bottomNavigation",
+        "method": "Direct canonical navigation boundary repeated across all five P0 references; fixed app-owned bottom-navigation region spans y=1392..1480 independently of production source dimensions.",
+        "implementationIndependent": true,
+        "authorityScope": "shared-cross-screen"
+      }
+    }
+  ],
+  "notes": [
+    "Issue #22 provenance review: only boundKind=layout entries carry UI-tree pass/fail authority, and shared-cross-screen layout evidence cannot by itself unlock a screen geometry PASS.",
+    "Issue #27 correction: home-media-workspace remains a geometry-neutral semantics hook, but the exact visible-photo crop is diagnostic until canonical outer layout-box ownership is independently proven.",
+    "Diagnostic rectangles remain preserved as evidence but cannot by themselves pass or fail geometry.",
+    "Tolerance 4px equals the locked +/-2dp geometry policy at xhdpi for authoritative layout bounds.",
+    "Production source dimensions may disprove a macro rectangle but are never used as the canonical target."
+  ]
+}

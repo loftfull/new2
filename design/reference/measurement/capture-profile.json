@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "profileId": "canonical-phone-xhdpi-v2",
+  "purpose": "deterministic Roborazzi actual capture aligned 1:1 to the measured canonical Inspira-owned Home crop",
+  "robolectric": {
+    "sdk": 35,
+    "qualifiers": "w384dp-h740dp-xhdpi",
+    "expectedContentWidthPx": 768,
+    "expectedContentHeightPx": 1480
+  },
+  "canonicalPhoneRender": {
+    "sourceWidthPx": 941,
+    "sourceHeightPx": 1672,
+    "containsDecorativePhoneFrame": true
+  },
+  "canonicalHomeMeasurement": "design/reference/measurement/topics-home.json",
+  "alignmentPolicy": "Reference and actual must be compared at identical 768x1480 app-content dimensions. Do not stretch, auto-scale or silently align a wrong implementation.",
+  "systemUiPolicy": "The measured canonical crop excludes decorative bezel, status bar and Android system navigation chrome. No Inspira-owned app-content pixels are masked in the Home v1 gate.",
+  "status": "capture-profile-locked-home-crop-measured"
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "screenId": "topics",
+  "sourceReference": {
+    "fileName": "библиотека_знаний_сохранённые_идеи.png",
+    "sha256": "87ab35279a811cde183f0d35225a5e70ef511040ea7844919c37dce5cd599e6d",
+    "appCrop": {"xPx": 87, "yPx": 100, "widthPx": 768, "heightPx": 1480}
+  },
+  "coordinateSpace": "derived 768x1480 app-owned crop",
+  "slices": [
+    {"materialId":"workspace","resourceName":"home_workspace","xPx":28,"yPx":565,"widthPx":232,"heightPx":223,"derivedPngSha256":"5316c9d9997e5f4dcb061d6494818447e924b2959a41bad23dfe0029cb8011d9"},
+    {"materialId":"good-design","resourceName":"home_good_design","xPx":270,"yPx":565,"widthPx":232,"heightPx":223,"derivedPngSha256":"e244970e01b868be75d57d3e2e2127b9d2ded62a1d72aa579efd345c73ffc142"},
+    {"materialId":"morning","resourceName":"home_morning","xPx":512,"yPx":565,"widthPx":232,"heightPx":223,"derivedPngSha256":"832385b6de824f07e7dee0321cac48acd9460086c5992d219199ea96d2c67f3f"},
+    {"materialId":"mountains","resourceName":"home_mountains","xPx":28,"yPx":939,"widthPx":232,"heightPx":220,"derivedPngSha256":"548d36c66d2703ff9457cff0a14b319f918695b66c3220e09c6933ef52825072"},
+    {"materialId":"small-steps","resourceName":"home_small_steps","xPx":270,"yPx":939,"widthPx":232,"heightPx":220,"derivedPngSha256":"718766027c7f61d9c59fef1d63fc52697542f045d39d254a3f1df3435a05bf54"},
+    {"materialId":"sketches","resourceName":"home_sketches","xPx":512,"yPx":939,"widthPx":232,"heightPx":220,"derivedPngSha256":"4b0a2e26cb7c73889972889af221b6d35619d65d7aa5a4919f438e1537e72bc1"}
+  ],
+  "policy": [
+    "These are lossless deterministic media slices from the immutable accepted Home reference, not replacement whole-screen goldens.",
+    "Slices intentionally include media-type badge pixels where present in the accepted reference; production UI must not draw those badge pixels a second time.",
+    "Resource byte hashes are immutable and must be verified before promotion into Android drawable-nodpi resources."
+  ]
+}

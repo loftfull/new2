@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>INSTA Mission Control</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/monitor.css" />
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div>
+        <div class="eyebrow">INSTA / INSPIRA</div>
+        <h1>Mission Control</h1>
+        <p id="subtitle">Проверяемое состояние проекта, агентов, CI и visual parity.</p>
+      </div>
+      <div class="header-actions">
+        <div id="live" class="live"><span></span> STREAM</div>
+        <div id="githubLive" class="live"><span></span> GITHUB</div>
+        <div id="agentHudLive" class="live"><span></span> AGENTHUD</div>
+        <button id="refresh">Обновить</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero-grid">
+        <article class="hero-card primary">
+          <div class="label">Состояние проекта</div>
+          <div class="health-line"><span id="healthDot" class="dot"></span><strong id="health">Загрузка…</strong></div>
+          <div id="healthMeta" class="muted">—</div>
+        </article>
+        <article class="hero-card">
+          <div class="label">Активная ветка</div>
+          <strong id="branch">—</strong>
+          <div id="sha" class="mono muted">—</div>
+        </article>
+        <article class="hero-card">
+          <div class="label">Последний commit</div>
+          <strong id="commitMessage">—</strong>
+          <div id="commitDate" class="muted">—</div>
+        </article>
+        <article class="hero-card">
+          <div class="label">Последний CI</div>
+          <strong id="ci">—</strong>
+          <div id="ciMeta" class="muted">—</div>
+        </article>
+      </section>
+
+      <section class="panel stages-panel">
+        <div class="panel-title"><h2>Этапы проекта</h2><span id="ledgerMeta" class="badge">project ledger</span></div>
+        <div id="stages" class="stages"></div>
+      </section>
+
+      <section class="section-grid visual-grid">
+        <div class="panel">
+          <div class="panel-title"><h2>Visual evidence</h2><span class="badge">Reference → Actual → Diff</span></div>
+          <div id="visualEvidence" class="visual-evidence"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-title"><h2>Правило доверия</h2><span class="badge">evidence only</span></div>
+          <div class="trust-box">
+            <strong>Никаких «готово» без доказательства</strong>
+            <p>Visual PASS появляется только после реального Roborazzi ACTUAL + diff/metrics. Если ACTUAL отсутствует, терминал показывает это как отсутствие результата, а не как успех.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-grid">
+        <div class="panel agents-panel">
+          <div class="panel-title"><h2>Агенты</h2><span id="agentCount" class="badge">0</span></div>
+          <div id="agents" class="agents"></div>
+          <div class="subheading">Live AgentHUD feed</div>
+          <div id="agentFeed" class="terminal"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title"><h2>Активная работа</h2><span class="badge">GitHub evidence</span></div>
+          <div id="prs" class="list"></div>
+        </div>
+      </section>
+
+      <section class="section-grid three">
+        <div class="panel">
+          <div class="panel-title"><h2>Последние commits</h2></div>
+          <div id="commits" class="list compact"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-title"><h2>CI / Workflows</h2></div>
+          <div id="runs" class="list compact"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-title"><h2>Блокеры / Issues</h2></div>
+          <div id="issues" class="list compact"></div>
+        </div>
+      </section>
+
+      <section class="panel status-panel">
+        <div class="panel-title"><h2>AUTONOMOUS_STATUS.md</h2><span id="generated" class="muted"></span></div>
+        <pre id="statusDoc">Загрузка…</pre>
+      </section>
+    </main>
+
+    <footer>Источник истины: GitHub API + AgentHUD + machine-readable project ledger. Dashboard не генерирует «успех» без наблюдаемого evidence.</footer>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

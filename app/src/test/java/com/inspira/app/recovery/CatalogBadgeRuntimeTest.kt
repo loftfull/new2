@@ -1,0 +1,292 @@
+package com.inspira.app.recovery
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.github.takahirom.roborazzi.captureRoboImage
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w360dp-h720dp-xhdpi")
+class CatalogBadgeRuntimeTest {
+    @get:Rule val compose = createComposeRule()
+    private lateinit var store: LibraryStore
+
+    @Before fun prepare() { store = LibraryStore(ApplicationProvider.getApplicationContext()) }
+    @After fun close() { store.close() }
+
+    private fun image(id: String, color: Int, role: String = "CONTENT", width: Int = 12, height: Int = 8): JSONObject {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bytes = try {
+            bitmap.eraseColor(color)
+            ByteArrayOutputStream().also { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
+        } finally { bitmap.recycle() }
+        val temporary = store.mediaRoot.resolve("badge-$id").apply { writeBytes(bytes) }
+        val digest = hash(temporary)
+        val file = store.mediaRoot.resolve(digest)
+        if (file.exists()) temporary.delete() else assertTrue(temporary.renameTo(file))
+        return JSONObject().put("id", id).put("fileName", "$digest.png").put("sha256", digest)
+            .put("byteSize", bytes.size).put("width", width).put("height", height)
+            .put("mimeType", "image/png").put("role", role)
+    }
+
+    private fun carousel(): LibraryEntry {
+        val images = listOf(image("red", android.graphics.Color.RED), image("blue", android.graphics.Color.BLUE))
+        return LibraryEntry(JSONObject().put("id", "badge-carousel").put("title", "Проверка метаданных")
+            .put("sourceUrl", "https://www.instagram.com/p/CatalogBadges/").put("state", "READY")
+            .put("attachments", JSONArray(images)).put("webPublication", JSONObject()
+                .put("instagramKind", "CAROUSEL").put("instagramExpectedAssets", 2)
+                .put("instagramOriginalIds", JSONArray(images.map { it.text("id") }))))
+    }
+
+    private fun settledPreview(entry: LibraryEntry) {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithContentDescription(entry.readerTitle, useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitForIdle()
+    }
+
+    @Test fun instagramPosterFitsInTheCatalogWithoutClippingTheFrame() {
+        val poster = image("portrait", android.graphics.Color.RED, "POSTER", width = 90, height = 160)
+        val entry = LibraryEntry(JSONObject().put("id", "portrait-preview").put("title", "Вертикальная обложка")
+            .put("sourceUrl", "https://www.instagram.com/p/PortraitPoster/").put("state", "PARTIAL")
+            .put("attachments", JSONArray().put(poster)))
+        compose.setContent {
+            Box(Modifier.width(328.dp)) { MaterialTile(entry, store, 1, feedView = true) {} }
+        }
+        settledPreview(entry)
+        val bitmap = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
+            .captureToImage().asAndroidBitmap()
+        val y = bitmap.height / 2
+        assertEquals(android.graphics.Color.RED, bitmap.getPixel(bitmap.width / 2, y))
+        assertNotEquals(android.graphics.Color.RED, bitmap.getPixel(bitmap.width / 8, y))
+        assertTrue("The whole downloaded poster is visible inside the restored feed height",
+            kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - 16f / 9f) < .02f)
+        compose.onRoot().captureRoboImage("recovery-instagram-whole-poster.png")
+    }
+
+    @Test fun previewsUseTheSelectedCatalogGeometryAndTheFramingEditorMatchesIt() {
+        val portrait = image("original-portrait", android.graphics.Color.BLUE, width = 90, height = 160)
+        val entry = LibraryEntry(JSONObject().put("id", "portrait-original").put("title", "Вертикальное фото")
+            .put("sourceUrl", "https://www.instagram.com/p/PortraitOriginal/").put("state", "READY")
+            .put("attachments", JSONArray().put(portrait)))
+        val mode = mutableIntStateOf(0)
+        compose.setContent {
+            Box(Modifier.width(328.dp)) {
+                MaterialTile(entry, store, mode.intValue.coerceAtLeast(1), feedView = mode.intValue == 0, onEdit = {}) {}
+            }
+        }
+        val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
+        for ((view, expectedRatio) in listOf(0 to 16f / 9f, 1 to 1f / .66f, 2 to 5f / 4f, 3 to 1f)) {
+            compose.runOnIdle { mode.intValue = view }
+            settledPreview(entry)
+            val bitmap = preview.captureToImage().asAndroidBitmap()
+            assertTrue(kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - expectedRatio) < .02f)
+            assertEquals(android.graphics.Color.BLUE, bitmap.getPixel(bitmap.width / 8, bitmap.height / 2))
+            val card = compose.onNodeWithTag("material-${entry.id}").getUnclippedBoundsInRoot()
+            val menu = compose.onNodeWithTag("material-edit-${entry.id}", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertEquals(2.dp, card.right - menu.right)
+            if (view == 1) {
+                val cover = preview.getUnclippedBoundsInRoot()
+                assertEquals(2.dp, cover.left - card.left)
+                assertEquals(108.dp, cover.right - cover.left)
+            }
+        }
+        preview.performTouchInput { longClick() }
+        val viewport = compose.onNodeWithTag("image-framing-viewport", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue(kotlin.math.abs((viewport.right - viewport.left) / (viewport.bottom - viewport.top) - 1f) < .02f)
+    }
+
+    @Test fun countAndTypeLiveTogetherInLowerRightCornerForTwoColumnsRowsAndFeed() {
+        val entry = carousel()
+        val columns = mutableIntStateOf(2)
+        val feed = mutableStateOf(false)
+        compose.setContent {
+            Box(Modifier.width(if (columns.intValue == 2) 164.dp else 328.dp)) {
+                MaterialTile(entry, store, columns.intValue, feed.value) {}
+            }
+        }
+        for ((count, isFeed) in listOf(2 to false, 1 to false, 1 to true)) {
+            compose.runOnIdle { columns.intValue = count; feed.value = isFeed }
+            settledPreview(entry)
+            compose.onNodeWithTag("material-kind-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithTag("material-measure-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithTag("material-cover-kind-${entry.id}", useUnmergedTree = true)
+                .assertContentDescriptionEquals("Тип публикации: Карусель")
+            val measure = compose.onNodeWithTag("material-cover-measure-${entry.id}", useUnmergedTree = true)
+            measure.assertTextEquals("2").assertContentDescriptionEquals("2 вложения")
+            val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val badge = measure.getUnclippedBoundsInRoot()
+            val type = compose.onNodeWithTag("material-cover-kind-${entry.id}", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue("Count follows type", badge.left >= type.right)
+            assertTrue("Badge stays close to the bottom-right edge", preview.right - badge.right in 0.dp..12.dp &&
+                preview.bottom - badge.bottom in 0.dp..12.dp)
+            compose.onRoot().captureRoboImage("recovery-badges-${if (isFeed) "feed" else count.toString()}.png")
+        }
+    }
+
+    @Test fun threeColumnOverlayKeepsSmallerBackgroundWithoutDuplicateFooterBadges() {
+        val entry = carousel()
+        var opened = false
+        compose.setContent { Box(Modifier.width(104.dp)) { MaterialTile(entry, store, 3) { opened = true } } }
+        settledPreview(entry)
+        compose.onNodeWithTag("material-cover-kind-${entry.id}", useUnmergedTree = true)
+            .assertWidthIsEqualTo(10.dp).assertHeightIsEqualTo(10.dp)
+        val count = compose.onNodeWithTag("material-cover-measure-${entry.id}", useUnmergedTree = true)
+        count.assertTextEquals("2").assertContentDescriptionEquals("2 вложения")
+        val countBounds = count.getUnclippedBoundsInRoot()
+        assertTrue("Compact count background", (countBounds.bottom - countBounds.top) <= 13.dp)
+        compose.onNodeWithTag("material-kind-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("material-measure-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("material-${entry.id}").performClick()
+        assertTrue(opened)
+        compose.onRoot().captureRoboImage("recovery-badges-three-columns.png")
+    }
+
+    @Test fun singleReelDurationFollowsTypeOnCover() {
+        val poster = image("poster", android.graphics.Color.RED, "POSTER")
+        // Availability fixture: positive local bytes and matching persisted size; player codec tests are separate.
+        val videoFixture = store.mediaRoot.resolve("badge-video-fixture").apply { writeBytes("local video availability fixture".toByteArray()) }
+        val videoHash = hash(videoFixture)
+        videoFixture.copyTo(store.mediaRoot.resolve(videoHash), overwrite = true)
+        val video = JSONObject().put("id", "video").put("role", "CONTENT")
+            .put("mimeType", "video/mp4").put("durationMs", 83_000)
+            .put("sha256", videoHash).put("fileName", "$videoHash.mp4").put("byteSize", videoFixture.length())
+        val entry = LibraryEntry(JSONObject().put("id", "badge-video").put("title", "Видео")
+            .put("sourceUrl", "https://www.instagram.com/reel/CatalogVideo/").put("state", "PARTIAL")
+            .put("attachments", JSONArray().put(poster).put(video)))
+        val frameBitmap = Bitmap.createBitmap(12, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }
+        val clipPath = store.mediaRoot.resolve(videoHash).path
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addMetadata(
+            clipPath, android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, "12")
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addMetadata(
+            clipPath, android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT, "8")
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addScaledFrame(
+            org.robolectric.shadows.util.DataSource.toDataSource(clipPath), 0, 12, 8, frameBitmap)
+        compose.setContent { Box(Modifier.width(164.dp)) { MaterialTile(entry, store, 2) {} } }
+        settledPreview(entry)
+        val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
+            .captureToImage().asAndroidBitmap()
+        assertEquals(android.graphics.Color.GREEN, preview.getPixel(preview.width / 2, preview.height / 2))
+        compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("material-cover-kind-${entry.id}", useUnmergedTree = true)
+            .assertContentDescriptionEquals("Тип публикации: Reels")
+        compose.onNodeWithTag("material-cover-measure-${entry.id}", useUnmergedTree = true)
+            .assertTextEquals("1:23").assertContentDescriptionEquals("Продолжительность: 1:23")
+        compose.onRoot().captureRoboImage("recovery-reel-catalog.png")
+        compose.onNodeWithTag("material-kind-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("material-measure-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true).performTouchInput { longClick() }
+        compose.onNodeWithText("Ракурс изображения").assertIsDisplayed()
+        val frame = compose.onNodeWithTag("image-framing-viewport")
+        compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
+        val frameBounds = frame.getUnclippedBoundsInRoot()
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithContentDescription("Рамка кадрирования").fetchSemanticsNodes().isNotEmpty()
+        }
+        frame.performTouchInput {
+            pinch(center - Offset(35f, 0f), center - Offset(130f, 0f),
+                center + Offset(35f, 0f), center + Offset(130f, 0f))
+        }
+        assertEquals(frameBounds, frame.getUnclippedBoundsInRoot())
+        compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test fun videoWithoutAnyLocalPreviewHasNoCenterPlayGlyphInRow() {
+        val entry = LibraryEntry(JSONObject().put("id", "no-preview").put("title", "Видео YouTube")
+            .put("sourceUrl", "https://www.youtube.com/watch?v=abcdefghijk").put("state", "PARTIAL"))
+        compose.setContent { Box(Modifier.width(330.dp)) { MaterialTile(entry, store, 1) {} } }
+        val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
+        val pixels = preview.captureToImage().asAndroidBitmap()
+        val center = pixels.getPixel(pixels.width / 2, pixels.height / 2)
+        for (y in pixels.height / 3..pixels.height * 2 / 3) {
+            for (x in pixels.width / 3..pixels.width * 2 / 3) assertEquals(center, pixels.getPixel(x, y))
+        }
+        compose.onNodeWithTag("material-kind-${entry.id}", useUnmergedTree = true)
+            .assertContentDescriptionEquals("Тип публикации: Видео")
+    }
+
+    @Test fun missingReelDoesNotClaimReadyVideoOrDurationAndKeepsExplicitStatuses() {
+        val poster = image("missing-poster", android.graphics.Color.DKGRAY, "POSTER")
+        val video = JSONObject().put("id", "absent-video").put("role", "CONTENT")
+            .put("mimeType", "video/mp4").put("durationMs", 83_000).put("sha256", "a".repeat(64)).put("byteSize", 200)
+        val data = JSONObject().put("id", "missing-reel").put("title", "Недоступный ролик")
+            .put("sourceUrl", "https://www.instagram.com/reel/MissingClip/").put("state", "PARTIAL")
+            .put("attachments", JSONArray().put(poster).put(video))
+        val state = mutableStateOf(LibraryEntry(data))
+        compose.setContent { Box(Modifier.width(164.dp)) { MaterialTile(state.value, store, 2) {} } }
+        compose.onNodeWithTag("material-status-missing-reel", useUnmergedTree = true).assertTextEquals("Видео не загружено")
+        compose.onNodeWithTag("material-cover-kind-missing-reel", useUnmergedTree = true)
+            .assertContentDescriptionEquals("Тип публикации: Обложка")
+        compose.onNodeWithTag("material-cover-measure-missing-reel", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
+        for ((stored, label) in listOf("FAILED" to "Ошибка загрузки", "CANCELLED" to "Загрузка отменена")) {
+            compose.runOnIdle { state.value = LibraryEntry(JSONObject(data.toString()).put("state", stored)) }
+            compose.onNodeWithTag("material-status-missing-reel", useUnmergedTree = true).assertTextEquals(label)
+        }
+        compose.runOnIdle { state.value = LibraryEntry(JSONObject(data.toString()).put("state", "READY")
+            .put("recoveryHiddenMedia", JSONArray().put(JSONObject().put("id", "absent-video")))) }
+        compose.onNodeWithTag("material-status-missing-reel", useUnmergedTree = true).assertTextEquals("Видео скрыто")
+    }
+
+    @Test fun pressingTheCoverOpensFramingAndOrdinaryTapOpensThePost() {
+        val fixture = carousel()
+        store.upsert(fixture)
+        val entry = store.find(fixture.id)!!
+        var opened = false
+        compose.setContent { Box(Modifier.width(164.dp)) { MaterialTile(entry, store, 2) { opened = true } } }
+        settledPreview(entry)
+        val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
+        preview.performTouchInput { longClick() }
+        compose.onNodeWithText("Ракурс изображения").assertIsDisplayed()
+        assertFalse(opened)
+        compose.onNodeWithContentDescription("Закрыть настройку ракурса").performClick()
+        preview.performTouchInput { click() }
+        assertTrue(opened)
+    }
+
+    @Test fun searchResultsReuseTheRowPreviewAndCoverBadgeAndRemainClickable() {
+        val fixture = carousel()
+        val id = store.saveUrl(fixture.url)
+        store.edit(id) { saved ->
+            saved.put("title", fixture.title).put("state", "READY")
+                .put("attachments", fixture.json.getJSONArray("attachments"))
+                .put("webPublication", fixture.json.getJSONObject("webPublication"))
+        }
+        val entry = store.find(id)!!
+        var opened: String? = null
+        compose.setContent { LibrarySearchSheet("метаданных", true, listOf(entry), store, {}, {}, { found, _ -> opened = found.id }) }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("search-hit-$id").fetchSemanticsNodes().isNotEmpty() }
+        settledPreview(entry)
+        compose.onNodeWithTag("material-preview-$id", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("material-cover-measure-$id", useUnmergedTree = true).assertTextEquals("2")
+        compose.onNodeWithTag("material-kind-$id", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("В заголовке · instagram.com", useUnmergedTree = true)
+            .assertTextEquals("В заголовке")
+        compose.onNodeWithTag("search-hit-$id").performClick()
+        assertEquals(id, opened)
+        compose.onRoot().captureRoboImage("recovery-badges-search.png")
+    }
+}

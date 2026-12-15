@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "screenId": "search",
+  "sourceReference": {
+    "fileName": "поиск_дизайна_в_библиотеке_знаний.png",
+    "sha256": "52db4811ae06925bdf8df90e423a066456acf6ebba8d448848541bf8bf2f9c6e",
+    "appCrop": {
+      "xPx": 87,
+      "yPx": 100,
+      "widthPx": 768,
+      "heightPx": 1480
+    }
+  },
+  "coordinateSpace": "derived 768x1480 app-owned crop",
+  "slices": [
+    {
+      "materialId": "good-design",
+      "resourceName": "search_good_design",
+      "xPx": 26,
+      "yPx": 806,
+      "widthPx": 203,
+      "heightPx": 173,
+      "derivedPngSha256": "8ef8c6c4ef0a89dc09a93aa8c148de0172477f46a19d66488a18344a228d2ba0"
+    },
+    {
+      "materialId": "morning-coffee",
+      "resourceName": "search_morning_coffee",
+      "xPx": 26,
+      "yPx": 990,
+      "widthPx": 203,
+      "heightPx": 172,
+      "derivedPngSha256": "8d3691a53d9f2d8aa15409c8305a2d4cb66aa78ce3b3859a96e996de3737d746"
+    },
+    {
+      "materialId": "workspace",
+      "resourceName": "search_workspace",
+      "xPx": 26,
+      "yPx": 1173,
+      "widthPx": 203,
+      "heightPx": 226,
+      "derivedPngSha256": "16e8bd02e5ce2a7858d9f90a06f4359672eb4aa949d2c79c62aec360a7ac7d3e"
+    }
+  ],
+  "policy": [
+    "Lossless deterministic crops from the immutable accepted reference.",
+    "Coordinates are canonical pixel measurements; production placeholder Box sizes are never a measurement source.",
+    "Do not alter slice geometry to make an inaccurate implementation pass.",
+    "Resource byte hashes are immutable once accepted."
+  ]
+}

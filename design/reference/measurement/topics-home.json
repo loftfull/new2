@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 2,
+  "screenId": "topics",
+  "status": "measured-canonical-app-content-crop-v2",
+  "measurementMethod": "pixel scan plus direct visual verification of the accepted 941x1672 source; crop excludes decorative phone bezel, status bar and Android system navigation region while preserving the complete Inspira-owned app surface",
+  "source": {
+    "fileName": "библиотека_знаний_сохранённые_идеи.png",
+    "sha256": "87ab35279a811cde183f0d35225a5e70ef511040ea7844919c37dce5cd599e6d",
+    "widthPx": 941,
+    "heightPx": 1672
+  },
+  "derivedReferenceSha256": "1d3437a053380d0cd18876e10d5e9d3eb8a72a0096e97f62ae0f23df87ba5118",
+  "crop": {
+    "xPx": 87,
+    "yPx": 100,
+    "widthPx": 768,
+    "heightPx": 1480
+  },
+  "lockedRobolectricProfile": {
+    "sdk": 35,
+    "qualifiers": "w384dp-h740dp-xhdpi",
+    "expectedRootWidthPx": 768,
+    "expectedRootHeightPx": 1480
+  },
+  "macroBoundsPx": {
+    "screenHorizontalInset": 28,
+    "titleInk": {"x": 38, "y": 31, "width": 351, "height": 31},
+    "searchIconBox": {"x": 698, "y": 31, "width": 35, "height": 35},
+    "shareBanner": {"x": 28, "y": 94, "width": 716, "height": 101},
+    "topicsHeadingBand": {"x": 28, "y": 224, "width": 716, "height": 32},
+    "topicGrid": {"x": 28, "y": 273, "width": 716, "height": 198},
+    "topicRow1": {"y": 273, "height": 94},
+    "topicRow2": {"y": 377, "height": 94},
+    "savedHeadingBand": {"x": 28, "y": 510, "width": 716, "height": 42},
+    "savedGrid": {"x": 28, "y": 564, "width": 716, "bottomY": 1390},
+    "savedRow1MediaBand": {"y": 565, "height": 223},
+    "savedRow2MediaBand": {"y": 939, "height": 220},
+    "bottomNavigation": {"x": 0, "y": 1392, "width": 768, "height": 88}
+  },
+  "gridGeometryPx": {
+    "columns": 3,
+    "horizontalGap": 10,
+    "verticalTopicGap": 10,
+    "nominalColumnWidth": 232,
+    "note": "Integer pixel distribution varies by one or two pixels between columns; Compose must use the locked viewport and measured gaps rather than hardcoding three identical bitmap widths."
+  },
+  "masks": [],
+  "notes": [
+    "No app-content pixels are masked in v2.",
+    "The crop is a derived test reference only; the immutable 941x1672 source remains authoritative.",
+    "Do not resize the actual screenshot. Dimension mismatch is a hard failure.",
+    "macroBoundsPx are intended for mismatch diagnosis and major-geometry gates; typography ink boxes are not layout boxes.",
+    "Exact media thumbnails must be derived losslessly from the canonical source or equivalent original deterministic assets; solid placeholders cannot receive visual approval."
+  ]
+}

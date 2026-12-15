@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "screenId": "tags",
+  "sourceReference": {
+    "fileName": "библиотека_тегов_дизайн_и_вдохновение.png",
+    "sha256": "7f89d5d4133e0de9fbe803d3f076d4dcc7615f70db49a67de2598d185a0c7fc0",
+    "appCrop": {
+      "xPx": 87,
+      "yPx": 100,
+      "widthPx": 768,
+      "heightPx": 1480
+    }
+  },
+  "coordinateSpace": "derived 768x1480 app-owned crop",
+  "slices": [
+    {
+      "materialId": "workspace",
+      "resourceName": "tags_workspace",
+      "xPx": 28,
+      "yPx": 1083,
+      "widthPx": 232,
+      "heightPx": 191,
+      "derivedPngSha256": "3b58390006c74678454ec8550b707729509f181f2e66b2541b631d01d6700579"
+    },
+    {
+      "materialId": "good-design",
+      "resourceName": "tags_good_design",
+      "xPx": 270,
+      "yPx": 1083,
+      "widthPx": 232,
+      "heightPx": 191,
+      "derivedPngSha256": "9a5662b45af7779a70d1bd516c02666f932120ef54300ce1027b26e3a38aeaa2"
+    },
+    {
+      "materialId": "minimalism",
+      "resourceName": "tags_minimalism",
+      "xPx": 512,
+      "yPx": 1083,
+      "widthPx": 232,
+      "heightPx": 191,
+      "derivedPngSha256": "2f51af6885be48e283a063814da36669c5c4470737107d454231c50e1e49814f"
+    }
+  ],
+  "policy": [
+    "Lossless deterministic crops from the immutable accepted reference.",
+    "Coordinates are canonical pixel measurements; production placeholder Box sizes are never a measurement source.",
+    "Do not alter slice geometry to make an inaccurate implementation pass.",
+    "Resource byte hashes are immutable once accepted."
+  ]
+}

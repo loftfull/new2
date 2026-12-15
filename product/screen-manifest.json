@@ -1,0 +1,40 @@
+{
+  "product": "Inspira",
+  "platform": "Android",
+  "uiLanguage": "ru",
+  "referencePolicy": "first-accepted-high-resolution-family-wins-on-layout-navigation-and-style",
+  "visualOverview": "design/approved/00-visual-overview.svg",
+  "visualFidelityProtocol": "docs/VISUAL_FIDELITY_PROTOCOL.md",
+  "canonicalPhoneSourceSizePx": [941, 1672],
+  "bottomNavigation": ["topics", "saved", "tags", "search"],
+  "bottomNavigationLabelsRu": ["Темы", "Сохранённое", "Теги", "Поиск"],
+  "screens": [
+    {"id":"topics","canonicalSourceAsset":"библиотека_знаний_сохранённые_идеи.png","status":"approved","priority":"P0","note":"Original accepted home: Библиотека знаний; overrides later Inspira home variants."},
+    {"id":"saved","canonicalSourceAsset":"сохранённое_идеи_и_вдохновение.png","status":"approved","priority":"P0"},
+    {"id":"tags","canonicalSourceAsset":"библиотека_тегов_дизайн_и_вдохновение.png","status":"approved","priority":"P0"},
+    {"id":"search","canonicalSourceAsset":"поиск_дизайна_в_библиотеке_знаний.png","status":"approved","priority":"P0","note":"Later recommendation screens may extend behavior without replacing this architecture."},
+    {"id":"material-detail","canonicalSourceAsset":"детали_публикации_вдохновляющее_рабочее_пространс.png","status":"approved","priority":"P0"},
+    {"id":"image-viewer","canonicalSourceAsset":"просмотр_вдохновляющего_рабочего_пространства.png","status":"approved","priority":"P1"},
+    {"id":"material-editor","canonicalSourceAsset":"редактирование_рабочего_пространства.png","status":"approved","priority":"P1"},
+    {"id":"ocr-scanner","canonicalSourceAsset":"ocr_сканер_с_выделенным_текстом.png","status":"approved","priority":"P1"},
+    {"id":"ocr-result","canonicalSourceAsset":"экран_результата_ocr_с_заметками.png","status":"approved","priority":"P1"},
+    {"id":"video-player","canonicalSourceAsset":"видео_паста_за_15_минут.png","status":"approved","priority":"P1"},
+    {"id":"ai-actions","canonicalSourceAsset":"экран_смартфона_с_ai_действиями.png","status":"approved","priority":"P1"},
+    {"id":"ai-analysis","canonicalSourceAsset":"ai_анализ_вдохновляющего_рабочего_пространства.png","status":"approved","priority":"P1"},
+    {"id":"found-objects","canonicalSourceAsset":"найденные_объекты_из_instagram.png","status":"approved","priority":"P1"},
+    {"id":"notifications-processing","canonicalSourceAsset":"уведомления_и_обработка_inspira.png","status":"approved","priority":"P1"},
+    {"id":"presentation-create","canonicalSourceAsset":"создание_презентации_о_дизайне_кухни.png","status":"approved","priority":"P2"},
+    {"id":"post-actions-sheet","canonicalSourceAsset":"действия_с_сохранённой_публикацией.png","status":"approved","priority":"P1"},
+    {"id":"route-map","canonicalSourceAsset":"маршрутная_карта_приложения_inspira.png","status":"reference","priority":"P0"}
+  ],
+  "laterReferenceUse": "Later generated screens may contribute new functionality only when they do not alter established architecture/style. Conflicts require explicit user approval.",
+  "missingBeforeRelevantImplementationPhase": [
+    {"id":"share-import-progress","phase":2},
+    {"id":"settings-and-permissions","phase":2},
+    {"id":"knowledge-fragment-editor","phase":3},
+    {"id":"editable-ai-note","phase":4},
+    {"id":"multi-select-actions","phase":5},
+    {"id":"presentation-editor","phase":5},
+    {"id":"empty-loading-error-state-board","phase":1}
+  ]
+}

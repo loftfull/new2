@@ -1,0 +1,17 @@
+Inspira offline OCR third-party components
+
+Tesseract4Android 4.9.0 (Tesseract5.5.1, Leptonica1.85.0, libjpeg9f, libpng1.6.48)
+https://github.com/adaptech-cz/Tesseract4Android/tree/4.9.0
+Copyright holders and full license terms are reproduced under ocr/licenses.
+
+Tesseract4Android wrapper and Tesseract: Apache License2.0.
+Leptonica: BSD-style terms reproduced in licenses/Leptonica.txt.
+libpng: PNG Reference Library License version2, reproduced in licenses/libpng.txt.
+This software is based in part on the work of the Independent JPEG Group.
+The full IJG README, copyright and distribution conditions are reproduced in licenses/IJG-libjpeg-README.txt.
+
+Russian and English higher-accuracy LSTM models:
+https://github.com/tesseract-ocr/tessdata_best/tree/e12c65a915945e4c28e237a9b52bc4a8f39a0cec
+All model data is licensed under Apache License2.0, reproduced in licenses/tessdata-best-Apache-2.0.txt.
+
+No OCR images or text are sent to any server. These assets are bundled; recognition does not download models.

@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 1,
+  "referenceArchive": "/INSTA/insta-canonical-highres-png.zip",
+  "derivationTool": "tools/visual_qa/extract_media_assets.py",
+  "integrityRule": "Approve or persist only when byteLength, SHA-256, and independently computed Git blob SHA-1 all match.",
+  "assets": [
+    {
+      "surface": "home",
+      "materialId": "workspace",
+      "resourceName": "home_workspace",
+      "fileName": "home_workspace.png",
+      "byteLength": 81654,
+      "sha256": "5316c9d9997e5f4dcb061d6494818447e924b2959a41bad23dfe0029cb8011d9",
+      "gitBlobSha1": "3b3cec4202a6983c6d48a4f1ba07cc3895783a51"
+    },
+    {
+      "surface": "home",
+      "materialId": "good-design",
+      "resourceName": "home_good_design",
+      "fileName": "home_good_design.png",
+      "byteLength": 75386,
+      "sha256": "e244970e01b868be75d57d3e2e2127b9d2ded62a1d72aa579efd345c73ffc142",
+      "gitBlobSha1": "ea43c829367a447d056adfc49d9e3e47bbd9270c"
+    },
+    {
+      "surface": "home",
+      "materialId": "morning",
+      "resourceName": "home_morning",
+      "fileName": "home_morning.png",
+      "byteLength": 86158,
+      "sha256": "832385b6de824f07e7dee0321cac48acd9460086c5992d219199ea96d2c67f3f",
+      "gitBlobSha1": "1c208877bca45445eb5b54fca7555e4f32e646c0"
+    },
+    {
+      "surface": "home",
+      "materialId": "mountains",
+      "resourceName": "home_mountains",
+      "fileName": "home_mountains.png",
+      "byteLength": 96592,
+      "sha256": "548d36c66d2703ff9457cff0a14b319f918695b66c3220e09c6933ef52825072",
+      "gitBlobSha1": "bdd3a39fed410904742b8d7cc3595c2884f22642"
+    },
+    {
+      "surface": "home",
+      "materialId": "small-steps",
+      "resourceName": "home_small_steps",
+      "fileName": "home_small_steps.png",
+      "byteLength": 63616,
+      "sha256": "718766027c7f61d9c59fef1d63fc52697542f045d39d254a3f1df3435a05bf54",
+      "gitBlobSha1": "df76fda3618c19e914419f9fa25c490ecd398a6b"
+    },
+    {
+      "surface": "home",
+      "materialId": "sketches",
+      "resourceName": "home_sketches",
+      "fileName": "home_sketches.png",
+      "byteLength": 87637,
+      "sha256": "4b0a2e26cb7c73889972889af221b6d35619d65d7aa5a4919f438e1537e72bc1",
+      "gitBlobSha1": "4c725d126baa02bf79170ec82af9367674fac79a"
+    },
+    {
+      "surface": "saved",
+      "materialId": "workspace",
+      "resourceName": "saved_workspace",
+      "fileName": "saved_workspace.png",
+      "byteLength": 100056,
+      "sha256": "7cc9e18caa8cda07cf5fb27dd0073280baea7a193b8cc76d724b0d994a3ee2cc",
+      "gitBlobSha1": "bd2f6b0a0a6e018d47037154c6ca163d40748286"
+    },
+    {
+      "surface": "saved",
+      "materialId": "good-design",
+      "resourceName": "saved_good_design",
+      "fileName": "saved_good_design.png",
+      "byteLength": 106507,
+      "sha256": "a4e39aa09bed40fbaa9a0c2d04f3c1206fe974c91d6d514d60fd7f034ef65c2d",
+      "gitBlobSha1": "9029bbbcd3c1d6ca8d874e9f75cc4a4861f9ab8f"
+    },
+    {
+      "surface": "saved",
+      "materialId": "morning-coffee",
+      "resourceName": "saved_morning_coffee",
+      "fileName": "saved_morning_coffee.png",
+      "byteLength": 104116,
+      "sha256": "0c77e6affe22e158b8713e7855a44463e20f6b2592216e68d073a34378f61133",
+      "gitBlobSha1": "07cc92fd8d0223d91009b4670ac1c6da56160933"
+    },
+    {
+      "surface": "saved",
+      "materialId": "mountains",
+      "resourceName": "saved_mountains",
+      "fileName": "saved_mountains.png",
+      "byteLength": 131805,
+      "sha256": "362d928f2f89d9131673310a8100ff3d853a30fa096ddb4f0234a93353a53681",
+      "gitBlobSha1": "35a9d85e366b3849eaf2c873b9c542839ce34fa5"
+    },
+    {
+      "surface": "saved",
+      "materialId": "sketches",
+      "resourceName": "saved_sketches",
+      "fileName": "saved_sketches.png",
+      "byteLength": 98704,
+      "sha256": "b182f2a3a5abf4c35348b6a0160de68872ac81b5228ce4dc430128138f9f62dd",
+      "gitBlobSha1": "fd1988b5da35e8a8d0bd03f06cf868c673ce10a6"
+    },
+    {
+      "surface": "saved",
+      "materialId": "pasta",
+      "resourceName": "saved_pasta",
+      "fileName": "saved_pasta.png",
+      "byteLength": 136974,
+      "sha256": "8488711925cebef657cdb65ad696b29e8adc566fbf52f0de80fbf8aeadb7e7e4",
+      "gitBlobSha1": "0450018c097ee504cc34f5ad3388398c892a3bce"
+    },
+    {
+      "resourceName": "tags_workspace",
+      "fileName": "tags_workspace.png",
+      "byteLength": 67829,
+      "sha256": "3b58390006c74678454ec8550b707729509f181f2e66b2541b631d01d6700579",
+      "gitBlobSha1": "d512fe17ce3f4bab0cab36ec2d7c17eac987a6f8"
+    },
+    {
+      "resourceName": "tags_good_design",
+      "fileName": "tags_good_design.png",
+      "byteLength": 56094,
+      "sha256": "9a5662b45af7779a70d1bd516c02666f932120ef54300ce1027b26e3a38aeaa2",
+      "gitBlobSha1": "848a4c8cbf582e9275f457b37cd148fa09d507d2"
+    },
+    {
+      "resourceName": "tags_minimalism",
+      "fileName": "tags_minimalism.png",
+      "byteLength": 60815,
+      "sha256": "2f51af6885be48e283a063814da36669c5c4470737107d454231c50e1e49814f",
+      "gitBlobSha1": "553a3059b4c9b7a848ce1453eb6704e0ccc53c5f"
+    },
+    {
+      "resourceName": "search_good_design",
+      "fileName": "search_good_design.png",
+      "byteLength": 49336,
+      "sha256": "8ef8c6c4ef0a89dc09a93aa8c148de0172477f46a19d66488a18344a228d2ba0",
+      "gitBlobSha1": "751f9bb825403b3d5ea6d9a4ba1623ff784d5d95"
+    },
+    {
+      "resourceName": "search_morning_coffee",
+      "fileName": "search_morning_coffee.png",
+      "byteLength": 57211,
+      "sha256": "8d3691a53d9f2d8aa15409c8305a2d4cb66aa78ce3b3859a96e996de3737d746",
+      "gitBlobSha1": "4f504dbe0fe7f6891a7dc6884646c489b9e715c6"
+    },
+    {
+      "resourceName": "search_workspace",
+      "fileName": "search_workspace.png",
+      "byteLength": 70312,
+      "sha256": "16e8bd02e5ce2a7858d9f90a06f4359672eb4aa949d2c79c62aec360a7ac7d3e",
+      "gitBlobSha1": "b0bbdd127cea0c72b9691a87785b8b4b28ad5953"
+    },
+    {
+      "resourceName": "detail_workspace_hero",
+      "fileName": "detail_workspace_hero.png",
+      "byteLength": 348734,
+      "sha256": "fc24d529f4a3a5d853e98531c291acf34d795e85303a8a157efc1a687900f859",
+      "gitBlobSha1": "e9ac0fa1655d52f1032d5b059d949c5ddf2695ba"
+    },
+    {
+      "resourceName": "detail_minimalism",
+      "fileName": "detail_minimalism.png",
+      "byteLength": 58379,
+      "sha256": "b80045333fa4f8a21eb3b7e6a3b13ca9c9e83f92fad31cb5068dac30fb5e3ba4",
+      "gitBlobSha1": "2c1b960169b1e5221a61b0c971be9105b690cffb"
+    },
+    {
+      "resourceName": "detail_good_design",
+      "fileName": "detail_good_design.png",
+      "byteLength": 56211,
+      "sha256": "f2bb9d367aea4aaab0a0c750718f58802b6bd64a1f10d607efcead87c19585f7",
+      "gitBlobSha1": "7f67f46ba9b1e151f89f28c2aeb566e6469a1dbf"
+    }
+  ]
+}

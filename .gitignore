@@ -1,0 +1,22 @@
+# Gradle / Android build output
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+
+# Python visual-QA tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Roborazzi run artifacts are evidence, never canonical references.
+# They are produced into app/build/outputs/roborazzi/ and covered by build/ above.
+tools/domain_check/.cache/
+
+.kotlin/
+**/build/
+.local/
+*.jks
+*.keystore

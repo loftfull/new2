@@ -1,0 +1,36 @@
+name: Visual QA Tools (Hosted Fallback)
+
+on:
+  push:
+    branches: ["main", "codex/phase-1-foundation"]
+    paths:
+      - "tools/visual_qa/**"
+      - ".github/workflows/visual-qa-tools.yml"
+  pull_request:
+    paths:
+      - "tools/visual_qa/**"
+      - ".github/workflows/visual-qa-tools.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  visual-qa-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tools/visual_qa/requirements.txt
+
+      - name: Install visual QA dependencies
+        run: python -m pip install -r tools/visual_qa/requirements.txt
+
+      - name: Run visual QA unit tests
+        run: python -m pytest tools/visual_qa/tests -q

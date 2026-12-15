@@ -1,0 +1,1024 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
+package com.inspira.app.recovery
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import coil3.BitmapImage
+import coil3.decode.BitmapFactoryDecoder
+import coil3.imageLoader
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.size.Precision
+import coil3.size.Scale
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import me.saket.telephoto.zoomable.DoubleClickToZoomListener
+import me.saket.telephoto.zoomable.ZoomSpec
+import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
+import me.saket.telephoto.zoomable.rememberZoomableImageState
+import me.saket.telephoto.zoomable.rememberZoomableState
+
+internal data class VideoPlayback(val positionMs: Long, val playing: Boolean) : java.io.Serializable
+
+@Composable internal fun LocalPicture(file:File?,description:String,modifier:Modifier=Modifier,fit:Boolean=false,target:Int=768,videoFile: File? = null,
+    colorFilter: androidx.compose.ui.graphics.ColorFilter? = null, framing: ImageFraming? = null,
+    onFramingChange: ((ImageFraming) -> Unit)? = null,
+    catalogCover: CoverMotionKey? = null, coverShape: Shape? = null,
+    onPictureReady: ((android.graphics.Bitmap?) -> Unit)? = null,
+    preferVideoFrame: Boolean = false,
+) {
+    val context = LocalContext.current
+    val motion = LocalCatalogCoverMotion.current?.takeIf { it.entryId == catalogCover?.entryId }
+    val contentScale = if (fit) ContentScale.Fit else ContentScale.Crop
+    val bitmap by key(file, videoFile, target, preferVideoFrame) {
+        produceState<android.graphics.Bitmap?>(null) {
+            suspend fun decodePoster() = file?.let {
+                val result = context.imageLoader.execute(localPictureRequest(context, it, target))
+                ((result as? SuccessResult)?.image as? BitmapImage)?.bitmap
+            }
+            suspend fun decodeFrame() = videoFile?.let { video ->
+                withContext(Dispatchers.IO) { videoThumbnail(video, target) }
+            }
+            value = if (preferVideoFrame) decodeFrame() ?: decodePoster() else decodePoster() ?: decodeFrame()
+        }
+    }
+    val decoded = bitmap
+    if (onPictureReady != null) SideEffect { onPictureReady(decoded) }
+    val picture = decoded ?: catalogCover?.let { motion?.preview?.get(it) }
+    val imageModifier = if (picture != null && motion != null && catalogCover != null && coverShape != null && file != null)
+        Modifier.catalogCoverMotion(motion, catalogCover, coverShape).then(modifier)
+    else modifier
+    if (picture != null && framing != null) {
+        val composeBitmap = remember(picture) { picture.asImageBitmap() }
+        FramedImage(composeBitmap, description, framing, imageModifier, colorFilter, onFramingChange)
+    } else if (picture != null) {
+        Image(picture.asImageBitmap(), description.takeIf(String::isNotBlank), imageModifier,
+            contentScale = contentScale, colorFilter = colorFilter)
+    } else {
+        PicturePlaceholder(imageModifier)
+    }
+}
+
+private val localImageDecoder = BitmapFactoryDecoder.Factory()
+
+internal fun localPictureRequest(context: Context, file: File, target: Int): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(file)
+        .decoderFactory(localImageDecoder)
+        .size(target * 2, target * 2)
+        .scale(Scale.FIT)
+        .precision(Precision.INEXACT)
+        .allowHardware(false)
+        .diskCachePolicy(CachePolicy.DISABLED)
+        .networkCachePolicy(CachePolicy.DISABLED)
+        .build()
+
+@Composable
+private fun PicturePlaceholder(modifier: Modifier) {
+    Box(modifier.background(HubPalette.Soft), contentAlignment = Alignment.Center) {
+        Glyph("image", HubPalette.Muted, 24.dp)
+    }
+}
+
+internal fun videoThumbnail(file: File, target: Int, timeUs: Long = 0): android.graphics.Bitmap? = runCatching {
+    android.media.MediaMetadataRetriever().run {
+        try {
+            setDataSource(file.path)
+            val width = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val height = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            if (width <= 0 || height <= 0) null
+            else if (android.os.Build.VERSION.SDK_INT >= 27) {
+                val ratio = minOf(1f, target.toFloat() / maxOf(width, height))
+                val scaledWidth = (width * ratio).toInt().coerceAtLeast(1)
+                val scaledHeight = (height * ratio).toInt().coerceAtLeast(1)
+                if (timeUs == 0L) getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    scaledWidth, scaledHeight) ?: frameAtTime
+                else getScaledFrameAtTime(timeUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST, scaledWidth, scaledHeight)
+                    ?: getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, scaledWidth, scaledHeight)
+            } else if (width.toLong() * height <= 2_500_000L) {
+                if (timeUs == 0L) frameAtTime
+                else getFrameAtTime(timeUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST) ?: frameAtTime
+            } else null
+        } finally {
+            release()
+        }
+    }
+}.getOrNull()
+
+@Suppress("DEPRECATION")
+internal fun orientJpeg(bitmap: android.graphics.Bitmap, file: File): android.graphics.Bitmap {
+    val orientation = runCatching {
+        android.media.ExifInterface(file.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+    }.getOrDefault(1)
+    val matrix = android.graphics.Matrix()
+    when (orientation) {
+        2 -> matrix.setScale(-1f, 1f)
+        3 -> matrix.setRotate(180f)
+        4 -> matrix.setScale(1f, -1f)
+        5 -> { matrix.setRotate(90f); matrix.postScale(-1f, 1f) }
+        6 -> matrix.setRotate(90f)
+        7 -> { matrix.setRotate(-90f); matrix.postScale(-1f, 1f) }
+        8 -> matrix.setRotate(-90f)
+        else -> return bitmap
+    }
+    return android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        .also { if (it !== bitmap) bitmap.recycle() }
+}
+internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSONObject> {
+    val visuals = entry.visualAttachments.filter {
+        val mime = it.text("mimeType")
+        mime.startsWith("image/") || mime.startsWith("video/")
+    }
+    val selectedDerivative = visuals.find { it.text("id") == requestedId && it.text("role") in setOf("FRAME", "EDITED") }
+    if (selectedDerivative != null) {
+        return visuals.filter { it.text("role") in setOf("FRAME", "EDITED") }
+    }
+    val originals = visuals.filter { it.text("role") in setOf("CONTENT", "ORIGINAL", "") }
+    if (originals.isEmpty() && requestedId == null && entry.hiddenMedia.isNotEmpty()) return emptyList()
+    val socialOrder = entry.orderedSocialMedia
+    val order = entry.web?.optJSONArray("instagramOriginalIds")?.strings().orEmpty().ifEmpty {
+        if ((entry.web?.optInt("pinterestExpectedAssets") ?: 0) > 0) {
+            entry.readerBlocks.filter { it.text("kind") == "IMAGE" }.map { it.text("attachmentId") }.filter(String::isNotBlank)
+        } else socialOrder
+    }
+    val byId = originals.associateBy { it.text("id") }
+    val ordered = if (socialOrder.isNotEmpty()) {
+        order.mapNotNull(byId::get) + originals.filter { it.text("id") !in order }
+    } else if (requestedId == null || requestedId in order) {
+        order.mapNotNull(byId::get).ifEmpty { originals }
+    } else originals.filter { it.text("id") !in order }
+    val requested = visuals.find { it.text("id") == requestedId }
+    return if (originals.isEmpty()) visuals.filter { it.text("role") !in setOf("FRAME", "EDITED") }.ifEmpty { listOfNotNull(requested) }
+    else if (requested == null || requested in originals) ordered.distinctBy {
+        if (entry.isCombinedPhotoCarousel) it.text("id")
+        else it.text("recoveryOriginalSha256").ifBlank { it.text("sha256") }.ifBlank { it.text("id") }
+    }
+    else listOf(requested)
+}
+
+/** Inline chrome is a separate measured row; fullscreen chrome animates only on demand. */
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable internal fun MediaPlayer(
+    file: File,
+    modifier: Modifier = Modifier,
+    loop: Boolean = false,
+    playingAllowed: Boolean = true,
+    initialMs: Long = 0,
+    chromeVisible: Boolean = false,
+    onToggleChrome: (() -> Unit)? = null,
+    onFull: ((VideoPlayback) -> Unit)? = null,
+    onCollapse: (() -> Unit)? = null,
+    onFrame: ((Long) -> Unit)? = null,
+    onTools: (() -> Unit)? = null,
+    backdrop: Color = Color.Black,
+    onPosition: ((Long) -> Unit)? = null,
+    videoOptions: (@Composable ColumnScope.(() -> Unit) -> Unit)? = null,
+    autoPlay: Boolean = true,
+    startMuted: Boolean = false,
+    poster: File? = null,
+    description: String = "Видео",
+    fullscreen: Boolean = false,
+    inlineBadge: (@Composable BoxScope.() -> Unit)? = null,
+    onZoom: (Float) -> Unit = {},
+    posterFraming: ImageFraming? = null,
+    onPlaybackReader: (((() -> VideoPlayback)?) -> Unit)? = null,
+    inlinePictureHeight: Dp? = null,
+    restoredPlayback: Boolean = false,
+    onPlaybackEnd: ((VideoPlayback) -> Unit)? = null,
+    showCoverPlay: Boolean = false,
+) {
+    val context = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var player by remember(file) { mutableStateOf<ExoPlayer?>(null) }
+    var playbackState by remember(file) { mutableIntStateOf(Player.STATE_IDLE) }
+    var playbackError by remember(file) { mutableStateOf(false) }
+    var speed by remember(file) { mutableFloatStateOf(1f) }
+    var muted by remember(file) { mutableStateOf(startMuted) }
+    var looping by remember(file) { mutableStateOf(loop) }
+    var wantsPlayback by remember(file) { mutableStateOf(autoPlay) }
+    var hasFrame by remember(file) { mutableStateOf(false) }
+    var hasPlayed by remember(file) { mutableStateOf(false) }
+    var hasPrepared by remember(file) { mutableStateOf(false) }
+    var isPlaying by remember(file) { mutableStateOf(false) }
+    var position by remember(file) { mutableLongStateOf(initialMs.coerceAtLeast(0)) }
+    var durationMs by remember(file) { mutableLongStateOf(0L) }
+    var aspect by remember(file) { mutableFloatStateOf(0f) }
+    var speedMenu by remember(file) { mutableStateOf(false) }
+    var seeking by remember(file) { mutableStateOf(false) }
+    val allow by rememberUpdatedState(playingAllowed)
+    val toggleChrome by rememberUpdatedState(onToggleChrome)
+    val positionCallback by rememberUpdatedState(onPosition)
+    val fullCallback by rememberUpdatedState(onFull)
+    val endCallback by rememberUpdatedState(onPlaybackEnd)
+    val ready = !playbackError && (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)
+    val buffering = playbackState == Player.STATE_BUFFERING && wantsPlayback
+    val audioAttributes = remember { AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).build() }
+
+    fun currentPosition() = if (hasPrepared) player?.currentPosition ?: position else position
+    fun publishPosition() { position = currentPosition(); positionCallback?.invoke(position) }
+    fun syncPlayback(media: ExoPlayer) {
+        val active = allow && !playbackError && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        if (active && media.playbackState == Player.STATE_IDLE) media.prepare()
+        media.playWhenReady = active && wantsPlayback
+    }
+    fun togglePlayback() {
+        if (playbackError) {
+            playbackError = false
+            hasFrame = false
+            wantsPlayback = true
+        } else {
+            wantsPlayback = !wantsPlayback
+        }
+        player?.let { media ->
+            if (wantsPlayback && media.playbackState == Player.STATE_ENDED) media.seekTo(0)
+            syncPlayback(media)
+        }
+    }
+    fun pause() {
+        publishPosition()
+        wantsPlayback = false
+        player?.pause()
+    }
+    fun enterFullscreen() {
+        val state = VideoPlayback(currentPosition(), wantsPlayback)
+        player?.pause()
+        fullCallback?.invoke(state)
+    }
+
+    DisposableEffect(context, file, lifecycle) {
+        val media = ExoPlayer.Builder(context).build()
+        media.volume = if (muted) 0f else 1f
+        media.setAudioAttributes(audioAttributes, !muted)
+        media.setHandleAudioBecomingNoisy(true)
+        media.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        media.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), initialMs.coerceAtLeast(0))
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                playbackState = player.playbackState
+                if (player.playbackState == Player.STATE_READY) {
+                    hasPrepared = true
+                    if (player.duration >= 0) durationMs = player.duration
+                }
+                isPlaying = player.isPlaying
+                if (player.isPlaying) hasPlayed = true
+                if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) {
+                    wantsPlayback = false
+                    player.pause()
+                    publishPosition()
+                }
+                if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) publishPosition()
+            }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                }
+            }
+            override fun onRenderedFirstFrame() { hasFrame = true }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)) {
+                    wantsPlayback = false
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = true
+                wantsPlayback = false
+                hasFrame = false
+                durationMs = 0
+            }
+        }
+        player = media
+        onPlaybackReader?.invoke { VideoPlayback(currentPosition(), wantsPlayback) }
+        media.addListener(listener)
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> { publishPosition(); media.pause() }
+                Lifecycle.Event.ON_RESUME -> syncPlayback(media)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        syncPlayback(media)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            media.removeListener(listener)
+            val finalPlayback = VideoPlayback(currentPosition(), wantsPlayback)
+            positionCallback?.invoke(finalPlayback.positionMs)
+            endCallback?.invoke(finalPlayback)
+            onPlaybackReader?.invoke(null)
+            media.release()
+        }
+    }
+    LaunchedEffect(playingAllowed, player) { player?.let(::syncPlayback) }
+    LaunchedEffect(isPlaying, seeking) {
+        if (isPlaying && !seeking) {
+            while (true) {
+                publishPosition()
+                kotlinx.coroutines.delay(300)
+            }
+        }
+    }
+    var localChrome by remember(file) { mutableStateOf(restoredPlayback) }
+    var destination by remember(file) { mutableFloatStateOf(initialMs.toFloat()) }
+    var viewport by remember(file) { mutableStateOf(VideoViewport(1f, 0f, 0f)) }
+    val zoomCallback by rememberUpdatedState(onZoom)
+    val visibleChrome = if (onToggleChrome != null) chromeVisible else localChrome
+    var controlsHeight by remember { mutableIntStateOf(0) }
+    val modeButtonVisible = (onFull != null || onCollapse != null) && (visibleChrome || !wantsPlayback)
+    val modeButtonBottom = with(LocalDensity.current) {
+        if (fullscreen && visibleChrome) controlsHeight.toDp() else 0.dp
+    }
+    fun toggleControls() { if (onToggleChrome != null) toggleChrome?.invoke() else localChrome = !localChrome }
+    fun setControls(visible: Boolean) { if (visibleChrome != visible) toggleControls() }
+    val setVideoControls by rememberUpdatedState(::setControls)
+    val tapPlayback by rememberUpdatedState({ togglePlayback(); setControls(true) })
+    val playbackIsActive by rememberUpdatedState(isPlaying)
+    var temporarySpeed by remember(file) { mutableStateOf(false) }
+    LaunchedEffect(visibleChrome, isPlaying, seeking, speedMenu) {
+        if (visibleChrome && isPlaying && !seeking && !speedMenu) {
+            kotlinx.coroutines.delay(3_500)
+            setVideoControls(false)
+        }
+    }
+    fun commitSeek() {
+        val target = boundedVideoSeek(destination, durationMs)
+        player?.seekTo(target)
+        position = target
+        positionCallback?.invoke(target)
+        seeking = false
+    }
+    @Composable fun SeekBar(inSettings: Boolean = false) {
+        val current = if (seeking) destination else position.toFloat()
+        MediaSlider(value = current.coerceIn(0f, durationMs.coerceAtLeast(1).toFloat()),
+            onValueChange = { seeking = true; destination = it }, onValueChangeFinished = ::commitSeek,
+            valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(), enabled = ready && durationMs > 0,
+            modifier = Modifier.fillMaxWidth().testTag(if (inSettings) "video-settings-progress" else "video-progress").semantics {
+                contentDescription = "Перемотка видео"; stateDescription = "${playbackTime(current.toLong())} из ${playbackTime(durationMs)}"
+            })
+    }
+    @Composable fun Controls() {
+        val tint = HubPalette.Ink
+        Surface(Modifier.fillMaxWidth().testTag("video-controls"), shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            color = HubPalette.Surface, contentColor = tint) {
+        Column(Modifier.padding(bottom = 3.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { SeekBar() }
+                Text("${playbackTime(if (seeking) destination.toLong() else position)} / ${playbackTime(durationMs)}",
+                    Modifier.padding(start = 12.dp), color = HubPalette.Muted, fontSize = 12.sp, maxLines = 1)
+            }
+            Row(Modifier.fillMaxWidth().height(48.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically) {
+                val pauseShown = isPlaying || buffering
+                MediaControlIcon(if (pauseShown) "pause" else "play", when {
+                    playbackError -> "Повторить воспроизведение"
+                    pauseShown -> "Пауза"
+                    else -> "Воспроизвести видео"
+                }, ::togglePlayback, selected = true)
+                MediaControlIcon(if (muted) "mute" else "volume", if (muted) "Включить звук" else "Выключить звук", {
+                    player?.let { media -> muted = !muted; media.volume = if (muted) 0f else 1f
+                        media.setAudioAttributes(audioAttributes, !muted) }
+                }, enabled = ready, selected = muted)
+                onFrame?.let { action ->
+                    MediaControlIcon("frame", "Сохранить кадр", {
+                        val time = currentPosition()
+                        pause()
+                        action(time)
+                    }, enabled = ready)
+                }
+                MediaControlIcon("loop", if (looping) "Отключить повтор" else "Повторять", {
+                    looping = !looping
+                    player?.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                }, selected = looping)
+                MediaControlIcon("tune", "Скорость и настройки видео", { speedMenu = true },
+                    accessibilityState = "${speed.toString().removeSuffix(".0")}×")
+            }
+        }
+        }
+    }
+    @Composable fun VideoSurface(surfaceModifier: Modifier) {
+        BoxWithConstraints(surfaceModifier.background(backdrop).clipToBounds().testTag("video-picture"), contentAlignment = Alignment.Center) {
+            val widthPx = constraints.maxWidth.toFloat()
+            val heightPx = constraints.maxHeight.toFloat()
+            val videoWidth = if (aspect > 0) minOf(widthPx, heightPx * aspect) else widthPx
+            val videoHeight = if (aspect > 0) minOf(heightPx, widthPx / aspect) else heightPx
+            val videoSize = if (aspect > 0 && maxHeight.value.isFinite()) {
+                Modifier.size(minOf(maxWidth, maxHeight * aspect), minOf(maxHeight, maxWidth / aspect))
+            } else Modifier.fillMaxSize()
+            Box(videoSize.graphicsLayer {
+                scaleX = viewport.scale; scaleY = viewport.scale
+                translationX = viewport.x; translationY = viewport.y
+            }) {
+                PlayerSurface(player, Modifier.fillMaxSize(), SURFACE_TYPE_TEXTURE_VIEW)
+                if (!hasFrame || !hasPlayed && !autoPlay && !restoredPlayback && position == 0L) {
+                    LocalPicture(poster, description, Modifier.fillMaxSize(), fit = true, target = 1440, videoFile = file,
+                        framing = posterFraming, preferVideoFrame = true)
+                }
+            }
+            val canStartFromCover = showCoverPlay && !wantsPlayback && !hasPlayed &&
+                !restoredPlayback && !playbackError
+            Box(Modifier.matchParentSize().testTag("video-touch-surface")
+                .semantics {
+                    contentDescription = description
+                    stateDescription = if (wantsPlayback) "Воспроизведение" else "Пауза"
+                    if (!canStartFromCover) onClick(label = "Пауза или воспроизведение") {
+                        tapPlayback()
+                        true
+                    }
+                    customActions = listOf(CustomAccessibilityAction("Показать или скрыть инструменты") { toggleControls(); true })
+                }
+                .pointerInput(file, widthPx, heightPx) {
+                    detectTapGestures(
+                        onTap = { tapPlayback() },
+                        onDoubleTap = { tapPlayback() },
+                        onLongPress = { point ->
+                            if (playbackIsActive && (point.x < widthPx * .23f || point.x > widthPx * .77f)) {
+                                player?.setPlaybackSpeed(2f)
+                                temporarySpeed = true
+                            } else setVideoControls(true)
+                        },
+                        onPress = {
+                            try { tryAwaitRelease() } finally {
+                                if (temporarySpeed) {
+                                    temporarySpeed = false
+                                    player?.setPlaybackSpeed(speed)
+                                }
+                            }
+                        },
+                    )
+                }
+                .pointerInput(file, widthPx, heightPx, videoWidth, videoHeight) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val pan = event.calculatePan()
+                            val pinching = event.changes.count { it.pressed } > 1
+                            if (pinching || (viewport.scale > 1.01f && pan.getDistance() > .5f)) {
+                                viewport = boundedVideoViewport(viewport.scale * event.calculateZoom(), viewport.x + pan.x, viewport.y + pan.y,
+                                    videoWidth, videoHeight, widthPx, heightPx)
+                                zoomCallback(viewport.scale)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                })
+            if (canStartFromCover) VideoCoverPlay { tapPlayback() }
+            if (!visibleChrome && inlineBadge != null) {
+                Box(Modifier.align(Alignment.BottomEnd).padding(end = if (modeButtonVisible) 50.dp else 0.dp)) {
+                    inlineBadge()
+                }
+            }
+            if (temporarySpeed) Surface(Modifier.align(Alignment.TopCenter).padding(12.dp),
+                shape = RoundedCornerShape(16.dp), color = HubPalette.Surface) {
+                Text("2×", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), fontSize = 12.sp)
+            }
+            if (buffering) CircularProgressIndicator(Modifier.size(28.dp).semantics {
+                contentDescription = "Подготовка видео"
+            }, color = HubPalette.Accent, strokeWidth = 2.dp)
+            if (playbackError) Surface(shape = RoundedCornerShape(14.dp), color = HubPalette.Surface) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Не удалось воспроизвести видео", color = HubPalette.Ink)
+                    TextButton(onClick = ::togglePlayback) { Text("Повторить") }
+                }
+            }
+            if (modeButtonVisible) {
+                val collapse = onCollapse != null
+                VideoModeButton(collapse, onCollapse ?: ::enterFullscreen,
+                    Modifier.align(Alignment.BottomEnd).padding(bottom = modeButtonBottom))
+            }
+        }
+    }
+    if (fullscreen) Box(modifier) {
+        VideoSurface(Modifier.fillMaxSize())
+        AnimatedVisibility(visibleChrome, Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+            Box(Modifier.fillMaxWidth().onSizeChanged { controlsHeight = it.height }.navigationBarsPadding()) { Controls() }
+        }
+    } else Column(modifier) {
+        if (inlinePictureHeight != null) {
+            VideoSurface(Modifier.fillMaxWidth().height(inlinePictureHeight))
+        } else {
+            VideoSurface(Modifier.fillMaxWidth().weight(1f))
+        }
+        val enter = fadeIn(tween(SelectionMotionMs))
+        val exit = fadeOut(tween(SelectionMotionMs))
+        AnimatedVisibility(
+            visibleChrome,
+            enter = if (inlinePictureHeight == null) enter
+                else enter + expandVertically(tween(SelectionMotionMs), expandFrom = Alignment.Top),
+            exit = if (inlinePictureHeight == null) exit
+                else exit + shrinkVertically(tween(SelectionMotionMs), shrinkTowards = Alignment.Top),
+        ) {
+            Controls()
+        }
+    }
+    if (speedMenu) RecoverySheet(onDismiss = { speedMenu = false }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding()) {
+            RecoverySheetHeader("Настройки видео", "Закрыть настройки видео", { speedMenu = false })
+            Text("Перемотка", fontSize = 13.sp, color = HubPalette.Muted)
+            SeekBar(inSettings = true)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(enabled = ready, onClick = { destination = (currentPosition() - 10_000).toFloat(); commitSeek() }) { Text("−10 с") }
+                TextButton(enabled = ready, onClick = { destination = (currentPosition() + 10_000).toFloat(); commitSeek() }) { Text("+10 с") }
+            }
+            Text("Скорость воспроизведения", fontSize = 13.sp, color = HubPalette.Muted)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (value in listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)) {
+                    CompactChip("${value.toString().removeSuffix(".0")}×", speed == value) {
+                        player?.setPlaybackSpeed(value)
+                        speed = value
+                    }
+                }
+            }
+            onFrame?.let { action -> TextButton(enabled = ready, onClick = {
+                val time = currentPosition(); pause(); speedMenu = false; action(time)
+            }) { Text("Сохранить кадр видео") } }
+            TextButton(onClick = { looping = !looping; player?.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF }) {
+                Text(if (looping) "Отключить повтор видео" else "Повторять видео")
+            }
+            if (viewport.scale > 1.01f) TextButton(onClick = { viewport = VideoViewport(1f, 0f, 0f); zoomCallback(1f) }) { Text("Сбросить масштаб") }
+            onTools?.let { action -> TextButton(onClick = { speedMenu = false; action() }) { Text("Сохранить или поделиться") } }
+            videoOptions?.invoke(this) { speedMenu = false }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+/** Runtime playback checkpoints identify bytes, never just a reused attachment label. */
+internal fun videoPlaybackKey(materialId: String, asset: JSONObject): String =
+    org.json.JSONArray(listOf(materialId, asset.text("id"), asset.text("sha256").lowercase())).toString()
+
+internal fun recordVideoPosition(positions: Map<String, Long>, materialId: String, asset: JSONObject, positionMs: Long): Map<String, Long> =
+    positions + (videoPlaybackKey(materialId, asset) to positionMs.coerceAtLeast(0L))
+
+internal data class VideoViewport(val scale: Float, val x: Float, val y: Float)
+internal fun boundedVideoViewport(scale: Float, x: Float, y: Float, contentWidth: Float, contentHeight: Float,
+    viewportWidth: Float, viewportHeight: Float): VideoViewport {
+    val zoom = scale.takeIf(Float::isFinite)?.coerceIn(1f, 5f) ?: 1f
+    if (zoom == 1f) return VideoViewport(1f, 0f, 0f)
+    val boundX = ((contentWidth * zoom - viewportWidth) / 2f).coerceAtLeast(0f)
+    val boundY = ((contentHeight * zoom - viewportHeight) / 2f).coerceAtLeast(0f)
+    return VideoViewport(zoom, x.takeIf { boundX > 0f && it.isFinite() }?.coerceIn(-boundX, boundX) ?: 0f,
+        y.takeIf { boundY > 0f && it.isFinite() }?.coerceIn(-boundY, boundY) ?: 0f)
+}
+internal fun boundedVideoSeek(value: Float, duration: Long): Long =
+    if (!value.isFinite() || duration <= 0) 0L else value.toLong().coerceIn(0, duration)
+
+/** A deliberate vertical swipe navigates posts only at normal zoom, never a horizontal page/pinch. */
+internal fun fullscreenSwipeDirection(dx: Float, dy: Float, scale: Float, threshold: Float): Int? {
+    if (scale > 1.01f || kotlin.math.abs(dy) < threshold || kotlin.math.abs(dy) <= kotlin.math.abs(dx) * 1.25f) return null
+    return if (dy < 0) 1 else -1
+}
+
+internal fun assetAspectRatio(asset: JSONObject?): Float? =
+    asset?.let { (it.optDouble("width") / it.optDouble("height")).toFloat() }
+        ?.takeIf { it.isFinite() && it > 0 }
+
+internal fun detailPhotoRatio(sourceRatio: Float) = if (sourceRatio < 1f) 4f / 5f else sourceRatio.coerceAtMost(1.91f)
+
+internal fun detailMediaHeight(width: Dp, maxHeight: Int, entry: LibraryEntry, asset: JSONObject?,
+    sourceAspectRatio: Float? = assetAspectRatio(asset),
+): Dp {
+    val dimensions = sourceAspectRatio
+    val isStill = asset?.text("mimeType")?.startsWith("video/") != true
+    val isPortrait = isStill && dimensions != null && dimensions < 1f
+    val ratio = when {
+        isPortrait -> 4f / 5f
+        entry.isReel() -> 9f / 16f
+        dimensions != null -> if (isStill) detailPhotoRatio(dimensions) else dimensions.coerceIn(4f / 5f, 1.91f)
+        entry.format == "Статья" -> 16f / 9f
+        else -> 1f
+    }
+    val heightLimit = if (isPortrait) maxOf(maxHeight, 720) else maxHeight
+    return minOf(width / ratio, heightLimit.dp)
+}
+
+internal enum class ViewerBackground(val label: String, val top: Color, val bottom: Color) {
+    Automatic("Автоматический", HubPalette.Background, HubPalette.Soft),
+    Warm("Тёплый", Color(0xFFF9F7F1), Color(0xFFEBEEF2)),
+    Light("Светлый", Color(0xFFFAFCFD), Color(0xFFE5EDF5)),
+    Gray("Графит", Color(0xFF484E58), Color(0xFF313742)),
+}
+
+@Composable internal fun rememberViewerBackground(reels: Boolean = false): Pair<ViewerBackground, (ViewerBackground) -> Unit> {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("fullscreen", Context.MODE_PRIVATE) }
+    val key = if (reels) "reelsBackground" else "photoBackground"
+    fun read() = ViewerBackground.entries.find { it.name == prefs.getString(key, null) } ?: ViewerBackground.Automatic
+    var choice by remember(prefs, key) { mutableStateOf(read()) }
+    DisposableEffect(prefs, key) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
+            if (changed == key) choice = read()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return choice to {
+        choice = it
+        prefs.edit().putString(key, it.name).apply()
+    }
+}
+
+@Composable internal fun BackgroundOptions(
+    selected: ViewerBackground,
+    onSelect: (ViewerBackground) -> Unit,
+) {
+    ViewerBackground.entries.forEach { option ->
+        val isSelected = option == selected
+        DropdownMenuItem(
+            text = { Text(option.label) },
+            modifier = Modifier.semantics { this.selected = isSelected },
+            leadingIcon = {
+                if (option == ViewerBackground.Automatic) Glyph("image", HubPalette.Accent, 18.dp)
+                else Box(Modifier.size(18.dp).background(option.bottom, RoundedCornerShape(4.dp)))
+            },
+            trailingIcon = if (isSelected) ({ Glyph("check", HubPalette.Accent) }) else null,
+            onClick = { onSelect(option) },
+        )
+    }
+}
+
+@Composable internal fun ReelsBackgroundMenu(
+    selected: ViewerBackground,
+    onSelect: (ViewerBackground) -> Unit,
+    color: Color = HubPalette.Ink,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        HubIcon("more", "Фон Reels", { menu = true }, color = color)
+        DropdownMenu(menu, { menu = false }, containerColor = HubPalette.Surface) {
+            BackgroundOptions(selected) { onSelect(it); menu = false }
+        }
+    }
+}
+
+@Composable internal fun FullMedia(
+    entry: LibraryEntry, store: LibraryStore, requestedId: String?, onDismiss: () -> Unit,
+    onTools: (JSONObject) -> Unit, onFrame: (JSONObject, Long) -> Unit, initialMs: Long = 0,
+    playingAllowed: Boolean = true,
+    onEdit: (JSONObject) -> Unit = {},
+    onScan: (JSONObject) -> Unit = {},
+    onSave: (JSONObject) -> Unit = {},
+    onCollect: (JSONObject) -> Unit = {},
+    onShare: (JSONObject) -> Unit = {},
+    onRemove: ((JSONObject) -> Unit)? = null,
+    onPreviousMaterial: (() -> Unit)? = null,
+    onNextMaterial: (() -> Unit)? = null,
+    onPlaybackPosition: ((JSONObject, Long) -> Unit)? = null,
+    initialPlayback: Boolean? = null,
+    onPlaybackReturn: ((JSONObject, VideoPlayback) -> Unit)? = null,
+) {
+    val assets = remember(entry, requestedId) {
+        galleryAssets(entry, requestedId).filter {
+            if (it.text("mimeType").startsWith("video/")) store.usableVideoFile(it) != null
+            else store.localFile(it) != null
+        }
+    }
+    if(assets.isEmpty())return
+    // Keep the window stable and retain each material's slide/position during vertical browsing.
+    val slideByEntry = remember { mutableMapOf<String, Int>() }
+    val pager = key(entry.id, requestedId) {
+        val initialSlide = if (requestedId != null) assets.indexOfFirst { it.text("id") == requestedId }
+            else slideByEntry[entry.id] ?: 0
+        rememberPagerState(initialPage = initialSlide.coerceIn(0, assets.lastIndex), pageCount = { assets.size })
+    }
+    LaunchedEffect(entry.id, pager) {
+        snapshotFlow { pager.settledPage }.collect { slideByEntry[entry.id] = it }
+    }
+    val selected = assets[pager.settledPage.coerceIn(assets.indices)]
+    val video = selected.text("mimeType").startsWith("video/")
+    var controls by remember(entry.id) { mutableStateOf(initialPlayback != null) }
+    var backgrounds by remember { mutableStateOf(false) }
+    var zoom by remember(selected.text("id")) { mutableFloatStateOf(1f) }
+    val gestureZoom by rememberUpdatedState(zoom)
+    val positionByEntry = remember { mutableMapOf<String, MutableMap<String, Long>>() }
+    val positions = positionByEntry.getOrPut(entry.id) { mutableMapOf(selected.text("id") to initialMs) }
+    val playbackByAsset = remember { mutableMapOf<String, VideoPlayback>() }
+    val initialKey = remember { videoPlaybackKey(entry.id, selected) }
+    var playbackReader by remember { mutableStateOf<(() -> VideoPlayback)?>(null) }
+    fun publishFinalPlayback() {
+        if (!video) return
+        playbackReader?.invoke()?.let { playback ->
+            positions[selected.text("id")] = playback.positionMs
+            playbackByAsset[videoPlaybackKey(entry.id, selected)] = playback
+            onPlaybackPosition?.invoke(selected, playback.positionMs)
+            onPlaybackReturn?.invoke(selected, playback)
+        }
+    }
+    fun closeViewer() {
+        publishFinalPlayback()
+        onDismiss()
+    }
+    val previous by rememberUpdatedState(onPreviousMaterial)
+    val next by rememberUpdatedState(onNextMaterial)
+    var navigationDirection by remember { mutableIntStateOf(0) }
+    val arrival = remember { Animatable(0f) }
+    val swipeScope = rememberCoroutineScope()
+    var dragOffset by remember(pager) { mutableFloatStateOf(0f) }
+    var settleJob by remember(pager) { mutableStateOf<Job?>(null) }
+    DisposableEffect(pager) {
+        onDispose { settleJob?.cancel() }
+    }
+    LaunchedEffect(entry.id) {
+        if (navigationDirection != 0) {
+            arrival.snapTo(navigationDirection * 18f)
+            arrival.animateTo(0f, tween(120))
+            navigationDirection = 0
+        }
+    }
+    fun navigate(direction: Int) {
+        val action = if (direction < 0) previous else next
+        if (action != null) { publishFinalPlayback(); navigationDirection = direction; action() }
+    }
+    val commitSwipe by rememberUpdatedState(::navigate)
+    fun settleSwipe() {
+        settleJob?.cancel()
+        if (dragOffset == 0f) return
+        settleJob = swipeScope.launch {
+            animate(dragOffset, 0f, animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium, visibilityThreshold = .5f)) { value, _ -> dragOffset = value }
+        }
+    }
+    val (background, selectBackground) = rememberViewerBackground(reels = video && entry.isReel())
+    val togglePhotoChrome = {
+        controls = !controls
+    }
+    val selectedFile = store.localFile(selected)
+    val poster = entry.cover?.takeIf { video && assets.size == 1 }?.let(store::localFile)
+    val mediaBackdrop = rememberMediaBackdrop(background, image = if (video) poster else selectedFile,
+        video = selectedFile.takeIf { video })
+    Dialog(onDismissRequest=::closeViewer,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        val view=LocalView.current
+        DisposableEffect(view){
+            val window=(view.parent as? DialogWindowProvider)?.window
+            val controller=window?.let{WindowCompat.getInsetsController(it,view)}
+            controller?.systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose{controller?.show(WindowInsetsCompat.Type.systemBars())}
+        }
+        val canNavigate = onPreviousMaterial != null || onNextMaterial != null
+        Box(Modifier.fillMaxSize().background(mediaBackdrop.brush()).testTag("fullscreen-media")
+            .semantics {
+                customActions = buildList {
+                    add(CustomAccessibilityAction(
+                        if (controls) "Скрыть инструменты" else "Показать инструменты", { togglePhotoChrome(); true }))
+                    add(CustomAccessibilityAction("Закрыть просмотр", { closeViewer(); true }))
+                    onPreviousMaterial?.let { action ->
+                        add(CustomAccessibilityAction("Предыдущий материал", { navigate(-1); true }))
+                    }
+                    onNextMaterial?.let { action ->
+                        add(CustomAccessibilityAction("Следующий материал", { navigate(1); true }))
+                    }
+                }
+            }
+            .pointerInput(pager, canNavigate) {
+                if (canNavigate) awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var horizontal = 0f
+                    var vertical = 0f
+                    var dragging = false
+                    val touchSlop = viewConfiguration.touchSlop
+                    if (gestureZoom > 1.01f || pager.isScrollInProgress) return@awaitEachGesture
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (event.changes.any { it.id != down.id && (it.pressed || it.previousPressed) } ||
+                                gestureZoom > 1.01f || change.isConsumed && change.position != change.previousPosition) break
+                            if (!change.pressed) {
+                                // A cancelled stream also produces an up event, but Compose marks it consumed.
+                                if (dragging && change.changedToUp()) {
+                                    val direction = fullscreenSwipeDirection(horizontal, vertical, gestureZoom, 48.dp.toPx())
+                                    if (direction != null && (if (direction < 0) previous else next) != null) {
+                                        change.consume()
+                                        dragOffset = 0f
+                                        commitSwipe(direction)
+                                    }
+                                }
+                                break
+                            }
+                            val delta = event.calculatePan()
+                            horizontal += delta.x
+                            vertical += delta.y
+                            if (!dragging) {
+                                if (pager.isScrollInProgress ||
+                                    kotlin.math.abs(horizontal) > touchSlop && kotlin.math.abs(horizontal) >= kotlin.math.abs(vertical)) break
+                                if (fullscreenSwipeDirection(horizontal, vertical, gestureZoom, touchSlop) == null) continue
+                                settleJob?.cancel()
+                                dragging = true
+                            }
+                            val hasNeighbor = (if (vertical > 0f) previous else next) != null
+                            val maxOffset = (if (hasNeighbor) 18.dp else 6.dp).toPx()
+                            dragOffset = (vertical * .27f).coerceIn(-maxOffset, maxOffset)
+                            change.consume()
+                        }
+                    } finally {
+                        if (dragging) settleSwipe()
+                    }
+                }
+            }) {
+            HorizontalPager(state = pager, userScrollEnabled = zoom <= 1.01f,
+                modifier = Modifier.fillMaxSize().graphicsLayer { translationY = arrival.value * density + dragOffset },
+                key = { assets.getOrNull(it)?.text("id") ?: it }) { index ->
+                val a = assets.getOrNull(index) ?: return@HorizontalPager
+                val file = store.localFile(a)
+                val assetId = a.text("id")
+                val isVideo = a.text("mimeType").startsWith("video/")
+                if (isVideo && file != null && index == pager.settledPage) {
+                    key(entry.id, assetId, file) {
+                        val duration = videoTimeLabel(a, file)
+                        val assetKey = videoPlaybackKey(entry.id, a)
+                        val restorePlaying = playbackByAsset[assetKey]?.playing
+                            ?: initialPlayback.takeIf { assetKey == initialKey }
+                        MediaPlayer(file, Modifier.fillMaxSize().navigationBarsPadding(),
+                            initialMs = positions[assetId] ?: 0, fullscreen = true,
+                            autoPlay = restorePlaying ?: true, restoredPlayback = restorePlaying != null,
+                            onCollapse = ::closeViewer,
+                            playingAllowed = playingAllowed && !pager.isScrollInProgress,
+                            chromeVisible = controls,
+                            onToggleChrome = { controls = !controls },
+                            inlineBadge = { CompactVideoBadge(entry.isReel(), duration) },
+                            onFrame = { onFrame(a, it) }, onTools = { onTools(a) }, backdrop = mediaBackdrop.bottom,
+                            poster = poster,
+                            onPlaybackReader = { playbackReader = it },
+                            onPlaybackEnd = { playbackByAsset[assetKey] = it },
+                            onPosition = { positions[assetId] = it; onPlaybackPosition?.invoke(a, it) }, onZoom = { zoom = it },
+                            videoOptions = { close ->
+                                Text(if (entry.isReel()) "Фон Reels" else "Фон видео",
+                                    Modifier.padding(horizontal = 16.dp), color = HubPalette.Muted, fontSize = 12.sp)
+                                BackgroundOptions(background) { selectBackground(it); close() }
+                            })
+                    }
+                } else if (!isVideo && file != null) {
+                    Box(Modifier.fillMaxSize().padding(vertical = 48.dp)) {
+                        FullscreenPhoto(file, entry.readerTitle, index == pager.settledPage, togglePhotoChrome) { zoom = it }
+                    }
+                } else {
+                    val poster = entry.cover?.takeIf { assets.size == 1 }?.let(store::localFile)
+                    LocalPicture(poster, entry.readerTitle, Modifier.fillMaxSize(), fit = true, target = 2048, videoFile = file,
+                        preferVideoFrame = isVideo)
+                }
+            }
+            if (!video) {
+                for ((position, tag) in listOf(Alignment.TopCenter to "top-gap", Alignment.BottomCenter to "bottom-gap")) {
+                    Box(Modifier.align(position).fillMaxWidth().height(48.dp).testTag(tag).clickable(
+                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        onClickLabel = if (controls) "Скрыть инструменты фото" else "Показать инструменты фото",
+                        role = Role.Button, onClick = togglePhotoChrome,
+                    ))
+                }
+            }
+            if (controls) {
+                Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(end = 8.dp)) {
+                    HubIcon("close", "Закрыть", ::closeViewer, color = mediaBackdrop.ink)
+                }
+                if (!video) Box(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 8.dp)) {
+                    HubIcon("tune", "Фон просмотра", { backgrounds = true }, color = mediaBackdrop.ink)
+                    DropdownMenu(backgrounds, { backgrounds = false }, containerColor = HubPalette.Surface) {
+                        BackgroundOptions(background) { selectBackground(it); backgrounds = false }
+                    }
+                }
+            }
+            if (!video) AnimatedVisibility(controls, Modifier.align(Alignment.BottomCenter),
+                enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut()) {
+                Surface(color = HubPalette.Surface, tonalElevation = 0.dp) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                        CarouselPhotoOriginLabel(selected, Modifier.align(Alignment.CenterHorizontally))
+                        if (assets.size > 1) Text("${pager.settledPage + 1} / ${assets.size}",
+                            Modifier.align(Alignment.CenterHorizontally), color = HubPalette.Muted, fontSize = 12.sp)
+                        Row(Modifier.fillMaxWidth().height(56.dp).testTag("photo-controls"),
+                            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                            HubIcon("edit", "Редактировать фото", { onEdit(selected) })
+                            HubIcon("scan", "Сканировать фото", { onScan(selected) })
+                            HubIcon("folder", "Только это фото в коллекцию", { onCollect(selected) })
+                            HubIcon("download", "Скачать фото", { onSave(selected) })
+                            HubIcon("share", "Поделиться фото", { onShare(selected) })
+                            onRemove?.let { remove -> HubIcon("trash", "Удалить фото", { remove(selected) }, color = HubPalette.Danger) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenPhoto(file: File, title: String, selected: Boolean, onTap: () -> Unit, onZoom: (Float) -> Unit) {
+    val context = LocalContext.current
+    val state = rememberZoomableImageState(rememberZoomableState(ZoomSpec(maxZoomFactor = 5f)))
+    val updateZoom by rememberUpdatedState(onZoom)
+    val tap by rememberUpdatedState(onTap)
+    val doubleTap = remember {
+        val zoomIn = DoubleClickToZoomListener.cycle()
+        DoubleClickToZoomListener { zoomable, point ->
+            if (zoomable.contentTransformation.scaleMetadata.userZoom > 1.01f) zoomable.resetZoom()
+            else zoomIn.onDoubleClick(zoomable, point)
+        }
+    }
+    LaunchedEffect(state, selected) {
+        if (selected) {
+            snapshotFlow { state.zoomableState.contentTransformation.scaleMetadata.userZoom }
+                .collect { updateZoom(it) }
+        }
+    }
+    val request = remember(context, file) {
+        ImageRequest.Builder(context).data(Uri.fromFile(file)).decoderFactory(localImageDecoder)
+            .allowHardware(false).networkCachePolicy(CachePolicy.DISABLED).build()
+    }
+    Box(Modifier.fillMaxSize()) {
+        ZoomableAsyncImage(request, title, modifier = Modifier.fillMaxSize()
+            .then(if (state.isImageDisplayed) Modifier.testTag("fullscreen-photo").semantics {
+                stateDescription = if (state.zoomableState.contentTransformation.scaleMetadata.userZoom > 1.01f)
+                    "Увеличено" else "По размеру экрана"
+            } else Modifier),
+            state = state, onClick = { tap() }, onDoubleClick = doubleTap)
+        if (!state.isImageDisplayed) {
+            PicturePlaceholder(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tap() } })
+        }
+    }
+}
