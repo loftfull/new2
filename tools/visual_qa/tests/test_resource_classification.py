@@ -1,13 +1,16 @@
 """Guards for the image resources that ship inside the APK.
 
 The historical fidelity harness renders with slices of the immutable accepted
-reference. Those slices are materialized into
-``app/src/main/res/drawable-nodpi`` and are therefore packaged into every
-APK, although the shipped application shows only part of them.
+reference. Those slices used to be materialized into
+``app/src/main/res/drawable-nodpi`` and were therefore packaged into every
+APK, although the shipped application shows only part of them. They now live
+in ``app/src/harness/res``, which the harness variant merges into its own
+resources and no distributable APK contains.
 
-``AGENTS.md`` requires "no fixtures in runtime". The budget below makes that
-requirement measurable: the harness media may not grow, and a resource that
-nobody references at all fails the build.
+``AGENTS.md`` requires "no fixtures in runtime". The checks below make that
+requirement measurable: the harness media may not grow, a resource that
+nobody references at all fails the build, and harness media that finds its
+way back into the shipped source set fails the build as well.
 """
 
 from pathlib import Path
@@ -48,11 +51,33 @@ PRODUCTION_MEDIA = {
     "topic_cover_travel",
 }
 
-# The budget of the shipped harness media. It may shrink, never grow.
-MAX_HARNESS_RESOURCES = 9
-MAX_HARNESS_BYTES = 900 * 1024
-MAX_TOOLING_RESOURCES = 8
-MAX_TOOLING_BYTES = 900 * 1024
+# The media of the historical fidelity harness. It reaches the harness
+# variant and no distributable APK.
+HARNESS_MEDIA = {
+    "detail_good_design",
+    "detail_minimalism",
+    "detail_workspace_hero",
+    "home_good_design",
+    "home_small_steps",
+    "saved_good_design",
+    "saved_morning_coffee",
+    "saved_mountains",
+    "saved_pasta",
+    "saved_sketches",
+    "saved_workspace",
+    "search_good_design",
+    "search_morning_coffee",
+    "search_workspace",
+    "tags_good_design",
+    "tags_minimalism",
+    "tags_workspace",
+}
+
+# The budget of the harness media. It may shrink, never grow.
+MAX_HARNESS_RESOURCES = 17
+MAX_HARNESS_BYTES = 1604 * 1024
+MAX_TOOLING_RESOURCES = 0
+MAX_TOOLING_BYTES = 0
 
 
 def _report():
@@ -71,8 +96,14 @@ def test_production_media_is_exactly_the_shipped_product_material() -> None:
     assert {item.name for item in report.production} == PRODUCTION_MEDIA
 
 
+def test_harness_media_is_exactly_the_reference_media() -> None:
+    """The harness media is the media of the historical reference screens."""
+    report = _report()
+    assert {item.name for item in report.harness} == HARNESS_MEDIA
+
+
 def test_harness_media_budget_does_not_grow() -> None:
-    """New fixtures must not quietly enlarge the APK."""
+    """New fixtures must not quietly enlarge the harness."""
     report = _report()
     assert len(report.harness) <= MAX_HARNESS_RESOURCES
     assert sum(item.bytes for item in report.harness) <= MAX_HARNESS_BYTES
@@ -93,3 +124,18 @@ def test_harness_media_is_not_used_by_the_shipped_application() -> None:
     assert not harness & PRODUCTION_MEDIA
     assert not tooling & PRODUCTION_MEDIA
     assert not harness & tooling
+
+
+def test_harness_media_does_not_ride_along_in_the_apk() -> None:
+    """Only the shipped source set is packaged into every APK."""
+    report = _report()
+    assert not report.shipped_debt, [item.name for item in report.shipped_debt]
+    assert report.ok
+
+
+def test_the_harness_media_lives_in_the_harness_source_set() -> None:
+    """The media must reach the harness variant and nothing else."""
+    report = _report()
+    for item in report.harness:
+        assert item.source_sets == ["harness"], (item.name, item.source_sets)
+        assert item.files[0].startswith("app/src/harness/res/")

@@ -8,6 +8,8 @@ import zipfile
 
 from PIL import Image
 
+from tools.visual_qa.media_resources import resolve_media_path
+
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONTRACTS = (
@@ -47,7 +49,19 @@ def _zip_member_for_name(archive: zipfile.ZipFile, file_name: str) -> str:
     return matches[0]
 
 
-def extract_contract(archive_path: Path, contract_path: Path, output_dir: Path) -> list[dict]:
+def extract_contract(
+    archive_path: Path,
+    contract_path: Path,
+    output_dir: Path | None = None,
+    resolver=None,
+) -> list[dict]:
+    """Extract the slices of one contract.
+
+    ``output_dir`` writes every slice into one directory. Without it the
+    destination of a slice is resolved from the repository, because the
+    product media and the media of the historical harness live in different
+    Android source sets.
+    """
     contract = load_contract(contract_path)
     source = contract["sourceReference"]
     crop = source["appCrop"]
@@ -76,11 +90,16 @@ def extract_contract(archive_path: Path, contract_path: Path, output_dir: Path) 
         if app.size != (crop["widthPx"], crop["heightPx"]):
             raise ValueError(f"invalid app crop for {contract['screenId']}: {app.size}")
 
-        output_dir.mkdir(parents=True, exist_ok=True)
         evidence = []
         for item in contract["slices"]:
             resource_name = item.get("resourceName") or f"saved_{item['materialId'].replace('-', '_')}"
-            output_path = output_dir / f"{resource_name}.png"
+            if resolver is not None:
+                output_path = Path(resolver(resource_name))
+            elif output_dir is not None:
+                output_path = output_dir / f"{resource_name}.png"
+            else:
+                output_path = ROOT / resolve_media_path(ROOT, f"{resource_name}.png").as_posix()
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             media = app.crop((
                 item["xPx"],
                 item["yPx"],
@@ -108,17 +127,26 @@ def extract_contract(archive_path: Path, contract_path: Path, output_dir: Path) 
     return evidence
 
 
-def extract_media_assets(archive_path: Path, output_dir: Path, contract_paths=DEFAULT_CONTRACTS) -> list[dict]:
+def extract_media_assets(
+    archive_path: Path,
+    output_dir: Path | None = None,
+    contract_paths=DEFAULT_CONTRACTS,
+    resolver=None,
+) -> list[dict]:
     evidence = []
     for contract_path in contract_paths:
-        evidence.extend(extract_contract(archive_path, Path(contract_path), output_dir))
+        evidence.extend(extract_contract(archive_path, Path(contract_path), output_dir, resolver))
     return evidence
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Extract exact deterministic Android media slices from immutable INSTA references.")
     parser.add_argument("archive", type=Path, help="Path to insta-canonical-highres-png.zip")
-    parser.add_argument("--output", type=Path, default=ROOT / "app/src/main/res/drawable-nodpi")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Write every slice into this directory instead of the source set that owns it.",
+    )
     parser.add_argument("--manifest", type=Path, help="Optional JSON evidence manifest output")
     args = parser.parse_args()
 
@@ -126,7 +154,7 @@ def main() -> int:
     manifest = {
         "schemaVersion": 1,
         "archive": str(args.archive),
-        "output": str(args.output),
+        "output": str(args.output) if args.output else None,
         "assets": evidence,
     }
     if args.manifest:

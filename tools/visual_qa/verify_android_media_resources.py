@@ -5,10 +5,11 @@ from hashlib import sha1, sha256
 import json
 from pathlib import Path
 
+from tools.visual_qa.media_resources import drawable_dirs
+
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MANIFEST = ROOT / "design/reference/measurement/media-binary-integrity.json"
-DEFAULT_RESOURCE_DIR = ROOT / "app/src/main/res/drawable-nodpi"
 
 
 class BinaryIntegrityError(ValueError):
@@ -83,21 +84,53 @@ def verify_resource_directory(manifest: dict, resource_dir: Path) -> list[dict]:
     return evidence
 
 
+def verify_resource_dirs(manifest: dict, resource_dirs: list[Path]) -> list[dict]:
+    """Verify the contract against every source set that may hold the file.
+
+    The product media sits in the shipped source set and the media of the
+    historical harness sits in the harness source set. The contract does not
+    care where a file lives, so every directory is searched.
+    """
+    evidence: list[dict] = []
+    for item in manifest["assets"]:
+        path = next(
+            (
+                directory / item["fileName"]
+                for directory in resource_dirs
+                if (directory / item["fileName"]).is_file()
+            ),
+            None,
+        )
+        if path is None:
+            searched = ", ".join(str(directory) for directory in resource_dirs)
+            raise BinaryIntegrityError(
+                f"required canonical Android resource is missing: {item['fileName']} (searched: {searched})"
+            )
+        evidence.append(verify_resource_bytes(path.read_bytes(), item))
+    return evidence
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Fail closed unless persisted Home/Saved Android PNG resources match byte length, SHA-256, and independent Git blob SHA-1."
     )
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
-    parser.add_argument("--resource-dir", type=Path, default=DEFAULT_RESOURCE_DIR)
+    parser.add_argument(
+        "--resource-dir",
+        type=Path,
+        action="append",
+        help="Drawable directory to search; may be repeated. Defaults to every Android source set.",
+    )
     parser.add_argument("--evidence", type=Path, help="Optional JSON evidence output")
     args = parser.parse_args()
 
+    resource_dirs = args.resource_dir or drawable_dirs(ROOT)
     manifest = load_integrity_manifest(args.manifest)
-    assets = verify_resource_directory(manifest, args.resource_dir)
+    assets = verify_resource_dirs(manifest, list(resource_dirs))
     result = {
         "schemaVersion": 1,
         "manifest": str(args.manifest),
-        "resourceDir": str(args.resource_dir),
+        "resourceDirs": [str(directory) for directory in resource_dirs],
         "assets": assets,
     }
     rendered = json.dumps(result, ensure_ascii=False, indent=2) + "\n"

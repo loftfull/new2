@@ -78,11 +78,11 @@ def test_stage_plan_matches_ci_order_and_never_installs_dependencies() -> None:
     )
     assert stages[1].argv[:4] == ("PY", "-m", "tools.visual_qa.verify_canonical_checkout", "--repo-root")
     assert stages[2].argv[:3] == ("PY", "-m", "tools.visual_qa.verify_android_media_resources")
-    assert stages[3].argv == ("gradlew.bat", "--no-daemon", ":app:testDebugUnitTest")
+    assert stages[3].argv == ("gradlew.bat", "--no-daemon", ":app:testHarnessUnitTest")
     assert stages[4].argv == (
         "gradlew.bat",
         "--no-daemon",
-        ":app:recordRoborazziDebug",
+        ":app:recordRoborazziHarness",
         "-Proborazzi.dumpUiTree=true",
     )
     assert stages[5].argv == ("gradlew.bat", "--no-daemon", ":app:lintDebug")
@@ -195,7 +195,7 @@ def test_local_runner_continues_after_failed_stage_and_failure_cannot_be_hidden(
         calls.append(list(argv))
         if list(argv[:4]) == ["PY", "-m", "pytest", "tools/visual_qa/tests"]:
             return _completed(1, stderr="unit fail")
-        if ":app:recordRoborazziDebug" in argv:
+        if ":app:recordRoborazziHarness" in argv:
             for spec in protected_screen_specs():
                 for relative in (
                     spec.reference,

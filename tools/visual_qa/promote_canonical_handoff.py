@@ -11,10 +11,13 @@ import zipfile
 
 from PIL import Image
 
+from tools.visual_qa.media_resources import (
+    allowed_media_prefixes,
+    resolve_media_path,
+)
+
 
 REFERENCE_PREFIX = PurePosixPath("design/reference/derived")
-MEDIA_PREFIX = PurePosixPath("app/src/main/res/drawable-nodpi")
-ALLOWED_PREFIXES = (REFERENCE_PREFIX, MEDIA_PREFIX)
 MANIFEST_NAME = "design/reference/derived/materialization-manifest.json"
 MEDIA_INTEGRITY_PATH = "design/reference/measurement/media-binary-integrity.json"
 ALLOWED_SIDECARS = {"HANDOFF.txt", "CANONICAL_ASSET_HANDOFF.md"}
@@ -36,13 +39,14 @@ def _integrity_triple(data: bytes) -> dict[str, int | str]:
     }
 
 
-def _safe_asset_path(value: str) -> PurePosixPath:
+def _safe_asset_path(value: str, media_prefixes: tuple[PurePosixPath, ...]) -> PurePosixPath:
     path = PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts:
         raise ValueError(f"unsafe handoff asset path: {value}")
     if path == PurePosixPath(MANIFEST_NAME):
         raise ValueError("manifest cannot list itself as an asset")
-    if not any(path == prefix or prefix in path.parents for prefix in ALLOWED_PREFIXES):
+    allowed = (REFERENCE_PREFIX, *media_prefixes)
+    if not any(path == prefix or prefix in path.parents for prefix in allowed):
         raise ValueError(f"handoff asset path is outside canonical destinations: {value}")
     return path
 
@@ -80,7 +84,7 @@ def _locked_media_by_path(repo_root: Path) -> dict[PurePosixPath, dict]:
         if not isinstance(item, dict) or not item.get("resourceName"):
             raise ValueError("locked media integrity entry is invalid")
         file_name = item.get("fileName") or f"{item['resourceName']}.png"
-        asset_path = MEDIA_PREFIX / file_name
+        asset_path = resolve_media_path(repo_root, file_name)
         if asset_path in result:
             raise ValueError(f"duplicate locked media integrity entry for {asset_path}")
         result[asset_path] = item
@@ -116,8 +120,11 @@ def _verify_canonical_contracts(
 ) -> None:
     locked_media = _locked_media_by_path(repo_root)
     locked_references = _locked_references_by_path(repo_root)
+    allowed_media = allowed_media_prefixes(repo_root)
     expected_paths = set(locked_references) | set(locked_media)
-    actual_paths = {_safe_asset_path(record["path"]) for record in manifest["assets"]}
+    actual_paths = {
+        _safe_asset_path(record["path"], allowed_media) for record in manifest["assets"]
+    }
     if actual_paths != expected_paths:
         missing = sorted(path.as_posix() for path in expected_paths - actual_paths)
         unexpected = sorted(path.as_posix() for path in actual_paths - expected_paths)
@@ -126,7 +133,8 @@ def _verify_canonical_contracts(
         )
 
     records_by_path = {
-        _safe_asset_path(record["path"]): record for record in manifest["assets"]
+        _safe_asset_path(record["path"], allowed_media): record
+        for record in manifest["assets"]
     }
     for path, reference in locked_references.items():
         record = records_by_path[path]
@@ -187,8 +195,9 @@ def verify_handoff_archive(
 
         payloads: dict[PurePosixPath, bytes] = {}
         expected_names: set[str] = {MANIFEST_NAME}
+        allowed_media = allowed_media_prefixes()
         for record in records:
-            path = _safe_asset_path(record["path"])
+            path = _safe_asset_path(record["path"], allowed_media)
             name = path.as_posix()
             if name in expected_names:
                 raise ValueError(f"duplicate asset path in handoff manifest: {name}")

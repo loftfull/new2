@@ -13,6 +13,7 @@ import zipfile
 from PIL import Image
 
 from tools.visual_qa.canonical_identity import protected_screen_id
+from tools.visual_qa.media_resources import resolve_media_path
 
 
 DEFAULT_SCREEN_CONTRACT_NAMES = (
@@ -187,6 +188,42 @@ def _verify_persisted_asset(target: Path, expected_data: bytes, record: dict) ->
         raise ValueError(f"post-persistence integrity mismatch for {record['path']}")
 
 
+def _persisted_media_paths(repo_root: Path) -> dict[str, Path]:
+    """Where the checked-in materialization manifest keeps each media file.
+
+    The product media lives in the shipped Android source set and the media
+    of the historical harness in the harness source set. The manifest records
+    the destination of every asset, so a re-materialization writes the file
+    back to the place it came from.
+    """
+    manifest_path = repo_root / "design/reference/derived/materialization-manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    result: dict[str, Path] = {}
+    for asset in payload.get("assets", []):
+        if asset.get("kind") != "media":
+            continue
+        path = asset.get("path")
+        if path:
+            result[Path(path).name] = Path(path)
+    return result
+
+
+def _media_destination(
+    repo_root: Path, resource_name: str, persisted: dict[str, Path]
+) -> Path:
+    """The repository-relative path of a media slice."""
+    file_name = f"{resource_name}.png"
+    known = persisted.get(file_name)
+    if known is not None:
+        return known
+    return Path(resolve_media_path(repo_root, file_name).as_posix())
+
+
 def materialize_canonical_assets(
     archive_path: str | Path,
     repo_root: str | Path,
@@ -208,6 +245,7 @@ def materialize_canonical_assets(
 
     staged: list[tuple[Path, bytes, dict]] = []
     seen_reference_screen_ids: dict[str, str] = {}
+    persisted_media_paths = _persisted_media_paths(repo_root)
 
     with zipfile.ZipFile(archive_path) as archive:
         for contract_name in screen_contract_names:
@@ -307,9 +345,8 @@ def materialize_canonical_assets(
                 resource_name = item.get("resourceName") or (
                     f"saved_{item['materialId'].replace('-', '_')}"
                 )
-                relative = (
-                    Path("app/src/main/res/drawable-nodpi")
-                    / f"{resource_name}.png"
+                relative = _media_destination(
+                    repo_root, resource_name, persisted_media_paths
                 )
                 locked = locked_media.get(resource_name)
                 if locked is None:

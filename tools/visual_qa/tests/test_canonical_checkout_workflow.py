@@ -12,7 +12,7 @@ def test_android_workflow_verifies_persisted_canonical_and_android_media_before_
     checkout_evidence = "--evidence build/visual-qa/canonical-checkout.json"
     media_verifier = "python -m tools.visual_qa.verify_android_media_resources"
     media_evidence = "--evidence build/visual-qa/android-media-resources.json"
-    android_tests = "./gradlew --no-daemon :app:testDebugUnitTest"
+    android_tests = "./gradlew --no-daemon :app:testHarnessUnitTest"
 
     assert checkout_verifier in text
     assert checkout_evidence in text

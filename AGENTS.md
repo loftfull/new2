@@ -86,11 +86,20 @@ a broken build. A name that starts with a known project symbol and ends in a
 short suffix is treated as a typo and fails the check.
 
 ## Shipped resource contract
-`tools/audit/resource_audit.py` classifies every image resource of the APK by
-the party that requests it: the shipped application, the historical harness,
-the visual-QA tooling, or nobody. A resource that nobody requests fails the
-build, and the harness media have a fixed budget that may only shrink. The
-rule "no fixtures in runtime" covers resources as well as code.
+`tools/audit/resource_audit.py` classifies every image resource of every
+Android source set by the party that requests it: the shipped application,
+the historical harness, the visual-QA tooling, or nobody. A resource that
+nobody requests fails the build, the harness media have a fixed budget that
+may only shrink, and harness media that sits in `app/src/main/res` fails the
+build too. The rule "no fixtures in runtime" covers resources as well as
+code.
+
+The media of the historical harness live in `app/src/harness/res`, the source
+set of the `harness` build type. The harness measures that variant
+(`:app:testHarnessUnitTest`, `:app:recordRoborazziHarness`); no
+distributable APK contains it. A unit test takes the resources of the tested
+variant, so a source set of its own is the only wiring that keeps the media
+out of the APK.
 
 ## Visual evidence and the fidelity harness
 The protected reference set in `design/reference/derived` was captured from the

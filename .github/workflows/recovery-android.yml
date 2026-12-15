@@ -80,10 +80,10 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
       - name: Test Recovery and capture current UI
-        run: ./gradlew --no-daemon :app:recordRoborazziDebug --tests 'com.inspira.app.recovery.*'
+        run: ./gradlew --no-daemon :app:recordRoborazziHarness --tests 'com.inspira.app.recovery.*'
       - name: Capture protected Phase-1 visual evidence
         run: >
-          ./gradlew --no-daemon :app:recordRoborazziDebug
+          ./gradlew --no-daemon :app:recordRoborazziHarness
           -Proborazzi.dumpUiTree=true
           --tests 'com.inspira.app.CanonicalHomeActualCaptureTest'
           --tests 'com.inspira.app.CanonicalSavedActualCaptureTest'
@@ -106,7 +106,7 @@ jobs:
             app/build/outputs/roborazzi/actual/material-detail-actual.png
             app/build/outputs/roborazzi/actual/*.uitree.json
             app/build/outputs/roborazzi/actual/*.capture.json
-            app/build/test-results/testDebugUnitTest/TEST-com.inspira.app.recovery.*.xml
+            app/build/test-results/testHarnessUnitTest/TEST-com.inspira.app.recovery.*.xml
             app/build/reports/lint-results-debug.*
             build/visual-qa/production-reachability.json
             build/visual-qa/app-capability-audit.json

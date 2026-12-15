@@ -24,7 +24,7 @@ def test_local_runner_removes_stale_runtime_evidence_before_roborazzi(tmp_path: 
     observed_before_record = []
 
     def fake_runner(argv, **kwargs):
-        if ":app:recordRoborazziDebug" in argv:
+        if ":app:recordRoborazziHarness" in argv:
             observed_before_record.extend(
                 (tmp_path / relative).exists()
                 for spec in protected_screen_specs()
@@ -80,4 +80,4 @@ def test_local_runner_fails_closed_if_stale_evidence_cannot_be_removed(
     cleanup = next(item for item in payload["stages"] if item["name"] == "clear-stale-capture-evidence")
     assert cleanup["passed"] is False
     assert "locked by another process" in cleanup["error"]
-    assert not any(":app:recordRoborazziDebug" in argv for argv in calls)
+    assert not any(":app:recordRoborazziHarness" in argv for argv in calls)

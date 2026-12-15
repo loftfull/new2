@@ -25,7 +25,8 @@ Do not use it to approve a screen.
   sticky controls row, two-column material grid with a 5:4 preview frame;
 * the five-destination bottom bar of `RecoveryApp.kt`;
 * the 24x24 stroked vector glyphs the app draws at runtime;
-* the real drawable assets in `app/src/main/res/drawable-nodpi`.
+* the real drawable assets in `app/src/main/res/drawable-nodpi` and
+  `app/src/harness/res/drawable-nodpi`.
 
 Text is measured with the real Roboto faces, so wrapping and ellipsis match the
 device.

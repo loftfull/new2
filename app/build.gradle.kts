@@ -58,6 +58,14 @@ android {
                 signingConfig = signingConfigs.getByName("recovery")
             }
         }
+        // The historical fidelity harness measures a variant of its own. Its
+        // media lives in `src/harness/res`, so it reaches the harness tests
+        // but never rides along in a distributable APK. The rule "no fixtures
+        // in runtime" has to hold for resources as well as for code.
+        create("harness") {
+            initWith(getByName("debug"))
+            matchingFallbacks += "debug"
+        }
         release {
             signingConfig = signingConfigs.getByName("recovery")
             isMinifyEnabled = false
@@ -82,6 +90,16 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
     }
+}
+
+// The fidelity harness measures the `harness` variant, because only that
+// variant carries the media of the accepted reference. A unit test takes the
+// resources of the tested variant, so the product variants must not run the
+// harness tests: they would compile against an R class without the media and
+// would render the reference screens without their pictures.
+androidComponents {
+    beforeVariants(selector().withBuildType("debug")) { it.enableUnitTest = false }
+    beforeVariants(selector().withBuildType("release")) { it.enableUnitTest = false }
 }
 
 roborazzi {

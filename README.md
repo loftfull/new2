@@ -11,7 +11,7 @@
 ```sh
 ./gradlew :app:assembleDebug :app:lintDebug
 python3 tools/verify_recovery_apk.py app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:testDebugUnitTest --tests 'com.inspira.app.recovery.*'
+./gradlew :app:testHarnessUnitTest --tests 'com.inspira.app.recovery.*'
 ```
 
 Проверки, которые не требуют Android SDK:

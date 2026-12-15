@@ -1,26 +1,31 @@
-"""Classification of the image resources that ship inside the APK.
+"""Classification of the image resources that ride along in the APK.
 
 The historical fidelity harness renders with deterministic slices of the
-immutable accepted reference. Those slices live in
-``app/src/main/res/drawable-nodpi`` and are therefore packaged into every APK
-even though the shipped application shows only a part of them.
-`AGENTS.md` requires "no fixtures in runtime", so the debt has to be visible
-instead of silent.
+immutable accepted reference. Those slices used to live in
+``app/src/main/res/drawable-nodpi`` and were therefore packaged into every
+APK even though the shipped application shows only a part of them.
+``AGENTS.md`` requires "no fixtures in runtime", so the debt has to be
+visible instead of silent - and the move to ``app/src/harness/res`` has to
+stay done.
 
-This module classifies every shipped image resource by *who asks for it*:
+This module classifies every image resource of every Android source set by
+*who asks for it*:
 
 ``production``
     the shipped application references it - real product material;
 ``harness``
-    only the historical harness in ``app/src/test`` references it;
+    the historical harness in ``app/src/test`` references it, either
+    statically (``R.drawable.name``) or dynamically (the name reaches
+    ``Resources.getIdentifier`` through the canonical media contract);
 ``tooling``
-    only the visual-QA tooling and the reference manifests reference it, for
-    example as a byte-pinned slice of the accepted reference;
+    only the visual-QA tooling and the reference manifests reference it;
 ``unused``
     nobody references it - dead weight.
 
-The report prints the byte size of every class, so the decision to move the
-harness media out of the APK can be taken with a number in front of it.
+The report also answers the second question: *where does the file live?* A
+resource that only the harness needs must not sit in ``app/src/main/res``,
+because that source set is packaged into every APK. The check fails when it
+does, so the move cannot silently be undone.
 
 Run it directly::
 
@@ -39,10 +44,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCTION = "app/src/main/java"
 TESTS = "app/src/test/java"
+ANDROID_SOURCES = "app/src"
 RESOURCES = "app/src/main/res"
 MANIFEST = "app/src/main/AndroidManifest.xml"
 TOOLING = "tools"
 REFERENCES = "design/reference"
+
+# The source set that every distributable APK contains.
+SHIPPED_SOURCE_SET = "main"
 
 IMAGE_SUFFIXES = (".png", ".webp", ".jpg", ".jpeg", ".gif")
 DRAWABLE_REFERENCE = re.compile(r"R\.drawable\.([A-Za-z0-9_]+)")
@@ -51,14 +60,26 @@ XML_REFERENCE = re.compile(r"@drawable/([A-Za-z0-9_]+)")
 
 @dataclass
 class ResourceClass:
-    """One class of shipped image resources."""
+    """One class of image resources."""
 
     name: str
     files: list[str] = field(default_factory=list)
     bytes: int = 0
+    source_sets: list[str] = field(default_factory=list)
+
+    @property
+    def shipped(self) -> bool:
+        """True when the file sits in a source set that every APK contains."""
+        return SHIPPED_SOURCE_SET in self.source_sets
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "files": sorted(self.files), "bytes": self.bytes}
+        return {
+            "name": self.name,
+            "files": sorted(self.files),
+            "bytes": self.bytes,
+            "sourceSets": sorted(self.source_sets),
+            "shipped": self.shipped,
+        }
 
 
 @dataclass
@@ -72,7 +93,18 @@ class ResourceReport:
 
     @property
     def ok(self) -> bool:
-        return not self.unused
+        """No dead weight and no harness media in a distributable APK."""
+        return not self.unused and not self.shipped_debt
+
+    @property
+    def shipped_debt(self) -> list[ResourceClass]:
+        """Non-production resources that still ride along in every APK."""
+        return [
+            item
+            for group in (self.harness, self.tooling)
+            for item in group
+            if item.shipped
+        ]
 
     def to_dict(self) -> dict:
         return {
@@ -83,6 +115,8 @@ class ResourceReport:
             "unused": [item.to_dict() for item in self.unused],
             "harnessBytes": sum(item.bytes for item in self.harness),
             "toolingBytes": sum(item.bytes for item in self.tooling),
+            "shippedBytes": sum(item.bytes for item in self.production),
+            "shippedDebt": [item.name for item in self.shipped_debt],
         }
 
 
@@ -116,13 +150,54 @@ def _production_xml(root: Path) -> str:
     return "\n".join(chunks)
 
 
+def _harness_reference(name: str, harness_text: str) -> bool:
+    """Does the harness ask for the resource with this name?
+
+    The harness reaches some media dynamically: the canonical media contract
+    keeps the *name* of the derivative and resolves it through
+    ``Resources.getIdentifier``. A name that appears as a string literal in
+    the harness is therefore a request just like ``R.drawable.name``.
+    """
+    if name in DRAWABLE_REFERENCE.findall(harness_text):
+        return True
+    return f'"{name}"' in harness_text or f"'{name}'" in harness_text
+
+
+def _collect(root: Path) -> dict[str, ResourceClass]:
+    """Collect every image resource of every Android source set."""
+    sources = root / ANDROID_SOURCES
+    buckets: dict[str, ResourceClass] = {}
+    if not sources.is_dir():
+        return buckets
+
+    for source_set in sorted(path for path in sources.iterdir() if path.is_dir()):
+        resources = source_set / "res"
+        if not resources.is_dir():
+            continue
+        for path in sorted(resources.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+                continue
+            if "drawable" not in path.parent.name:
+                continue
+            name = path.stem
+            bucket = buckets.get(name)
+            if bucket is None:
+                bucket = buckets[name] = ResourceClass(name=name)
+            bucket.files.append(path.relative_to(root).as_posix())
+            bucket.bytes += path.stat().st_size
+            if source_set.name not in bucket.source_sets:
+                bucket.source_sets.append(source_set.name)
+
+    return buckets
+
+
 def classify(root: Path) -> ResourceReport:
-    """Classify every shipped image resource of the repository at ``root``."""
+    """Classify every image resource of the repository at ``root``."""
     report = ResourceReport()
 
     production = set(DRAWABLE_REFERENCE.findall(_read_kotlin(root, PRODUCTION)))
     production |= set(XML_REFERENCE.findall(_production_xml(root)))
-    harness = set(DRAWABLE_REFERENCE.findall(_read_kotlin(root, TESTS)))
+    harness_text = _read_kotlin(root, TESTS)
     tooling_text = "\n".join(
         [
             _read_text_files(root, TOOLING, (".py", ".md", ".json", ".txt")),
@@ -130,27 +205,10 @@ def classify(root: Path) -> ResourceReport:
         ]
     )
 
-    resources = root / RESOURCES
-    if not resources.is_dir():
-        return report
-
-    buckets: dict[str, ResourceClass] = {}
-    for path in sorted(resources.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
-            continue
-        if "drawable" not in path.parent.name:
-            continue
-        name = path.stem
-        bucket = buckets.get(name)
-        if bucket is None:
-            bucket = buckets[name] = ResourceClass(name=name)
-        bucket.files.append(path.relative_to(root).as_posix())
-        bucket.bytes += path.stat().st_size
-
-    for name, bucket in buckets.items():
+    for name, bucket in _collect(root).items():
         if name in production:
             report.production.append(bucket)
-        elif name in harness:
+        elif _harness_reference(name, harness_text):
             report.harness.append(bucket)
         elif name in tooling_text:
             report.tooling.append(bucket)
@@ -176,14 +234,17 @@ def main() -> None:
         )
 
     print(
-        f"resource classification: production {len(report.production)}, "
+        f"resource classification: production {len(report.production)} "
+        f"({payload['shippedBytes'] / 1024:.0f} KB in the APK), "
         f"harness {len(report.harness)} ({payload['harnessBytes'] / 1024:.0f} KB), "
         f"tooling {len(report.tooling)} ({payload['toolingBytes'] / 1024:.0f} KB), "
         f"unused {len(report.unused)}"
     )
-    if report.unused:
-        for item in report.unused:
-            print(f"  unused resource: {item.name}")
+    for item in report.unused:
+        print(f"  unused resource: {item.name}")
+    for item in report.shipped_debt:
+        print(f"  shipped harness media: {item.name} ({item.files[0]})")
+    if not report.ok:
         raise SystemExit(1)
 
 

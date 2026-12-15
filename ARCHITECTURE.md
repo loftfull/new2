@@ -58,18 +58,34 @@ python -m tools.audit.kt_symbols --repo-root . \
 
 ## Shipped image resources
 
-`tools/audit/resource_audit.py` classifies every image resource of the APK by
-the party that requests it: the shipped application (`production`), the
-historical harness in `app/src/test` (`harness`), the visual-QA tooling and
-the reference manifests (`tooling`), or nobody (`unused`, a build failure).
-Today 26 resources are product material, while 17 slices of the accepted
-reference - 1.6 MB - ride along in the APK. The slices are byte-pinned by
-`design/reference/measurement/topics-media-slices.json` and materialized by
-`tools/visual_qa/materialize_canonical_assets.py`, so moving them out of the
-APK is a coordinated change of the Gradle resource wiring, the harness and
-the tooling. Until then the budget is pinned by
-`tools/visual_qa/tests/test_resource_classification.py`: the harness media
-may shrink, never grow.
+`tools/audit/resource_audit.py` classifies every image resource of every
+Android source set by the party that requests it: the shipped application
+(`production`), the historical harness in `app/src/test` (`harness`), the
+visual-QA tooling and the reference manifests (`tooling`), or nobody
+(`unused`, a build failure).
+
+Today 26 resources are product material and they are the only images that
+ride along in an APK. The 17 slices of the accepted reference - 1.6 MB - live
+in `app/src/harness/res`, the source set of the `harness` build type. That
+build type is configured like `debug` and is used for the fidelity harness:
+`:app:testHarnessUnitTest` and `:app:recordRoborazziHarness` measure it,
+while `:app:assembleDebug` and `:app:assembleRelease` produce APKs without a
+single byte of harness media.
+
+The reason is a property of the Android Gradle Plugin: a unit test uses the
+resources of the *tested variant*, not the resources of the `test` source
+set. A dedicated build type is therefore the only wiring that gives the
+harness its media and keeps it out of every distributable. The slices stay
+byte-pinned by `design/reference/measurement/topics-media-slices.json` and
+are materialized by `tools/visual_qa/materialize_canonical_assets.py` into
+the source set that owns them.
+
+The contract is pinned by
+`tools/visual_qa/tests/test_resource_classification.py` and
+`tools/visual_qa/tests/test_harness_media_wiring.py`: the harness media may
+shrink but never grow, a resource nobody requests fails the build, and
+harness media that drifts back into `app/src/main/res` fails the build as
+well.
 
 ## Background processing and user decisions
 

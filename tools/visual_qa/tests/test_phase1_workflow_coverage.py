@@ -149,8 +149,8 @@ def test_android_unit_test_failure_cannot_suppress_visual_lint_or_apk_evidence_a
     assert "continue-on-error: true" in unit_block
     assert '${{ steps.android-unit-tests.outcome }}' in enforce_block
     assert "exit 2" in enforce_block
-    assert "app/build/test-results/testDebugUnitTest/**" in upload_block
-    assert "app/build/reports/tests/testDebugUnitTest/**" in upload_block
+    assert "app/build/test-results/testHarnessUnitTest/**" in upload_block
+    assert "app/build/reports/tests/testHarnessUnitTest/**" in upload_block
 
 
 def test_lint_failure_cannot_suppress_apk_evidence_and_still_fails_closed():

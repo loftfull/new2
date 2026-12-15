@@ -28,14 +28,18 @@ import argparse
 import base64
 import io
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.visual_qa.media_resources import find_drawable  # noqa: E402
 RECOVERY_THEME = ROOT / "app/src/main/java/com/inspira/app/recovery/RecoveryTheme.kt"
 CATALOG_GLASS = ROOT / "app/src/main/java/com/inspira/app/recovery/CatalogGlass.kt"
-DRAWABLES = ROOT / "app/src/main/res/drawable-nodpi"
 
 # Locked capture profile (design/reference/measurement/capture-profile.json):
 # "canonical-phone-xhdpi-v2" -> w384dp-h740dp-xhdpi -> 768x1480 app content.
@@ -519,8 +523,8 @@ def build_preview() -> str:
     for index, topic in enumerate(topics):
         x = index * (tile_width + tile_gap)
         svg.add(rect(x, rail_y, tile_width, tile_height, 11, topic.base))
-        cover_path = DRAWABLES / topic.cover
-        if cover_path.is_file():
+        cover_path = find_drawable(ROOT, topic.cover)
+        if cover_path is not None:
             image(svg, cover_path, x, rail_y, tile_width, tile_height, 11)
         svg.add(
             rect(
@@ -679,7 +683,9 @@ def build_preview() -> str:
             break
 
         svg.add(rect(x, y, card_width, card_height, 14, "url(#glass)"))
-        image(svg, DRAWABLES / card.image, x, y, card_width, preview_height, 14)
+        card_image = find_drawable(ROOT, card.image)
+        if card_image is not None:
+            image(svg, card_image, x, y, card_width, preview_height, 14)
         svg.add(rect(x, y, card_width, card_height, 14, "none", "#ffffff", 1, 0.91))
         if card.badge:
             svg.add(rect(x + card_width - 46, y + preview_height - 24, 40, 17, 4, "#172438"))
