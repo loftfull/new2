@@ -84,6 +84,14 @@ def test_every_kotlin_file_has_matching_brackets() -> None:
     assert structure_errors(ROOT) == []
 
 
+def test_the_gradle_scripts_are_covered_by_the_structure_check() -> None:
+    """The build wiring is Kotlin as well and breaks every task of the project."""
+    errors = structure_errors(ROOT)
+    assert errors == []
+    for script in (ROOT / "app/build.gradle.kts", ROOT / "build.gradle.kts"):
+        assert unbalanced(_strip(script.read_text(encoding="utf-8"))) is None
+
+
 def test_the_bracket_check_sees_a_broken_file() -> None:
     """The detector must fire on the mistake it exists for."""
     assert unbalanced("fun a() { if (b) { }") == "{"

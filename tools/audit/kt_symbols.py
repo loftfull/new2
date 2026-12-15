@@ -261,12 +261,17 @@ def unbalanced(text: str) -> str | None:
 
 
 def structure_errors(root: Path) -> list[str]:
-    """Every Kotlin file whose brackets do not match."""
+    """Every Kotlin file whose brackets do not match.
+
+    The Gradle scripts are Kotlin as well, and a broken brace in the build
+    wiring would break every task of the project.
+    """
     errors: list[str] = []
     sources = root / "app/src"
-    if not sources.is_dir():
-        return errors
-    for path in sorted(sources.rglob("*.kt")):
+    files = sorted(sources.rglob("*.kt")) if sources.is_dir() else []
+    files += sorted(root.glob("*.gradle.kts"))
+    files += sorted((root / "app").glob("*.gradle.kts"))
+    for path in files:
         try:
             text = _strip(path.read_text(encoding="utf-8"))
         except UnicodeDecodeError:

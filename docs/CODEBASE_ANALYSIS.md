@@ -430,6 +430,14 @@ python -m tools.audit.app_audit --repo-root . \
 - **Эталонные срезы больше не едут в APK** — 1,6 МБ вынесены в вариант
   `harness`; сборка и lint этого варианта требуют стенда с Android
   toolchain, поэтому проверка пока ограничена статикой (см. 8.5).
+- **Android-сборка не проверялась в этой среде** — в песочнице нет JDK, Android
+  SDK и Gradle, а хосты Maven Central, Google Maven и Gradle недоступны по
+  сети. Всё, что проверяется без toolchain, закрыто статическими проверками:
+  символы и структура Kotlin, классификация ресурсов, capability-аудит,
+  достижимость production-кода, целостность эталонов и валидность workflow.
+  Первое, что нужно сделать на стенде с toolchain: `./gradlew
+  :app:testHarnessUnitTest :app:recordRoborazziHarness :app:assembleDebug
+  :app:lintDebug`.
 - **God-Composable `RecoveryApp`** (~1 200 строк) и строковая навигация по
   остаются главным структурным долгом; типизированная навигация — этап 3.
 - Поиск при синонимах по-прежнему выгружает полный каталог.
