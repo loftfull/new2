@@ -30,11 +30,26 @@ def test_ai_transcript_outlives_the_process() -> None:
     assert "fun save(" in history
 
     chat = _source("RecoveryAiChat.kt")
-    assert "RecoveryAiChatHistory(appContext)" in chat
+    assert "RecoveryAiChatHistory(appContext, projectId)" in chat
     assert "session.restore()" in chat
     assert "chatHistory.save(transcript)" in chat
     # The transcript must survive a configuration change, not only the answer.
     assert "takeLast(AiHistoryTurnLimit)" in chat
+
+
+def test_ai_transcript_belongs_to_the_project() -> None:
+    """Two projects must not share one dialogue."""
+    history = _source("RecoveryAiChatHistory.kt")
+    assert "internal fun aiHistoryPreferencesName(projectId: String)" in history
+    assert "getSharedPreferences(aiHistoryPreferencesName(projectId)" in history
+
+    chat = _source("RecoveryAiChat.kt")
+    assert "rememberRecoveryAiChatSession(projectId: String = \"\")" in chat
+    # The session has to be rebuilt when the project changes.
+    assert "remember(appContext, scope, projectId)" in chat
+
+    app = _source("RecoveryApp.kt")
+    assert "rememberRecoveryAiChatSession(project.id)" in app
 
 
 def test_ai_transcript_never_stores_the_material_body() -> None:
@@ -95,6 +110,23 @@ def test_favorite_context_can_be_left() -> None:
 
     app = _source("RecoveryApp.kt")
     assert "onClearContext = if (favoritesOnly) ({ favoritesOnly = false }) else null" in app
+
+
+# ------------------------------------------------------------------- catalogue
+def test_the_catalogue_shows_the_pending_background_work() -> None:
+    """The background pipeline must be visible where the user works."""
+    app = _source("RecoveryApp.kt")
+    assert "val pendingImports = remember(all) { all.count { !it.collectionOnly && it.needsImport } }" in app
+    assert "pendingImports = pendingImports," in app
+    assert "onOpenImports = {" in app
+
+    catalog = _source("RecoveryCatalog.kt")
+    assert "pendingImports: Int = 0" in catalog
+    assert "onOpenImports: (() -> Unit)? = null" in catalog
+    assert 'testTag("pending-import-count")' in catalog
+
+    management = _source("LibraryManagement.kt")
+    assert "openQueueInitially: Boolean = false" in management
 
 
 # ------------------------------------------------------------------- settings

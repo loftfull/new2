@@ -98,7 +98,7 @@ private fun RecoveryLibrary(
     val prefs = remember(context, project.id) {
         context.getSharedPreferences(if (project.id.isEmpty()) "catalog" else "catalog-${project.id}", 0)
     }
-    val aiChatSession = rememberRecoveryAiChatSession()
+    val aiChatSession = rememberRecoveryAiChatSession(project.id)
     var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
     var nav by rememberSaveable{mutableStateOf("Библиотека")};var selected by rememberSaveable{mutableStateOf<String?>(null)}
     var detailIds by rememberSaveable{mutableStateOf(listOf<String>())}
@@ -107,6 +107,7 @@ private fun RecoveryLibrary(
     var initialCollectionAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
+    var openImportQueue by rememberSaveable { mutableStateOf(false) }
     var trashReload by remember { mutableIntStateOf(0) }
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
     var initialFullscreenPlaying by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -517,7 +518,7 @@ private fun RecoveryLibrary(
     BackHandler(aiMaterialId == null && selected == null && !reelsOpen && management == null && collection != null && collectionAnalysis == null) {
         openCollection(currentCollection?.settings?.parentId)
     }
-    BackHandler(management != null && selected == null && aiMaterialId == null) { management = null }
+    BackHandler(management != null && selected == null && aiMaterialId == null) { management = null; openImportQueue = false }
     BackHandler(aiMaterialId != null, ::returnFromAi)
     fun openSettings() {
         scope.launch { drawerState.open() }
@@ -636,6 +637,11 @@ private fun RecoveryLibrary(
                 onTopicSettings = { topicDesignOpen = true },
                 topicLabels = topicLabels,
                 onClearContext = if (favoritesOnly) ({ favoritesOnly = false }) else null,
+                pendingImports = pendingImports,
+                onOpenImports = {
+                    openImportQueue = true
+                    management = LibraryManagement.Imports
+                },
                 onChooseTopicLabel = { name, label ->
                     val default = if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name
                     topicLabels = if (label.isBlank() || label == default) topicLabels - name else topicLabels + (name to label)
@@ -685,7 +691,7 @@ private fun RecoveryLibrary(
                 onAi = { leaveSettings { aiConnectionsOpen = true } },
                 onProcessing = { leaveSettings { processingOpen = true } },
                 onRecognition = { leaveSettings { recognitionOpen = true } },
-                onHistory = { leaveSettings { management = LibraryManagement.Imports } },
+                onHistory = { leaveSettings { openImportQueue = false; management = LibraryManagement.Imports } },
                 onBackup = { leaveSettings { showBackup = true } },
                 onTrash = { leaveSettings { management = LibraryManagement.Trash } },
             )
@@ -793,7 +799,8 @@ private fun RecoveryLibrary(
                                 }
                             } else if (management == LibraryManagement.Imports) {
                                 stateHolder.SaveableStateProvider("import-queue") {
-                                    DownloadHistoryScreen(all, store, onBack = { management = null }, onOpen = { id ->
+                                    DownloadHistoryScreen(all, store, onBack = { management = null; openImportQueue = false },
+                                        openQueueInitially = openImportQueue, onOpen = { id ->
                                         detailIds = listOf(id)
                                         initialCollectionAttachment = null
                                         initialFullscreenPosition = null

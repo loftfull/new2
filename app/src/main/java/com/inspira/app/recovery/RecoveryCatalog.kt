@@ -421,6 +421,8 @@ internal fun LibraryCatalog(
     topicLabels: Map<String, String> = emptyMap(),
     onChooseTopicLabel: (String, String) -> Unit = { _, _ -> },
     onClearContext: (() -> Unit)? = null,
+    pendingImports: Int = 0,
+    onOpenImports: (() -> Unit)? = null,
 ) {
     val topicGroups = remember(all, savedTopics) { catalogTopicGroups(all, savedTopics) }
     fun topicTitle(name: String): String = topicLabels[name] ?: when (name) {
@@ -560,6 +562,20 @@ internal fun LibraryCatalog(
                         }
                     }
                     CatalogLayoutBar(columns, feedView, onLayoutSelect)
+                    // The background pipeline is visible where the user works.
+                    if (pendingImports > 0) {
+                        Box {
+                            CatalogBareIcon("clock", "Очередь импорта: $pendingImports",
+                                width = 40.dp, height = 40.dp,
+                                onClick = { onOpenImports?.invoke() })
+                            Text(pendingImports.toString(),
+                                Modifier.align(Alignment.TopEnd).padding(top = 3.dp)
+                                    .testTag("pending-import-count")
+                                    .background(HubPalette.Accent, androidx.compose.foundation.shape.CircleShape)
+                                    .padding(horizontal = 4.dp).clearAndSetSemantics {},
+                                color = Color.White, fontSize = 8.sp, lineHeight = 10.sp)
+                        }
+                    }
                     Box {
                         CatalogBareIcon("tune", "Фильтры", active = activeFilterCount > 0,
                             width = 40.dp, height = 40.dp, onClick = onFilters)

@@ -145,12 +145,14 @@ internal class RecoveryAiChatSession(
 }
 
 @Composable
-internal fun rememberRecoveryAiChatSession(): RecoveryAiChatSession {
+internal fun rememberRecoveryAiChatSession(projectId: String = ""): RecoveryAiChatSession {
     val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val session = remember(appContext, scope) {
+    // The transcript belongs to the project, so the session is rebuilt when the
+    // user switches to another one.
+    val session = remember(appContext, scope, projectId) {
         RecoveryAiChatSession(RecoveryAiSettings(appContext), RecoveryAiClient(appContext), scope,
-            RecoveryAiChatHistory(appContext))
+            RecoveryAiChatHistory(appContext, projectId))
     }
     LaunchedEffect(session) { session.restore() }
     return session

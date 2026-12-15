@@ -9,6 +9,22 @@ private const val AiHistoryTurns = "turns"
 internal const val AiHistoryTurnLimit = 50
 
 /**
+ * The transcript belongs to a project.
+ *
+ * A single global transcript mixed the conversations of unrelated projects:
+ * the answers of one library surfaced in the next one, and the assistant
+ * answered about a material the user could not see. The transcript is now
+ * stored per project, so switching a project switches the history with it.
+ */
+internal fun aiHistoryPreferencesName(projectId: String): String {
+    val id = projectId.trim()
+    if (id.isEmpty()) return AiHistoryPreferences
+    // A project id is a UUID, but the name must stay a safe file name.
+    val safe = id.replace(Regex("[^0-9a-zA-Z._-]"), "-")
+    return "$AiHistoryPreferences-$safe"
+}
+
+/**
  * The assistant transcript outlives the process.
  *
  * The dialogue used to live only in the memory of the running process, so a
@@ -22,9 +38,9 @@ internal const val AiHistoryTurnLimit = 50
  * lives in the library database and must not be duplicated into a second,
  * export-independent store.
  */
-internal class RecoveryAiChatHistory(context: Context) {
+internal class RecoveryAiChatHistory(context: Context, projectId: String = "") {
     private val preferences = context.applicationContext
-        .getSharedPreferences(AiHistoryPreferences, Context.MODE_PRIVATE)
+        .getSharedPreferences(aiHistoryPreferencesName(projectId), Context.MODE_PRIVATE)
 
     fun load(): List<RecoveryAiTurn> {
         val stored = preferences.getString(AiHistoryTurns, null) ?: return emptyList()

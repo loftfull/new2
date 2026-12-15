@@ -57,8 +57,9 @@ internal fun DownloadHistoryScreen(
     onSource: (String) -> Unit,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
+    openQueueInitially: Boolean = false,
 ) {
-    var queue by rememberSaveable { mutableStateOf(false) }
+    var queue by rememberSaveable { mutableStateOf(openQueueInitially) }
     val pending = remember(entries) { entries.filter { !it.collectionOnly && it.needsImport } }
     BackHandler(queue) { queue = false }
     if (queue) {
