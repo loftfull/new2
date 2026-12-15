@@ -13,7 +13,7 @@ jobs:
   build-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Run repository-only Python/canonical checks before Android bootstrap so
       # an SDK/JDK provisioning failure cannot erase otherwise independent QA evidence.
