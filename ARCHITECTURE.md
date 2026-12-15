@@ -36,6 +36,26 @@ implemented, and every settings row, navigation destination and production
 file must be declared. The run is part of CI next to the reachability
 analyzer and writes `build/visual-qa/app-capability-audit.json`.
 
+## Static Kotlin symbol check
+
+The repository is verified without a JDK and an Android SDK, so a renamed
+class or a misspelled call would only surface in CI. `tools/audit/kt_symbols.py`
+checks the part of Kotlin that can be checked reliably: a name that a file
+uses, does not import and does not declare has to be a declaration of the
+same package. Enum entries, extension functions and `companion object`
+constants are part of the known-symbol set.
+
+The check has two halves. The *typo* half is fatal: a name that starts with a
+known project symbol and ends in a short suffix is a broken symbol, even when
+a wildcard import would hide the mistake from the compiler. The *unknown*
+half lists names that no declaration explains; it is empty today and is
+pinned by `tools/visual_qa/tests/test_kt_symbols.py`.
+
+```
+python -m tools.audit.kt_symbols --repo-root . \
+    --evidence build/visual-qa/kt-symbols.json
+```
+
 ## Shipped image resources
 
 `tools/audit/resource_audit.py` classifies every image resource of the APK by

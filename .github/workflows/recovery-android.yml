@@ -66,6 +66,11 @@ jobs:
           python -m tools.audit.resource_audit
           --repo-root .
           --evidence build/visual-qa/resource-classification.json
+      - name: Check the package-local Kotlin symbols
+        run: >
+          python -m tools.audit.kt_symbols
+          --repo-root .
+          --evidence build/visual-qa/kt-symbols.json
 
       - uses: actions/setup-java@v5
         with:
@@ -106,3 +111,4 @@ jobs:
             build/visual-qa/production-reachability.json
             build/visual-qa/app-capability-audit.json
             build/visual-qa/resource-classification.json
+            build/visual-qa/kt-symbols.json
