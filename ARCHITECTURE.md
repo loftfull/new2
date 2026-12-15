@@ -36,6 +36,21 @@ implemented, and every settings row, navigation destination and production
 file must be declared. The run is part of CI next to the reachability
 analyzer and writes `build/visual-qa/app-capability-audit.json`.
 
+## Shipped image resources
+
+`tools/audit/resource_audit.py` classifies every image resource of the APK by
+the party that requests it: the shipped application (`production`), the
+historical harness in `app/src/test` (`harness`), the visual-QA tooling and
+the reference manifests (`tooling`), or nobody (`unused`, a build failure).
+Today 26 resources are product material, while 17 slices of the accepted
+reference - 1.6 MB - ride along in the APK. The slices are byte-pinned by
+`design/reference/measurement/topics-media-slices.json` and materialized by
+`tools/visual_qa/materialize_canonical_assets.py`, so moving them out of the
+APK is a coordinated change of the Gradle resource wiring, the harness and
+the tooling. Until then the budget is pinned by
+`tools/visual_qa/tests/test_resource_classification.py`: the harness media
+may shrink, never grow.
+
 ## Background processing and user decisions
 
 `RecoveryProcessingSettings` stores the two decisions that belong to the user

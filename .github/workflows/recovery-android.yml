@@ -61,6 +61,11 @@ jobs:
           python -m tools.audit.app_audit
           --repo-root .
           --evidence build/visual-qa/app-capability-audit.json
+      - name: Classify the image resources that ship in the APK
+        run: >
+          python -m tools.audit.resource_audit
+          --repo-root .
+          --evidence build/visual-qa/resource-classification.json
 
       - uses: actions/setup-java@v5
         with:
@@ -100,3 +105,4 @@ jobs:
             app/build/reports/lint-results-debug.*
             build/visual-qa/production-reachability.json
             build/visual-qa/app-capability-audit.json
+            build/visual-qa/resource-classification.json

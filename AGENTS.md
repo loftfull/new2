@@ -78,6 +78,13 @@ python -m tools.audit.app_audit --repo-root . \
 Adding a feature therefore means adding it to the inventory as well, and the
 same run is wired into `.github/workflows/recovery-android.yml`.
 
+## Shipped resource contract
+`tools/audit/resource_audit.py` classifies every image resource of the APK by
+the party that requests it: the shipped application, the historical harness,
+the visual-QA tooling, or nobody. A resource that nobody requests fails the
+build, and the harness media have a fixed budget that may only shrink. The
+rule "no fixtures in runtime" covers resources as well as code.
+
 ## Visual evidence and the fidelity harness
 The protected reference set in `design/reference/derived` was captured from the
 historical harness. It measures that harness, not the shipped Recovery screen.
