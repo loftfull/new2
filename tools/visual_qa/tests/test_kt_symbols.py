@@ -13,7 +13,14 @@ current tree must be clean, and the detector must really fire.
 
 from pathlib import Path
 
-from tools.audit.kt_symbols import check, declared_symbols, detect_typo
+from tools.audit.kt_symbols import (
+    _strip,
+    check,
+    declared_symbols,
+    detect_typo,
+    structure_errors,
+    unbalanced,
+)
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -70,6 +77,20 @@ def test_declarations_include_enum_entries_and_extension_functions() -> None:
     assert "Holder" in names
     assert "cropped" in names
     assert "Shared" in names
+
+
+def test_every_kotlin_file_has_matching_brackets() -> None:
+    """A broken brace would only surface in CI without a Kotlin compiler."""
+    assert structure_errors(ROOT) == []
+
+
+def test_the_bracket_check_sees_a_broken_file() -> None:
+    """The detector must fire on the mistake it exists for."""
+    assert unbalanced("fun a() { if (b) { }") == "{"
+    assert unbalanced("fun a() { ]") == "]"
+    # A brace inside a string or a comment is not a brace.
+    assert unbalanced(_strip('val a = "}"')) is None
+    assert unbalanced(_strip("// }\nval a = 1")) is None
 
 
 def test_the_package_declares_the_new_surfaces() -> None:

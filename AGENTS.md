@@ -80,10 +80,12 @@ same run is wired into `.github/workflows/recovery-android.yml`.
 
 ## Static symbol contract
 `tools/audit/kt_symbols.py` checks that every package-local name the
-production sources use really exists. The repository is verified without an
+production sources use really exists, and that every Kotlin file of the
+repository has matching brackets. The repository is verified without an
 Android toolchain, so this check is what stands between a renamed helper and
 a broken build. A name that starts with a known project symbol and ends in a
-short suffix is treated as a typo and fails the check.
+short suffix is treated as a typo and fails the check, and a file whose
+brackets do not match fails with it.
 
 ## Shipped resource contract
 `tools/audit/resource_audit.py` classifies every image resource of every

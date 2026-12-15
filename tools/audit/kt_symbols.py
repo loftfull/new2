@@ -108,12 +108,13 @@ class SymbolReport:
     checked_files: int = 0
     typos: list[str] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
+    structure: list[str] = field(default_factory=list)
     declared: int = 0
 
     @property
     def ok(self) -> bool:
-        """Only a probable typo of a project symbol fails the check."""
-        return not self.typos
+        """Only a probable typo or a broken file fails the check."""
+        return not self.typos and not self.structure
 
     def to_dict(self) -> dict:
         return {
@@ -122,6 +123,7 @@ class SymbolReport:
             "declaredSymbols": self.declared,
             "typos": sorted(self.typos),
             "unknown": sorted(self.unknown),
+            "structure": sorted(self.structure),
         }
 
 
@@ -237,6 +239,44 @@ def _wildcard_imports(source: str) -> bool:
     return bool(re.search(r"^import\s+[A-Za-z0-9_.]+\.\*", source, re.M))
 
 
+BRACKETS = {")": "(", "]": "[", "}": "{"}
+
+
+def unbalanced(text: str) -> str | None:
+    """Return the first bracket that does not match, if there is one.
+
+    The repository is verified without a Kotlin compiler, so a broken brace
+    would only surface in CI. The check works on the source without comments
+    and string literals, which is what the lexer of this module produces.
+    """
+    stack: list[str] = []
+    for char in text:
+        if char in "([{":
+            stack.append(char)
+        elif char in BRACKETS:
+            if not stack or stack[-1] != BRACKETS[char]:
+                return char
+            stack.pop()
+    return "{" if stack else None
+
+
+def structure_errors(root: Path) -> list[str]:
+    """Every Kotlin file whose brackets do not match."""
+    errors: list[str] = []
+    sources = root / "app/src"
+    if not sources.is_dir():
+        return errors
+    for path in sorted(sources.rglob("*.kt")):
+        try:
+            text = _strip(path.read_text(encoding="utf-8"))
+        except UnicodeDecodeError:
+            continue
+        broken = unbalanced(text)
+        if broken is not None:
+            errors.append(f"{path.relative_to(root).as_posix()}: unmatched {broken!r}")
+    return errors
+
+
 def detect_typo(name: str, prefixes: list[str]) -> str | None:
     """Return the project symbol a name most likely was meant to be.
 
@@ -257,6 +297,7 @@ def detect_typo(name: str, prefixes: list[str]) -> str | None:
 def check(root: Path, only: list[str] | None = None) -> SymbolReport:
     """Check the package-local symbols used by the production sources."""
     report = SymbolReport()
+    report.structure = structure_errors(root)
     package = root / PRODUCTION
     if not package.is_dir():
         return report
@@ -318,12 +359,15 @@ def main() -> None:
 
     print(
         f"symbol check: {report.checked_files} files, {report.declared} declared symbols, "
-        f"{len(report.typos)} typos, {len(report.unknown)} unknown"
+        f"{len(report.typos)} typos, {len(report.unknown)} unknown, "
+        f"{len(report.structure)} broken"
     )
     for item in sorted(set(report.typos)):
         print(f"  typo: {item}")
     for item in sorted(set(report.unknown)):
         print(f"  unknown: {item}")
+    for item in sorted(set(report.structure)):
+        print(f"  broken: {item}")
     if not report.ok:
         raise SystemExit(1)
 

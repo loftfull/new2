@@ -51,6 +51,11 @@ a wildcard import would hide the mistake from the compiler. The *unknown*
 half lists names that no declaration explains; it is empty today and is
 pinned by `tools/visual_qa/tests/test_kt_symbols.py`.
 
+The same run checks the structure of every Kotlin file of the repository,
+production and test: comments, string literals and string templates are
+removed in a single pass, and the brackets that remain have to match. A
+broken brace would otherwise only surface in CI.
+
 ```
 python -m tools.audit.kt_symbols --repo-root . \
     --evidence build/visual-qa/kt-symbols.json
