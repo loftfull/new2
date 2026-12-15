@@ -51,6 +51,11 @@ a wildcard import would hide the mistake from the compiler. The *unknown*
 half lists names that no declaration explains; it is empty today and is
 pinned by `tools/visual_qa/tests/test_kt_symbols.py`.
 
+The *sources* of the check are the production sources and the test sources.
+A test lives in the package of the production code it verifies, so it
+resolves the package-local names without an import, and a renamed helper
+breaks the test exactly like it breaks the production code.
+
 The same run checks the structure of every Kotlin file of the repository,
 production and test: comments, string literals and string templates are
 removed in a single pass, and the brackets that remain have to match. A

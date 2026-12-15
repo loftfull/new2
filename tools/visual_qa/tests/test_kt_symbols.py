@@ -42,8 +42,49 @@ def test_the_check_covers_the_whole_production_source_set() -> None:
     """A check that skips files proves nothing."""
     report = _report()
     production = sorted(ROOT.glob("app/src/main/java/com/inspira/app/**/*.kt"))
-    assert report.checked_files == len(production)
+    tests = sorted(ROOT.glob("app/src/test/java/com/inspira/app/**/*.kt"))
+    assert report.checked_files == len(production) + len(tests)
     assert report.checked_files > 80
+    assert tests, "no test sources found"
+
+
+def test_a_typo_in_a_test_source_is_detected() -> None:
+    """The tests live in the package of the production code they verify.
+
+    A renamed helper breaks the test exactly like it breaks the production
+    code, so the test sources have to be checked as well.
+    """
+    report = _report()
+    assert not report.typos, report.typos
+    # The detector really fires for a test source: a misspelled helper of
+    # the production package is a typo of it.
+    prefixes = ["LibraryStore", "ImportStatus"]
+    assert detect_typo("LibraryStoreTypo", prefixes) == "LibraryStore"
+    assert detect_typo("ImportStatusTypo", prefixes) == "ImportStatus"
+
+
+def test_an_enum_entry_is_a_known_symbol() -> None:
+    """An entry is resolved without an import, exactly like a declaration."""
+    source = """
+        internal enum class EmptyReason {
+            NO_CONTENT,
+            NO_RESULTS,
+        }
+        internal enum class Format { SRT, WEBVTT }
+    """
+    names = declared_symbols(source)
+    assert "NO_CONTENT" in names
+    assert "NO_RESULTS" in names
+    assert "SRT" in names
+    assert "WEBVTT" in names
+
+
+def test_a_wildcard_import_hides_a_name_but_not_a_typo() -> None:
+    """A wildcard import hides names; it cannot hide a misspelling."""
+    from tools.audit.kt_symbols import _wildcard_imports
+
+    assert _wildcard_imports("import org.junit.*\nclass A")
+    assert not _wildcard_imports("import org.junit.Test\nclass A")
 
 
 def test_a_typo_of_a_project_symbol_is_detected() -> None:
