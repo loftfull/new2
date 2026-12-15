@@ -10,6 +10,7 @@ on:
       - 'gradlew'
       - 'tools/verify_recovery_apk.py'
       - 'tools/visual_qa/**'
+      - 'tools/audit/**'
       - '.github/workflows/recovery-android.yml'
   push:
     branches: ["main"]
@@ -21,6 +22,7 @@ on:
       - 'gradlew'
       - 'tools/verify_recovery_apk.py'
       - 'tools/visual_qa/**'
+      - 'tools/audit/**'
       - '.github/workflows/recovery-android.yml'
   workflow_dispatch:
 
@@ -54,6 +56,11 @@ jobs:
           python -m tools.visual_qa.production_reachability
           --repo-root .
           --evidence build/visual-qa/production-reachability.json
+      - name: Audit the shipped application capabilities
+        run: >
+          python -m tools.audit.app_audit
+          --repo-root .
+          --evidence build/visual-qa/app-capability-audit.json
 
       - uses: actions/setup-java@v5
         with:
@@ -92,3 +99,4 @@ jobs:
             app/build/test-results/testDebugUnitTest/TEST-com.inspira.app.recovery.*.xml
             app/build/reports/lint-results-debug.*
             build/visual-qa/production-reachability.json
+            build/visual-qa/app-capability-audit.json

@@ -420,6 +420,7 @@ internal fun LibraryCatalog(
     onTopicSettings: () -> Unit = {},
     topicLabels: Map<String, String> = emptyMap(),
     onChooseTopicLabel: (String, String) -> Unit = { _, _ -> },
+    onClearContext: (() -> Unit)? = null,
 ) {
     val topicGroups = remember(all, savedTopics) { catalogTopicGroups(all, savedTopics) }
     fun topicTitle(name: String): String = topicLabels[name] ?: when (name) {
@@ -537,6 +538,26 @@ internal fun LibraryCatalog(
                             fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(label, Modifier.testTag("catalog-count"),
                             fontSize = 10.sp, lineHeight = 13.sp, color = HubPalette.Muted)
+                    }
+                    // A special context, such as "Избранное", has to be visible and leaveable.
+                    collectionName?.let { name ->
+                        Row(
+                            Modifier.padding(end = 6.dp)
+                                .background(HubPalette.Accent.copy(alpha = .14f), RoundedCornerShape(9.dp))
+                                .padding(start = 8.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(name, color = HubPalette.Accent, fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (onClearContext != null) {
+                                Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button) { onClearContext() }
+                                    .semantics { contentDescription = "Выйти из «$name»" },
+                                    contentAlignment = Alignment.Center) {
+                                    Glyph("close", HubPalette.Accent, 13.dp)
+                                }
+                            }
+                        }
                     }
                     CatalogLayoutBar(columns, feedView, onLayoutSelect)
                     Box {

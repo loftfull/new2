@@ -3,7 +3,10 @@ package com.inspira.app.recovery
 
 import android.content.Intent
 import android.content.ClipboardManager
+import android.app.NotificationManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,6 +93,8 @@ private fun RecoveryLibrary(
     val store = remember(context, project.id) { LibraryStore.get(context, project.id) }
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
     val tagAliases by store.tagAliases.collectAsState()
+    // Materials that are still waiting for the background pipeline.
+    val pendingImports = remember(all) { all.count { !it.collectionOnly && it.needsImport } }
     val prefs = remember(context, project.id) {
         context.getSharedPreferences(if (project.id.isEmpty()) "catalog" else "catalog-${project.id}", 0)
     }
@@ -129,6 +134,17 @@ private fun RecoveryLibrary(
     var sourceIconShape by remember(sourcePreferences) { mutableStateOf(sourcePreferences.shape) }
     var sourceAppearanceOpen by rememberSaveable { mutableStateOf(false) }
     var aiConnectionsOpen by rememberSaveable { mutableStateOf(false) }
+    var processingOpen by rememberSaveable { mutableStateOf(false) }
+    var recognitionOpen by rememberSaveable { mutableStateOf(false) }
+    val processing = remember(context, project.id) { RecoveryProcessingSettings(context, project.id) }
+    var notifyOnImport by remember(processing) { mutableStateOf(processing.notifyOnImport) }
+    var unmeteredOnly by remember(processing) { mutableStateOf(processing.unmeteredOnly) }
+    var ocrMode by remember(processing) { mutableStateOf(processing.ocrMode) }
+    val notificationManager = remember(context) { context.getSystemService(NotificationManager::class.java) }
+    var notificationsAllowed by remember { mutableStateOf(notificationManager?.areNotificationsEnabled() == true) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationsAllowed = granted || notificationManager?.areNotificationsEnabled() == true
+    }
     var searchResume by rememberSaveable { mutableStateOf(false) }
     var returnToSearch by rememberSaveable { mutableStateOf(false) }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
@@ -510,6 +526,13 @@ private fun RecoveryLibrary(
         if (drawerState.targetValue == DrawerValue.Closed) return
         scope.launch { drawerState.close(); action() }
     }
+    fun openSystemNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+            .onFailure { message = "Откройте настройки уведомлений вручную" }
+    }
     @Composable
     fun DetailScreen(id: String, ids: List<String>, foreground: Boolean) {
         val entries = remember(ids, materialById) { ids.mapNotNull(materialById::get) }
@@ -612,6 +635,7 @@ private fun RecoveryLibrary(
                 onNewTopic = { newTopicError = null; newTopicOpen = true },
                 onTopicSettings = { topicDesignOpen = true },
                 topicLabels = topicLabels,
+                onClearContext = if (favoritesOnly) ({ favoritesOnly = false }) else null,
                 onChooseTopicLabel = { name, label ->
                     val default = if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name
                     topicLabels = if (label.isBlank() || label == default) topicLabels - name else topicLabels + (name to label)
@@ -659,6 +683,8 @@ private fun RecoveryLibrary(
                 onSources = { leaveSettings { sourceAppearanceOpen = true } },
                 onTopicDesign = { leaveSettings { topicDesignOpen = true } },
                 onAi = { leaveSettings { aiConnectionsOpen = true } },
+                onProcessing = { leaveSettings { processingOpen = true } },
+                onRecognition = { leaveSettings { recognitionOpen = true } },
                 onHistory = { leaveSettings { management = LibraryManagement.Imports } },
                 onBackup = { leaveSettings { showBackup = true } },
                 onTrash = { leaveSettings { management = LibraryManagement.Trash } },
@@ -860,6 +886,48 @@ private fun RecoveryLibrary(
                 sourceDisplayMode = it
             })
         if (aiConnectionsOpen) RecoveryAiSettingsSheet(aiChatSession) { aiConnectionsOpen = false }
+        // The system permission can change while the app is in the background.
+        LaunchedEffect(processingOpen) {
+            if (processingOpen) notificationsAllowed = notificationManager?.areNotificationsEnabled() == true
+        }
+        if (processingOpen) BackgroundProcessingSheet(
+            notifyOnImport = notifyOnImport,
+            unmeteredOnly = unmeteredOnly,
+            notificationsAllowed = notificationsAllowed,
+            pendingImports = pendingImports,
+            onNotifyChange = { enabled ->
+                notifyOnImport = enabled
+                processing.notifyOnImport = enabled
+                if (enabled && !notificationsAllowed) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermission.launch("android.permission.POST_NOTIFICATIONS")
+                    } else {
+                        openSystemNotificationSettings()
+                    }
+                }
+            },
+            onUnmeteredChange = { enabled ->
+                unmeteredOnly = enabled
+                processing.unmeteredOnly = enabled
+            },
+            onRequestNotifications = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermission.launch("android.permission.POST_NOTIFICATIONS")
+                } else {
+                    openSystemNotificationSettings()
+                }
+            },
+            onOpenSystemNotifications = ::openSystemNotificationSettings,
+            onClose = { processingOpen = false },
+        )
+        if (recognitionOpen) RecognitionSettingsSheet(
+            mode = ocrMode,
+            onModeChange = { chosen ->
+                ocrMode = chosen
+                processing.ocrMode = chosen
+            },
+            onClose = { recognitionOpen = false },
+        )
         if (showBackup) PostActionSheet("Резервная копия и перенос", { showBackup = false }) {
             Text("Текущий проект · ${project.name}", color = HubPalette.Muted)
             Text("В ZIP войдут материалы, файлы, коллекции, заметки и корзина этого профиля. Ключи ИИ не включены. Архив без пароля, храните его в защищённом месте.", color = HubPalette.Muted)

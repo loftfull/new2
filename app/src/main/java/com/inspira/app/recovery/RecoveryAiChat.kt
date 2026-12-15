@@ -43,6 +43,7 @@ internal class RecoveryAiChatSession(
     private val settings: RecoveryAiSettings,
     private val client: RecoveryAiClient,
     private val scope: CoroutineScope,
+    private val chatHistory: RecoveryAiChatHistory,
 ) {
     var config by mutableStateOf(settings.config())
         private set
@@ -56,9 +57,25 @@ internal class RecoveryAiChatSession(
     var error by mutableStateOf<String?>(null)
         private set
     private var active: Job? = null
+    private var restored = false
 
     fun savedConfig(provider: RecoveryAiProvider) = settings.config(provider)
     fun hasSavedCredential(config: RecoveryAiConfig) = settings.hasCredential(config)
+
+    /**
+     * Brings back the transcript of the previous run.
+     *
+     * The dialog used to disappear with the process, so a rotation or a
+     * low-memory kill cost the user the whole conversation. The transcript is
+     * restored once per session and only when the user did not start a new
+     * dialog in the meantime.
+     */
+    suspend fun restore() {
+        if (restored) return
+        restored = true
+        val saved = withContext(Dispatchers.IO) { chatHistory.load() }
+        if (turns.isEmpty()) turns = saved
+    }
 
     suspend fun save(newConfig: RecoveryAiConfig, replacement: String, erase: Boolean) {
         val storedCredential = withContext(Dispatchers.IO) {
@@ -69,6 +86,7 @@ internal class RecoveryAiChatSession(
         if (newConfig != config || erase || replacement.isNotEmpty()) {
             active?.cancel()
             turns = emptyList()
+            withContext(Dispatchers.IO) { chatHistory.clear() }
         }
         config = newConfig
         hasCredential = storedCredential
@@ -79,6 +97,7 @@ internal class RecoveryAiChatSession(
         if (pending != null) return
         turns = emptyList()
         error = null
+        scope.launch { withContext(Dispatchers.IO) { chatHistory.clear() } }
     }
 
     private suspend fun credential(chosen: RecoveryAiConfig): String {
@@ -106,7 +125,9 @@ internal class RecoveryAiChatSession(
             try {
                 val key = credential(chosen)
                 val answer = client.send(chosen, key, aiChatPayload(chosen, question, history, source))
-                turns = (turns + RecoveryAiTurn(question, answer, source)).takeLast(50)
+                turns = (turns + RecoveryAiTurn(question, answer, source)).takeLast(AiHistoryTurnLimit)
+                val transcript = turns
+                scope.launch { withContext(Dispatchers.IO) { chatHistory.save(transcript) } }
                 if (draft.trim() == question) draft = ""
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -127,7 +148,12 @@ internal class RecoveryAiChatSession(
 internal fun rememberRecoveryAiChatSession(): RecoveryAiChatSession {
     val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    return remember(appContext, scope) { RecoveryAiChatSession(RecoveryAiSettings(appContext), RecoveryAiClient(appContext), scope) }
+    val session = remember(appContext, scope) {
+        RecoveryAiChatSession(RecoveryAiSettings(appContext), RecoveryAiClient(appContext), scope,
+            RecoveryAiChatHistory(appContext))
+    }
+    LaunchedEffect(session) { session.restore() }
+    return session
 }
 
 @Composable

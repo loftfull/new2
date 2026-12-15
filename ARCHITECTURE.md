@@ -25,6 +25,43 @@ The same run is wired into `.github/workflows/recovery-android.yml`, so a pull
 request that reintroduces unreachable production code or a runtime fixture
 fails the build.
 
+## Capability audit
+
+`tools/audit/app_audit.py` keeps a machine-checked inventory of the shipped
+application: the sections, the settings of the drawer and every stage of the
+technological process (share -> local record -> background import ->
+recognition -> organisation -> reading -> editing -> export). The inventory is
+verified against the source in both directions: a declared capability must be
+implemented, and every settings row, navigation destination and production
+file must be declared. The run is part of CI next to the reachability
+analyzer and writes `build/visual-qa/app-capability-audit.json`.
+
+## Background processing and user decisions
+
+`RecoveryProcessingSettings` stores the two decisions that belong to the user
+- whether a finished import is announced, and whether mobile traffic may be
+spent - per library profile. `scheduleImport` turns the second one into the
+WorkManager network constraint (`NetworkType.UNMETERED`).
+
+`ImportStatus` gives the background import a visible life: an ongoing
+foreground notification while the work runs and a short summary afterwards.
+Both are best-effort. A device that refuses the foreground service, blocks
+notifications or does not know the service type still finishes the import -
+only the status is missing. The manifest declares
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS` and
+merges `androidx.work.impl.foreground.SystemForegroundService` with the
+`dataSync` type, which Android 14 requires.
+
+## Assistant transcript
+
+`RecoveryAiChatHistory` keeps the transcript of the assistant in the
+app-private preferences next to the provider configuration. Only the
+question, the answer and the *name* of the attached material are stored; the
+body of the material stays in the library database and is never duplicated
+into a second, export-independent store. The transcript is limited to 50
+exchanges and is cleared when the user starts a new dialog or changes the
+provider.
+
 ## Typography determinism
 
 Production now locks the font family explicitly through `HubFont.Family`

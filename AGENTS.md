@@ -60,6 +60,24 @@ Two invariants are enforced by `tools/visual_qa/tests/test_production_reachabili
 `AGENTS.md` already required "no fixtures in runtime". That rule is now a
 build-time contract, not an intention.
 
+## Capability audit contract
+Reachability proves that code exists; it does not prove that a section, a
+setting or a pipeline stage is actually wired. `tools/audit/app_audit.py`
+closes that gap with an inventory of the shipped application and checks it in
+both directions:
+
+1. every declared capability must be implemented in the source;
+2. every settings row and every bottom-navigation destination must be declared;
+3. every production file of the `recovery` package must belong to a capability.
+
+```
+python -m tools.audit.app_audit --repo-root . \
+    --evidence build/visual-qa/app-capability-audit.json
+```
+
+Adding a feature therefore means adding it to the inventory as well, and the
+same run is wired into `.github/workflows/recovery-android.yml`.
+
 ## Visual evidence and the fidelity harness
 The protected reference set in `design/reference/derived` was captured from the
 historical harness. It measures that harness, not the shipped Recovery screen.

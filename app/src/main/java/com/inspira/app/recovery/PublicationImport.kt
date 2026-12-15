@@ -538,6 +538,26 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
         val store = LibraryStore.get(applicationContext, projectId)
         val revision = inputData.getLong("revision", 0)
         val entry = store.claimImport(id, revision) ?: return@withContext Result.success()
+        val processing = RecoveryProcessingSettings(applicationContext, projectId)
+        val status = ImportStatus(applicationContext, processing.notifyOnImport)
+        if (processing.notifyOnImport) {
+            // The import becomes a protected, visible foreground job. A device that refuses the
+            // foreground service still finishes the import, only without the status line.
+            try {
+                setForeground(status.foregroundInfo(entry.title))
+            } catch (failure: Exception) {
+                android.util.Log.w("PublicationImport", "Background status is unavailable", failure)
+            }
+        }
+        try {
+            runImport(store, entry, revision)
+        } finally {
+            status.finished(entry.title, store.find(entry.id)?.state.orEmpty())
+        }
+    }
+
+    private suspend fun runImport(store: LibraryStore, entry: LibraryEntry, revision: Long): Result {
+        val id = entry.id
         try {
             val youtube = youtubeVideoId(entry.url)
             val xPost = xPostId(entry.url)
@@ -589,7 +609,7 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                             store.editImport(id, revision) {
                                 it.put("state", "PARTIAL").put("error", "Ссылка сохранена. Откройте сообщение в Telegram.")
                             }
-                            return@withContext Result.success()
+                            return Result.success()
                         }
                         telegramEmbed ?: destination
                     }
@@ -1097,9 +1117,11 @@ internal fun cancelScheduledImport(context: Context, id: String, revision: Long,
 }
 
 internal fun scheduleImport(context: Context, id: String, revision: Long, projectId: String = "") {
+    val processing = RecoveryProcessingSettings(context, projectId)
+    val network = if (processing.unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
     val work = OneTimeWorkRequestBuilder<PublicationImportWorker>()
         .setInputData(workDataOf("id" to id, "revision" to revision, "libraryProject" to projectId))
-        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
     val workName = importWorkName(id, revision, projectId)
     try {

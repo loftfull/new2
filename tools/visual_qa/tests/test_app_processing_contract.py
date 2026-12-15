@@ -1,0 +1,139 @@
+"""Guards for the gaps the section audit found in the shipped application.
+
+The audit in ``tools/audit/app_audit.py`` proves that every documented
+surface exists. These guards prove the opposite direction: that the fixes
+which closed the gaps of the technological process stay closed.
+
+Every check is a static contract on the production source, because the
+repository is verified without an Android toolchain. A check fails as soon as
+a behaviour is wired to nothing.
+"""
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[3]
+RECOVERY = ROOT / "app/src/main/java/com/inspira/app/recovery"
+MANIFEST = ROOT / "app/src/main/AndroidManifest.xml"
+
+
+def _source(name: str) -> str:
+    return (RECOVERY / name).read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------- AI transcript
+def test_ai_transcript_outlives_the_process() -> None:
+    """The dialogue must not disappear with the process."""
+    history = _source("RecoveryAiChatHistory.kt")
+    assert "internal class RecoveryAiChatHistory" in history
+    assert "fun load()" in history
+    assert "fun save(" in history
+
+    chat = _source("RecoveryAiChat.kt")
+    assert "RecoveryAiChatHistory(appContext)" in chat
+    assert "session.restore()" in chat
+    assert "chatHistory.save(transcript)" in chat
+    # The transcript must survive a configuration change, not only the answer.
+    assert "takeLast(AiHistoryTurnLimit)" in chat
+
+
+def test_ai_transcript_never_stores_the_material_body() -> None:
+    """Only the pointer to the material may be stored outside the library."""
+    history = _source("RecoveryAiChatHistory.kt")
+    saved = history.split("fun save(")[1].split("fun clear(")[0]
+    assert ".put(\"text\"" not in saved
+    assert "RecoveryAiContext(title, source.optString(\"url\"), \"\")" in history
+
+
+# ------------------------------------------------------------ background import
+def test_background_import_runs_as_a_visible_foreground_job() -> None:
+    """The import must be visible and must not be killed silently."""
+    importer = _source("PublicationImport.kt")
+    assert "setForeground(status.foregroundInfo(entry.title))" in importer
+    assert "status.finished(entry.title" in importer
+    # A refused foreground service must never cost the import.
+    assert "catch (failure: Exception)" in importer
+
+
+def test_manifest_declares_the_foreground_service_type() -> None:
+    """Android 14 refuses a foreground service without a declared type."""
+    manifest = MANIFEST.read_text(encoding="utf-8")
+    assert "android.permission.POST_NOTIFICATIONS" in manifest
+    assert "android.permission.FOREGROUND_SERVICE" in manifest
+    assert "android.permission.FOREGROUND_SERVICE_DATA_SYNC" in manifest
+    assert 'android:name="androidx.work.impl.foreground.SystemForegroundService"' in manifest
+    assert 'android:foregroundServiceType="dataSync"' in manifest
+    assert 'tools:node="merge"' in manifest
+
+
+def test_background_import_honours_the_network_setting() -> None:
+    """The user decides whether mobile traffic may be spent."""
+    importer = _source("PublicationImport.kt")
+    assert "processing.unmeteredOnly" in importer
+    assert "NetworkType.UNMETERED" in importer
+    assert "NetworkType.CONNECTED" in importer
+
+    settings = _source("RecoveryProcessingSettings.kt")
+    assert "var unmeteredOnly" in settings
+    assert "var notifyOnImport" in settings
+
+
+def test_import_status_survives_a_refused_notification() -> None:
+    """A device that blocks notifications must still finish the import."""
+    status = _source("ImportStatus.kt")
+    assert "runCatching { service.notify(" in status
+    assert "fun foregroundInfo(" in status
+    assert "fun finished(" in status
+
+
+# ------------------------------------------------------------------ catalogue
+def test_favorite_context_can_be_left() -> None:
+    """"Избранное" must offer a visible way out."""
+    catalog = _source("RecoveryCatalog.kt")
+    assert "onClearContext: (() -> Unit)? = null" in catalog
+    assert 'contentDescription = "Выйти из «$name»"' in catalog
+
+    app = _source("RecoveryApp.kt")
+    assert "onClearContext = if (favoritesOnly) ({ favoritesOnly = false }) else null" in app
+
+
+# ------------------------------------------------------------------- settings
+def test_settings_expose_the_processing_decisions() -> None:
+    """The drawer must offer both new settings groups."""
+    drawer = _source("LibrarySettingsDrawer.kt")
+    assert 'SettingsRow("stack", "Фоновая обработка"' in drawer
+    assert 'SettingsRow("scan", "Распознавание текста"' in drawer
+    assert "onProcessing: () -> Unit" in drawer
+    assert "onRecognition: () -> Unit" in drawer
+
+    app = _source("RecoveryApp.kt")
+    assert "onProcessing = { leaveSettings { processingOpen = true } }" in app
+    assert "onRecognition = { leaveSettings { recognitionOpen = true } }" in app
+    assert "BackgroundProcessingSheet(" in app
+    assert "RecognitionSettingsSheet(" in app
+
+
+def test_notification_permission_is_requested_at_the_right_moment() -> None:
+    """The system permission is asked for when the user asks for the status."""
+    app = _source("RecoveryApp.kt")
+    assert 'notificationPermission.launch("android.permission.POST_NOTIFICATIONS")' in app
+    assert "Build.VERSION_CODES.TIRAMISU" in app
+    assert "Settings.ACTION_APP_NOTIFICATION_SETTINGS" in app
+
+
+def test_recognition_default_mode_reaches_the_editor() -> None:
+    """The profile default has to reach the place where the mode is chosen."""
+    workbench = _source("MediaWorkbench.kt")
+    assert "initialMode: OcrMode = OcrMode.Automatic" in workbench
+    assert "if (initialMode == OcrMode.Document) 1 else 0" in workbench
+
+    detail = _source("RecoveryDetail.kt")
+    assert "RecoveryProcessingSettings(context, store.projectId).ocrMode" in detail
+    assert "initialMode = defaultOcrMode" in detail
+
+
+def test_processing_settings_are_stored_per_profile() -> None:
+    """A personal library and a work library must not share the settings."""
+    settings = _source("RecoveryProcessingSettings.kt")
+    assert 'getSharedPreferences("recovery_processing_v1"' in settings
+    assert "private fun key(name: String) = if (projectId.isEmpty()) name" in settings

@@ -89,6 +89,8 @@ internal fun displayText(raw: String): String =
     foreground: Boolean = true,
 ) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
+    // The profile remembers the recognition mode the user works in most often.
+    val defaultOcrMode = remember(store.projectId) { RecoveryProcessingSettings(context, store.projectId).ocrMode }
     val pager=rememberPagerState(initialPage=entries.indexOfFirst{it.id==initialId}.coerceAtLeast(0),pageCount={entries.size})
     var showMedia by rememberSaveable { mutableStateOf(initialId.takeIf { initialFullscreenPosition != null }) }
     var mediaAttachment by rememberSaveable { mutableStateOf(initialFullscreenPosition?.let {
@@ -845,7 +847,7 @@ internal fun displayText(raw: String): String =
     SelectedLocalMedia(mediaEntries, store, scanImage) { target, entry, asset, file ->
         val saved = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))
             ?.takeIf { it.text("sha256") == asset.text("sha256") && it.text("text").isNotBlank() }
-        EditImageSheet(file, operation != null, scan = true, onDismiss = ::returnFromScan,
+        EditImageSheet(file, operation != null, scan = true, initialMode = defaultOcrMode, onDismiss = ::returnFromScan,
             onOpenSaved = saved?.let { { scanImage = null; scanResult = target } },
             onRecognize = { region, mode ->
             var result: MediaOcrResult? = null

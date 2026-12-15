@@ -253,6 +253,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     file: File,
     saving: Boolean,
     scan: Boolean = false,
+    initialMode: OcrMode = OcrMode.Automatic,
     onDismiss: () -> Unit,
     onRecognize: ((ImageEdit, OcrMode) -> Unit)? = null,
     onOpenSaved: (() -> Unit)? = null,
@@ -270,7 +271,9 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     var adjustments by rememberSaveable(file.path) { mutableStateOf(false) }
     var document by rememberSaveable(file.path) { mutableStateOf(false) }
     var documentPreview by rememberSaveable(file.path) { mutableStateOf(false) }
-    var modeIndex by rememberSaveable(file.path) { mutableIntStateOf(0) }
+    var modeIndex by rememberSaveable(file.path) {
+        mutableIntStateOf(if (initialMode == OcrMode.Document) 1 else 0)
+    }
     var automaticScan by rememberSaveable(file.path) { mutableStateOf(ImageEdit()) }
     var documentScan by rememberSaveable(file.path) { mutableStateOf(ImageEdit(documentStyle = DocumentStyle.Color)) }
     var compare by rememberSaveable(file.path) { mutableStateOf(false) }
