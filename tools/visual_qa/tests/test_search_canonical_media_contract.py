@@ -4,9 +4,9 @@ import json
 
 ROOT = Path(__file__).resolve().parents[3]
 MEASUREMENT = ROOT / "design/reference/measurement"
-CONTRACT = ROOT / "app/src/main/java/com/inspira/app/ui/SearchCanonicalMediaContract.kt"
-SEARCH_UI = ROOT / "app/src/main/java/com/inspira/app/ui/ProductSearchScreenContent.kt"
-SHELL = ROOT / "app/src/main/java/com/inspira/app/ui/SearchPostCanonicalShellSpec.kt"
+CONTRACT = ROOT / "app/src/test/java/com/inspira/app/ui/SearchCanonicalMediaContract.kt"
+SEARCH_UI = ROOT / "app/src/test/java/com/inspira/app/ui/ProductSearchScreenContent.kt"
+SHELL = ROOT / "app/src/test/java/com/inspira/app/ui/SearchPostCanonicalShellSpec.kt"
 
 
 def _product_material_result(source: str) -> str:

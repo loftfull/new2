@@ -28,13 +28,43 @@ Forbidden without explicit user approval:
 - approving a screen by visual opinion alone.
 
 ## Navigation contract
-Primary bottom navigation is exactly the original accepted reference:
-- **Темы**
-- **Сохранённое**
-- **Теги**
+The shipped Recovery application (`com.inspira.app.recovery`) uses the
+owner-approved five-destination bottom navigation:
+- **Библиотека**
+- **Коллекции**
+- **Добавить**
 - **Поиск**
+- **AI**
 
-`Создать` is an action/flow launched from the relevant content context, not a permanent replacement for `Теги` unless the user explicitly changes the reference architecture.
+`Добавить` is a primary action rendered as an accent button inside the bar.
+
+The four-tab layout `Темы · Сохранённое · Теги · Поиск` is the **historical
+Phase-1 fidelity harness**. It is not the production navigation and it must not
+be reintroduced into the shipped application. The harness lives in
+`app/src/test/java/com/inspira/app/ui` and never ships; see "Production source
+set" below.
+
+## Production source set
+The shipped application is exactly `app/src/main/java/com/inspira/app`:
+- `MainActivity.kt` — the only entry point, routing to `RecoveryApp`;
+- `recovery/` — the product.
+
+Everything else that used to sit in `app/src/main` (`ui/`, `data/`, `domain/`)
+is the historical fidelity harness and now lives in `app/src/test/java`. It
+stays compilable and testable, but it is no longer part of the APK.
+
+Two invariants are enforced by `tools/visual_qa/tests/test_production_reachability.py`:
+1. every file in `app/src/main` must be reachable from `MainActivity`;
+2. `app/src/main` must not contain mock or fixture declarations.
+
+`AGENTS.md` already required "no fixtures in runtime". That rule is now a
+build-time contract, not an intention.
+
+## Visual evidence and the fidelity harness
+The protected reference set in `design/reference/derived` was captured from the
+historical harness. It measures that harness, not the shipped Recovery screen.
+Until the owner approves a new baseline, treat it as a harness baseline only.
+Never regenerate a baseline from an implementation to make CI green.
 
 ## Rendering implementation rule
 - Android + Jetpack Compose is the implementation technology, not the visual authority.

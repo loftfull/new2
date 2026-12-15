@@ -1,6 +1,37 @@
 # Recovery architecture
 Kotlin / Compose, AGP9 built-in Kotlin, Gradle9.6/JDK21, compile/target37/min26. MainActivity routes only RecoveryApp. Historical reference UI remains compiled but is not the production runtime root.
 
+## Source sets and reachability
+
+`app/src/main/java/com/inspira/app` contains exactly two things: `MainActivity.kt`
+and the `recovery/` package. The historical reference UI (`ui/`), the mock
+catalogue (`data/`, including `ReferenceFixtureRepository`) and the parallel
+domain model (`domain/`) now live in `app/src/test/java/com/inspira/app`. They
+stay compilable and covered by tests, but they are no longer compiled into the
+APK and no longer ship mock content at runtime.
+
+`tools/visual_qa/production_reachability.py` computes the package import graph
+from `MainActivity` and reports unreachable production files, fixture
+declarations in the production source set, and tests that only exercise
+unreachable packages. `tools/visual_qa/tests/test_production_reachability.py`
+turns the result into a ratchet with a budget of zero.
+
+```
+python -m tools.visual_qa.production_reachability --repo-root . \
+    --evidence build/visual-qa/production-reachability.json
+```
+
+The same run is wired into `.github/workflows/recovery-android.yml`, so a pull
+request that reintroduces unreachable production code or a runtime fixture
+fails the build.
+
+## Typography determinism
+
+Production now locks the font family explicitly through `HubFont.Family`
+(`FontFamily.SansSerif`), matching the fidelity harness lock in
+`InspiraTypography`. An implicit family makes text metrics - and therefore row
+heights, truncation and screenshot geometry - device dependent.
+
 LibraryStore uses a new private SQLite schema1, transactionally retained raw JSON and FTS4 unicode61. Unknown original fields, URLs, notes, provenance and attachments survive export. No destructive migration fallback. Collections and membership are distinct from topics. User deletion is a tombstone with Undo; archive replay never overwrites existing notes or resurrects deleted records.
 
 Import commits source locally before WorkManager network processing. QUEUED/PROCESSING/READY/PARTIAL are persisted; network and bounded retry constraints apply. AI is disconnected from persistence and no material is sent to an AI service. OkHttp validates public HTTPS and each redirect/DNS destination; Jsoup extracts semantic reading blocks and inline formatting. Dynamic/login content is not guaranteed. Repeated extraction preserves original readable content and retains changed versions.

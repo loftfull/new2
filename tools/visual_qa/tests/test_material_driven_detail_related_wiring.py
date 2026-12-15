@@ -2,8 +2,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-DETAIL = ROOT / "app/src/main/java/com/inspira/app/ui/MaterialDrivenDetailContent.kt"
-WRAPPER = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalMaterialDetailProduction.kt"
+DETAIL = ROOT / "app/src/test/java/com/inspira/app/ui/MaterialDrivenDetailContent.kt"
+WRAPPER = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalMaterialDetailProduction.kt"
 
 
 def test_non_workspace_detail_replaces_developer_placeholder_with_real_related_section() -> None:

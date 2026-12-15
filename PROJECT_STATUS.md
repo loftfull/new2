@@ -1,10 +1,43 @@
-# Recovery 0.70.0 · 14 декабря 2026
+# Recovery 0.79.4 · 15 декабря 2026
 
-Актуальные исходники для анализа в [loftfull/INSTA](https://github.com/loftfull/INSTA/tree/recovery/knowledge-hub-0.70.0), ветка `recovery/knowledge-hub-0.70.0`. Проверка в `app/build.gradle.kts` должна показывать `versionCode = 71`, `versionName = "0.70.0-recovery"`. Предыдущая база – `c761e56`. [Изменения, ограничения и сценарии проверки](docs/RECOVERY_AUDIT_070.md).
+Текущая база: `versionCode 88`, `versionName "0.79.4-recovery"`, пакет
+`com.inspira.app.recovery`. Проверяется в `app/build.gradle.kts`.
+
+## 0.79.4-recovery · Разделение производственного кода и эталонной оснастки
+
+Производственный источник теперь содержит только `MainActivity.kt` и пакет
+`recovery`. Историческая эталонная оснастка (`ui`, `data`, `domain`), включая
+макетный каталог `ReferenceFixtureRepository`, перенесена в
+`app/src/test/java`. Она остаётся собираемой и покрытой тестами, но больше не
+попадает в APK и не поставляет фикстуры в рантайм.
+
+Добавлен `tools/visual_qa/production_reachability.py`: он строит граф импортов
+пакетов от `MainActivity` и сообщает о недостижимых файлах производственного
+кода, фикстурах в рантайме и тестах, обращающихся только к недостижимому коду.
+`tools/visual_qa/tests/test_production_reachability.py` превращает результат в
+планку с нулевым бюджетом. Замер запускается на каждом pull request в
+`.github/workflows/recovery-android.yml`.
+
+Три постоянно падавших проверки Visual QA исправлены: гейт теперь утверждает
+production-вход `RecoveryApp(` вместо исторического `InspiraRoot(`; политика
+hosted-fallback workflow соблюдена (`workflow_dispatch:` только), а проверки
+Visual QA перенесены в основной workflow, который срабатывает на каждом pull
+request. Результат набора — 360 пройденных тестов, 0 ошибок.
+
+Производственная тема фиксирует семейство шрифта явно (`HubFont.Family`),
+как это уже делала эталонная оснастка: неявное семейство делает метрики
+текста, а значит высоту строк и геометрию снимков, зависимыми от устройства.
+
+Полный разбор состояния проекта, ошибок проектирования и плана модернизации —
+в [docs/CODEBASE_ANALYSIS.md](docs/CODEBASE_ANALYSIS.md).
 
 ---
 
 ## Архив прежних версий
+
+## Recovery 0.70.0 · 14 декабря 2026
+
+Актуальные на тот момент исходники — в [loftfull/INSTA](https://github.com/loftfull/INSTA/tree/recovery/knowledge-hub-0.70.0), ветка `recovery/knowledge-hub-0.70.0`. На тот момент `app/build.gradle.kts` содержал `versionCode = 71`, `versionName = "0.70.0-recovery"`. Предыдущая база – `c761e56`. [Изменения, ограничения и сценарии проверки](docs/RECOVERY_AUDIT_070.md).
 
 # Recovery status — 2026-12-13
 

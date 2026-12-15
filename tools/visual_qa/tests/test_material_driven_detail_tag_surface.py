@@ -2,8 +2,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-DETAIL = ROOT / "app/src/main/java/com/inspira/app/ui/MaterialDrivenDetailContent.kt"
-TOKENS = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraDesignTokens.kt"
+DETAIL = ROOT / "app/src/test/java/com/inspira/app/ui/MaterialDrivenDetailContent.kt"
+TOKENS = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraDesignTokens.kt"
 
 
 def test_non_workspace_detail_uses_canonical_tag_pill_surface_without_changing_shared_token() -> None:

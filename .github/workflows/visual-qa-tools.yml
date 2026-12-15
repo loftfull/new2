@@ -1,15 +1,9 @@
 name: Visual QA Tools (Hosted Fallback)
 
+# Hosted runners are a manual fallback for the self-hosted runner, so they must
+# not consume CI budget on every push. PR coverage for the same checks lives in
+# .github/workflows/recovery-android.yml, which runs on every pull request.
 on:
-  push:
-    branches: ["main", "codex/phase-1-foundation"]
-    paths:
-      - "tools/visual_qa/**"
-      - ".github/workflows/visual-qa-tools.yml"
-  pull_request:
-    paths:
-      - "tools/visual_qa/**"
-      - ".github/workflows/visual-qa-tools.yml"
   workflow_dispatch:
 
 permissions:

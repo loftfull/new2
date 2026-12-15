@@ -247,6 +247,7 @@ jobs:
             app/build/test-results/testDebugUnitTest/**
             app/build/reports/tests/testDebugUnitTest/**
             app/build/reports/lint-results-debug.*
+            app/build/outputs/apk/debug/**
             build/visual-qa/**
 
       - name: Upload verified debug APK

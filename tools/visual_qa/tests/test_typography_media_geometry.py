@@ -1,12 +1,13 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-TOKENS = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraDesignTokens.kt"
-TYPOGRAPHY_ROOT = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraTypographyRoot.kt"
+TOKENS = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraDesignTokens.kt"
+TYPOGRAPHY_ROOT = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraTypographyRoot.kt"
 MAIN_ACTIVITY = ROOT / "app/src/main/java/com/inspira/app/MainActivity.kt"
-INSPIRA_APP = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraApp.kt"
-MEDIA_BINDING = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalMediaBinding.kt"
-MEDIA_FRAME = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalMediaFrame.kt"
+RECOVERY_THEME = ROOT / "app/src/main/java/com/inspira/app/recovery/RecoveryTheme.kt"
+INSPIRA_APP = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraApp.kt"
+MEDIA_BINDING = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalMediaBinding.kt"
+MEDIA_FRAME = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalMediaFrame.kt"
 CAPTURE_TESTS = [
     ROOT / "app/src/test/java/com/inspira/app/CanonicalHomeActualCaptureTest.kt",
     ROOT / "app/src/test/java/com/inspira/app/CanonicalSavedActualCaptureTest.kt",
@@ -22,6 +23,7 @@ def test_typography_family_is_explicitly_locked_at_production_and_capture_roots(
     tokens = _read(TOKENS)
     root = _read(TYPOGRAPHY_ROOT)
     main_activity = _read(MAIN_ACTIVITY)
+    recovery_theme = _read(RECOVERY_THEME)
 
     assert "object InspiraTypography" in tokens
     assert "FontFamily.SansSerif" in tokens
@@ -34,15 +36,24 @@ def test_typography_family_is_explicitly_locked_at_production_and_capture_roots(
     assert "InspiraTypography.BaseStyle" in tokens
     assert "fun InspiraRoot" in root
     assert "InspiraTypographyScope {" in root
-    # The invariant is that production enters through InspiraRoot, not that the
-    # call takes no arguments. MainActivity now passes the safe-area modifier
-    # (Modifier.safeDrawingPadding()) so content clears the system bars under
-    # targetSdk 37 - pinning the literal no-arg call made this guard fail
-    # BECAUSE the edge-to-edge defect was fixed. Capture roots keep the exact
-    # no-arg form below, since Robolectric renders no system bars.
-    assert "setContent {" in main_activity
-    assert "InspiraRoot(" in main_activity
 
+    # PRODUCTION invariant. Production ships com.inspira.app.recovery; the
+    # fidelity harness lives in the test source set and is not reachable from
+    # MainActivity. The guard must follow the production root, otherwise it
+    # protects a screen the user never sees.
+    assert "setContent {" in main_activity
+    assert "RecoveryApp(" in main_activity
+    assert "InspiraRoot(" not in main_activity
+
+    # Production must lock the font family explicitly, exactly like the
+    # fidelity harness does. An implicit family makes text metrics - and
+    # therefore row heights and truncation - device dependent.
+    assert "object HubFont" in recovery_theme
+    assert "FontFamily.SansSerif" in recovery_theme
+    assert "typography = RecoveryTypography" in recovery_theme
+
+    # Capture roots keep the exact no-arg form, since Robolectric renders no
+    # system bars.
     for capture_path in CAPTURE_TESTS:
         capture = _read(capture_path)
         assert "InspiraRoot" in capture

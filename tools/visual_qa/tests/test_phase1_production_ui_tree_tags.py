@@ -3,9 +3,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-APP = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraApp.kt"
-FRAME = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalMediaFrame.kt"
-REMAINING = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
+APP = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraApp.kt"
+FRAME = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalMediaFrame.kt"
+REMAINING = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
 MEASUREMENTS = ROOT / "design/reference/measurement"
 
 

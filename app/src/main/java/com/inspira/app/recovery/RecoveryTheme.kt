@@ -1,10 +1,12 @@
 package com.inspira.app.recovery
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -23,11 +25,23 @@ internal object HubPalette {
     val Danger = Color(0xFFB42336)
 }
 
+/**
+ * Deterministic production typography.
+ *
+ * The fidelity harness locks the family explicitly (InspiraTypography) so rendered
+ * evidence does not depend on whatever font the device or the test runtime provides.
+ * Production needs the same lock: an implicit font family makes text metrics - and
+ * therefore row heights and truncation - device-dependent.
+ */
+internal object HubFont {
+    val Family: FontFamily = FontFamily.SansSerif
+}
+
 internal object HubType {
-    val Section = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
-    val CardTitle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
-    val Body = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
-    val Metadata = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
+    val Section = TextStyle(fontFamily = HubFont.Family, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+    val CardTitle = TextStyle(fontFamily = HubFont.Family, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+    val Body = TextStyle(fontFamily = HubFont.Family, fontSize = 14.sp, lineHeight = 20.sp)
+    val Metadata = TextStyle(fontFamily = HubFont.Family, fontSize = 12.sp, lineHeight = 16.sp)
     val Navigation = Metadata.copy(fontWeight = FontWeight.Medium)
 }
 
@@ -87,7 +101,19 @@ private val RecoveryColors = lightColorScheme(
     onTertiaryFixedVariant = Color(0xFF175F55),
 )
 
+private val RecoveryTypography = Typography(
+    titleLarge = TextStyle(fontFamily = HubFont.Family, fontSize = 18.sp, lineHeight = 24.sp),
+    titleMedium = TextStyle(fontFamily = HubFont.Family, fontSize = 16.sp, lineHeight = 22.sp),
+    titleSmall = TextStyle(fontFamily = HubFont.Family, fontSize = 14.sp, lineHeight = 20.sp),
+    bodyLarge = TextStyle(fontFamily = HubFont.Family, fontSize = 14.sp, lineHeight = 20.sp),
+    bodyMedium = TextStyle(fontFamily = HubFont.Family, fontSize = 14.sp, lineHeight = 20.sp),
+    bodySmall = TextStyle(fontFamily = HubFont.Family, fontSize = 12.sp, lineHeight = 16.sp),
+    labelLarge = TextStyle(fontFamily = HubFont.Family, fontSize = 14.sp, lineHeight = 20.sp),
+    labelMedium = TextStyle(fontFamily = HubFont.Family, fontSize = 12.sp, lineHeight = 16.sp),
+    labelSmall = TextStyle(fontFamily = HubFont.Family, fontSize = 11.sp, lineHeight = 16.sp),
+)
+
 @Composable
 internal fun RecoveryTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = RecoveryColors, content = content)
+    MaterialTheme(colorScheme = RecoveryColors, typography = RecoveryTypography, content = content)
 }

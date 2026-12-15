@@ -2,8 +2,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE = ROOT / "app/src/main/java/com/inspira/app/ui/MaterialDrivenDetailContent.kt"
-BOOKMARK = ROOT / "app/src/main/java/com/inspira/app/ui/ProductBookmarkGlyph.kt"
+SOURCE = ROOT / "app/src/test/java/com/inspira/app/ui/MaterialDrivenDetailContent.kt"
+BOOKMARK = ROOT / "app/src/test/java/com/inspira/app/ui/ProductBookmarkGlyph.kt"
 
 
 def _top_bar(source: str) -> str:

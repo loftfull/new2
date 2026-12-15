@@ -9,6 +9,18 @@ on:
       - 'gradle.properties'
       - 'gradlew'
       - 'tools/verify_recovery_apk.py'
+      - 'tools/visual_qa/**'
+      - '.github/workflows/recovery-android.yml'
+  push:
+    branches: ["main"]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'tools/verify_recovery_apk.py'
+      - 'tools/visual_qa/**'
       - '.github/workflows/recovery-android.yml'
   workflow_dispatch:
 
@@ -25,6 +37,24 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+
+      # The repository-only Python gate runs before the Android bootstrap so an
+      # SDK/JDK provisioning failure cannot erase otherwise independent evidence.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tools/visual_qa/requirements.txt
+      - name: Install visual QA dependencies
+        run: python -m pip install -r tools/visual_qa/requirements.txt
+      - name: Visual QA and production-reachability tests
+        run: python -m pytest tools/visual_qa/tests -q
+      - name: Record production reachability evidence
+        run: >
+          python -m tools.visual_qa.production_reachability
+          --repo-root .
+          --evidence build/visual-qa/production-reachability.json
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -34,6 +64,13 @@ jobs:
         run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
       - name: Test Recovery and capture current UI
         run: ./gradlew --no-daemon :app:recordRoborazziDebug --tests 'com.inspira.app.recovery.*'
+      - name: Capture protected Phase-1 visual evidence
+        run: >
+          ./gradlew --no-daemon :app:recordRoborazziDebug
+          -Proborazzi.dumpUiTree=true
+          --tests 'com.inspira.app.CanonicalHomeActualCaptureTest'
+          --tests 'com.inspira.app.CanonicalSavedActualCaptureTest'
+          --tests 'com.inspira.app.CanonicalPhase1RemainingScreensCaptureTest'
       - name: Build and lint
         run: ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
       - name: Check distributable APK contents
@@ -45,5 +82,13 @@ jobs:
           name: recovery-android-${{ github.sha }}
           path: |
             app/build/outputs/roborazzi/actual/recovery-*.png
+            app/build/outputs/roborazzi/actual/topics-home-actual.png
+            app/build/outputs/roborazzi/actual/saved-grid-actual.png
+            app/build/outputs/roborazzi/actual/tags-library-actual.png
+            app/build/outputs/roborazzi/actual/search-results-actual.png
+            app/build/outputs/roborazzi/actual/material-detail-actual.png
+            app/build/outputs/roborazzi/actual/*.uitree.json
+            app/build/outputs/roborazzi/actual/*.capture.json
             app/build/test-results/testDebugUnitTest/TEST-com.inspira.app.recovery.*.xml
             app/build/reports/lint-results-debug.*
+            build/visual-qa/production-reachability.json

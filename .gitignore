@@ -20,3 +20,7 @@ tools/domain_check/.cache/
 .local/
 *.jks
 *.keystore
+
+# npm dependencies of the local design-preview renderer (tools/render/)
+node_modules/
+/package-lock.json
