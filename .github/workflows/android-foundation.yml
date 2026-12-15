@@ -17,7 +17,7 @@ jobs:
 
       # Run repository-only Python/canonical checks before Android bootstrap so
       # an SDK/JDK provisioning failure cannot erase otherwise independent QA evidence.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         id: setup-python
         continue-on-error: true
         with:
