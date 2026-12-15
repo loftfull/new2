@@ -99,6 +99,29 @@ def test_import_status_survives_a_refused_notification() -> None:
     assert "runCatching { service.notify(" in status
     assert "fun foregroundInfo(" in status
     assert "fun finished(" in status
+    # A revoked permission must degrade into silence, not into a crash.
+    assert "if (!notificationsAllowed()) return" in status
+
+
+def test_a_retry_is_announced_as_a_continuation() -> None:
+    """A retried import continues; the user must not see it as abandoned."""
+    status = _source("ImportStatus.kt")
+    assert '"QUEUED" -> "Импорт будет повторён"' in status
+    assert '"CANCELLED" -> "Импорт отменён"' in status
+    assert '"FAILED", "ERROR" -> "Импорт не удался"' in status
+    # A running import is not a finished one.
+    assert '"PROCESSING"' not in status.split("fun finished(")[1].split("private fun build(")[0]
+
+
+def test_the_notification_contract_is_covered_by_a_test() -> None:
+    """The retry and the degradation need an executable proof."""
+    test = ROOT / "app/src/test/java/com/inspira/app/recovery/ImportStatusTest.kt"
+    assert test.is_file()
+    source = test.read_text(encoding="utf-8")
+    assert "Импорт будет повторён" in source
+    assert "setNotificationsEnabled(false)" in source
+    assert "FOREGROUND_SERVICE_TYPE_DATA_SYNC" in source
+    assert "claimImport(" in source
 
 
 # ------------------------------------------------------------------ catalogue

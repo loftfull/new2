@@ -96,6 +96,10 @@ WorkManager network constraint (`NetworkType.UNMETERED`).
 
 `ImportStatus` gives the background import a visible life: an ongoing
 foreground notification while the work runs and a short summary afterwards.
+The summary follows the real state of the material: a finished import, a
+partial one, a retry that will continue (`QUEUED`), a cancelled one and a
+failed one are told apart, so a retried import does not look abandoned.
+
 Both are best-effort. A device that refuses the foreground service, blocks
 notifications or does not know the service type still finishes the import -
 only the status is missing. The manifest declares

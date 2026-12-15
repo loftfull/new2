@@ -60,9 +60,18 @@ internal class ImportStatus(context: Context, private val notify: Boolean) {
         val headline = when (state) {
             "READY" -> "Импорт завершён"
             "PARTIAL" -> "Импорт завершён частично"
-            // The work is queued again or was cancelled: there is no outcome to report yet.
+            // The work goes back into the queue. The import did not stop, it
+            // continues - the user has to see that, otherwise the material
+            // looks abandoned while it is still being fetched.
+            "QUEUED" -> "Импорт будет повторён"
+            "CANCELLED" -> "Импорт отменён"
+            "FAILED", "ERROR" -> "Импорт не удался"
+            // The work is still running: the ongoing notification says so.
             else -> return
         }
+        // A device that revoked the permission shows nothing. The import
+        // still finishes; only the status is missing.
+        if (!notificationsAllowed()) return
         val notification = build(
             title = headline,
             text = title.ifBlank { "Материал" }.take(120),
