@@ -2,7 +2,7 @@
 
 Репозиторий для продолжения разработки Android-приложения. Ветка `main` содержит исходники **0.79.4-recovery**, `versionCode 88`, `com.inspira.app.recovery`. База переноса соответствует коммиту `81da1a22079e118ec47d6bb91d26c29fea22aaec` исходного проекта.
 
-[Подписанный APK и контрольная сумма](https://github.com/loftfull/new2/releases/tag/v0.79.4) · [Прежняя страница скачивания](https://knowledge-hub-recovery-download.vladimir-liviy.chatgpt.site/) · [Передача проекта](docs/RECOVERY_HANDOFF.md)
+[Релиз и восстановление подписанного APK](https://github.com/loftfull/new2/releases/tag/v0.79.4) · [Прежняя страница скачивания](https://knowledge-hub-recovery-download.vladimir-liviy.chatgpt.site/) · [Передача проекта](docs/RECOVERY_HANDOFF.md)
 
 ## Сборка
 
