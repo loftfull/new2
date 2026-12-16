@@ -14,7 +14,7 @@ internal object InstagramTopicEvidence {
     })
 
     private val rules = listOf(
-        rule("Промпты и нейросети|Нейросети|Искусственный интеллект", "промпт\\p{L}*|prompts?", "chatgpt|deepseek|claude|llms?", "нейросет\\p{L}*|large language model|генеративн\\p{L}+ ии", "генераци\\p{L}+ изображени\\p{L}+|image generation"),
+        rule("Нейросети|Промпты и нейросети|Искусственный интеллект", "промпт\\p{L}*|prompts?", "chatgpt|deepseek|claude|llms?", "нейросет\\p{L}*|large language model|генеративн\\p{L}+ ии", "генераци\\p{L}+ изображени\\p{L}+|image generation"),
         rule("AI и разработка|Разработка|Программирование", "github|gitlab", "kotlin|python|javascript|typescript|jetpack compose", "программировани\\p{L}*|software development", "репозитори\\p{L}*|source code|pull requests?"),
         rule("Дизайн и UI/UX|Дизайн", "figma|ui[/ ]ux|interface design", "типографик\\p{L}*|typography", "дизайн\\p{L}*|design system", "макет\\p{L}*|wireframes?|user interface"),
         rule("Бизнес и финансы|Бизнес|Финансы|Инвестиции", "инвестиц\\p{L}*|investment\\p{L}*|stocks", "предпринимательств\\p{L}*|entrepreneur\\p{L}*|бизнес[- ]план", "доходност\\p{L}*|дивиденд\\p{L}*|dividends?|cash flow", "финанс\\p{L}*|financial|маркетинг\\p{L}*|marketing"),
