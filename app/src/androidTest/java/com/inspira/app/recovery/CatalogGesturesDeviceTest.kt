@@ -47,8 +47,12 @@ class CatalogGesturesDeviceTest {
                 .put("state", "READY").put("savedAt", 1_760_000_000_000L - index * 10_000L)
                 .put("attachments", JSONArray().put(cover))))
         }
+        store.refresh()
         compose.setContent { RecoveryApp() }
-        compose.waitUntil(20_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(45_000) {
+            compose.onAllNodes(hasTestTag("catalog-count") and hasText("24 материала"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Test fun pinchChangesOneStepInEachDirectionWithoutLosingTheVisibleMaterial() {
