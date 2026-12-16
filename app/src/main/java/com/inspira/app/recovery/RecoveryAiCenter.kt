@@ -153,7 +153,7 @@ private fun CenterHeader(title: String, onBack: (() -> Unit)?, onSettings: () ->
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) HubIcon("back", backLabel, onBack)
         Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        HubIcon("tune", "Настройки AI", onSettings)
+        HubIcon("settings", "Настройки AI", onSettings)
     }
 }
 

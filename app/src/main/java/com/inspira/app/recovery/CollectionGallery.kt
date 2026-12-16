@@ -435,7 +435,7 @@ private fun CollectionFilterChip(label: String, icon: String, selected: Boolean,
             .border(1.dp, if (selected) HubPalette.Accent else HubPalette.Border, shape)
             .padding(horizontal = 9.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph(icon, ink, 15.dp)
+            Glyph(icon, ink, 15.dp, active = selected)
             Text(label, color = ink, fontSize = 13.sp, maxLines = 1)
         }
     }

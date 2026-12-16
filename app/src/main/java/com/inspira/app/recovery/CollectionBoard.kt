@@ -61,7 +61,7 @@ import kotlinx.coroutines.withContext
             .clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onFavorite)
             .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Glyph("bookmark", HubPalette.Accent, 18.dp)
+            Glyph("favorite", HubPalette.Accent, 18.dp)
             Text("Избранное", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
             Text(materialCount(favoriteCount), color = HubPalette.Muted, fontSize = 12.sp)
         }

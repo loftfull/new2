@@ -214,7 +214,7 @@ internal fun LibrarySearchSheet(
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (currentScope != null) {
-                    CompactChip("Вся библиотека", !restricted, "stack") { changeScope { restricted = false } }
+                    CompactChip("Вся библиотека", !restricted, "library") { changeScope { restricted = false } }
                     CompactChip(currentScope.label, restricted, "folder") { changeScope { restricted = true } }
                 }
                 Box {

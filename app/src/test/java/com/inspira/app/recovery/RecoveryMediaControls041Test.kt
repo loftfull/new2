@@ -47,10 +47,8 @@ class RecoveryMediaControls041Test {
             }
             compose.mainClock.advanceTimeBy(450)
             compose.onNodeWithTag("video-controls").assertIsDisplayed()
-            compose.onNodeWithContentDescription("Скорость и настройки видео").performClick()
-            compose.onNodeWithText("Настройки видео").assertIsDisplayed()
-            compose.onNodeWithContentDescription("На весь экран").assertDoesNotExist()
-            compose.onNodeWithContentDescription("Закрыть настройки видео").performClick()
+            compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
+            compose.onNodeWithText("1.5×").assertIsDisplayed().performClick()
             compose.onNodeWithContentDescription("Развернуть видео").performClick()
             compose.runOnIdle { assertNotNull(playback) }
         } finally { file.delete() }

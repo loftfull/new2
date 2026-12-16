@@ -507,6 +507,10 @@ private fun RecoveryLibrary(
             "Файлы доступны в материале"
         }
     }
+    fun saveMediaFile(asset: JSONObject) {
+        saveAsset = asset.toString()
+        saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") })
+    }
     fun send(a:JSONObject) {runCatching { val file=store.localFile(a)?:error("Файл не найден");val uri=FileProvider.getUriForFile(context,context.packageName+".files",file);context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(a.text("mimeType")).putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"Отправить файл")) }.onFailure{message="Не удалось открыть отправку файла"}}
     BackHandler(aiMaterialId == null && (selected != null || reelsOpen)) {
         if (selected != null) closeDetail() else reelsOpen = false
@@ -554,10 +558,7 @@ private fun RecoveryLibrary(
                     }) { store.setDeleted(id, true); null }
                 },
                 onRetry = { id -> task { store.requestImportRetry(id); null } },
-                onSave = { asset ->
-                    saveAsset = asset.toString()
-                    saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") })
-                },
+                onSave = ::saveMediaFile,
                 onSend = ::send,
                 onSaveLinkedArticle = { url ->
                     linkedArticle = url
@@ -752,9 +753,11 @@ private fun RecoveryLibrary(
                             else if (selected != null) DetailScreen(selected!!, detailIds, foreground = true)
                             else if (reelsOpen) {
                                 val entries = remember(reelsIds, materialById) { reelsIds.mapNotNull(materialById::get) }
+                                var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }
                                 stateHolder.SaveableStateProvider("reels") {
                                     ReelsViewer(entries, store, onClose = { reelsOpen = false },
                                         onDetails = { id -> detailIds = reelsIds; selected = id },
+                                        onSave = ::saveMediaFile, onShare = ::send,
                                         resumedPlayback = reelsFullscreenPlayback,
                                         onPlaybackEnd = { id, asset, playback ->
                                             reelsFullscreenPlayback.storePlayback(videoPlaybackKey(id, asset), playback)
@@ -772,14 +775,14 @@ private fun RecoveryLibrary(
                                             else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(canonical))) }
                                                 .onFailure { message = "Не удалось открыть источник" }
                                         }, onFrame = { entry, asset, time ->
-                                            task {
-                                                val file = checkNotNull(store.localFile(asset)) { "Видео недоступно" }
-                                                val image = extractVideoFrame(file, time)
-                                                try { storeDerivedImage(store, entry.id, asset, image, timeMs = time) }
-                                                finally { image.recycle() }
-                                                "Кадр сохранён в материале"
-                                            }
+                                            frameRequest = videoFrameRequest(entry, asset, time)
                                         })
+                                }
+                                frameRequest?.let { request ->
+                                    VideoFrameCaptureSheet(request, store, onDismiss = { frameRequest = null }) {
+                                        frameRequest = null
+                                        message = "Кадр сохранён в материале"
+                                    }
                                 }
                             } else if (management == LibraryManagement.Imports) {
                                 stateHolder.SaveableStateProvider("import-queue") {

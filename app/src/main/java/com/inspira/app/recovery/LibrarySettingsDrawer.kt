@@ -131,7 +131,7 @@ internal fun LibrarySettingsDrawer(
                     SettingsRow("star", "Подключение ИИ", onClick = onAi)
                 }
                 SettingsGroup("Данные профиля") {
-                    SettingsRow("clock", "История загрузок", onClick = onHistory)
+                    SettingsRow("history", "История загрузок", onClick = onHistory)
                     SettingsRow("download", "Резервная копия и перенос", onClick = onBackup)
                     SettingsRow("trash", "Корзина", onClick = onTrash)
                 }

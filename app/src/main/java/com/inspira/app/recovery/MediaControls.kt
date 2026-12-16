@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,11 +28,20 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+internal data class MediaSliderColors(
+    val active: Color = HubPalette.Accent,
+    val track: Color = HubPalette.Border,
+    val thumb: Color = HubPalette.Surface,
+)
+
+internal fun playbackSpeedLabel(speed: Float): String = "${speed.toString().removeSuffix(".0")}×"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,6 +53,7 @@ internal fun MediaSlider(
     onValueChangeFinished: () -> Unit,
     modifier: Modifier = Modifier,
     neutral: Float = valueRange.start,
+    colors: MediaSliderColors = MediaSliderColors(),
 ) {
     val interaction = remember { MutableInteractionSource() }
     val dragging by interaction.collectIsDraggedAsState()
@@ -51,14 +62,14 @@ internal fun MediaSlider(
     val range = valueRange.endInclusive - valueRange.start
     fun fraction(current: Float) = ((current - valueRange.start) / range).coerceIn(0f, 1f).let { if (rtl) 1f - it else it }
     val neutralFraction = fraction(neutral)
-    val active = if (enabled) HubPalette.Accent else HubPalette.Muted.copy(alpha = .55f)
+    val active = if (enabled) colors.active else colors.track
     Slider(value = value, onValueChange = onValueChange, modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled, valueRange = valueRange, onValueChangeFinished = onValueChangeFinished,
         interactionSource = interaction,
         thumb = {
             Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(if (dragging || pressed) 14.dp else 10.dp)
-                    .background(HubPalette.Surface, CircleShape).border(2.dp, active, CircleShape))
+                    .background(colors.thumb, CircleShape).border(2.dp, active, CircleShape))
             }
         },
         track = { state ->
@@ -66,7 +77,7 @@ internal fun MediaSlider(
                 val y = center.y
                 val pivot = size.width * neutralFraction
                 val knob = size.width * fraction(state.value)
-                drawLine(HubPalette.Border, Offset(0f, y), Offset(size.width, y), 3.dp.toPx(), StrokeCap.Round)
+                drawLine(colors.track, Offset(0f, y), Offset(size.width, y), 3.dp.toPx(), StrokeCap.Round)
                 if (pivot != knob) drawLine(active, Offset(pivot, y), Offset(knob, y), 3.dp.toPx(), StrokeCap.Round)
                 if (neutralFraction in .01f.. .99f) {
                     drawLine(HubPalette.Muted, Offset(pivot, y - 3.dp.toPx()), Offset(pivot, y + 3.dp.toPx()), 1.dp.toPx())
@@ -74,6 +85,57 @@ internal fun MediaSlider(
             }
         },
     )
+}
+
+@Composable
+internal fun VideoAction(
+    icon: String?,
+    label: String,
+    tint: Color,
+    accent: Color,
+    active: Boolean = false,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    value: String? = null,
+    tag: String? = null,
+    onClick: () -> Unit,
+) {
+    val color = (if (active || primary) accent else tint).let { if (enabled) it else it.copy(alpha = .42f) }
+    Box(Modifier
+        .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+        .widthIn(min = 48.dp).heightIn(min = 48.dp)
+        .clip(CircleShape)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .semantics {
+            contentDescription = label
+            if (value != null) stateDescription = value
+            if (active) selected = true
+        }, contentAlignment = Alignment.Center) {
+        Box(Modifier.widthIn(min = if (primary) 40.dp else 32.dp).height(34.dp)
+            .background(if (active || primary) accent.copy(alpha = .15f) else Color.Transparent, CircleShape)
+            .padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+            if (icon != null) Glyph(icon, color, if (primary) 25.dp else 22.dp)
+            else if (value != null) Text(value, color = color, style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+internal fun VideoChoice(label: String, active: Boolean, tint: Color, accent: Color,
+    swatch: Color? = null, onClick: () -> Unit) {
+    Row(Modifier.heightIn(min = 48.dp).clip(CircleShape)
+        .clickable(role = Role.Button, onClick = onClick)
+        .semantics { selected = active }
+        .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.background(if (active) accent.copy(alpha = .17f) else tint.copy(alpha = .07f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (swatch != null) Box(Modifier.size(12.dp).background(swatch, CircleShape)
+                .border(1.dp, tint.copy(alpha = .45f), CircleShape))
+            Text(label, fontSize = 12.sp, color = if (active) accent else tint, maxLines = 1)
+        }
+    }
 }
 
 @Composable

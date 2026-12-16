@@ -110,7 +110,6 @@ internal fun displayText(raw: String): String =
     val playbackPositions = rememberSaveable { mutableMapOf<String, Long>() }
     val resumedPlayback = rememberVideoPlaybackHistory()
     var playbackStartState by rememberSaveable { mutableStateOf(initialFullscreenPlayback) }
-    var tools by remember { mutableStateOf<MediaTarget?>(null) }
     var editImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var framingImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var framingRatio by rememberSaveable { mutableFloatStateOf(4f / 5f) }
@@ -128,6 +127,7 @@ internal fun displayText(raw: String): String =
     var comparePhotoResult by rememberSaveable { mutableStateOf(false) }
     var operation by remember { mutableStateOf<String?>(null) }
     var created by remember { mutableStateOf<MediaTarget?>(null) }
+    var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }
     var tagsFor by rememberSaveable { mutableStateOf<String?>(null) }
     var topicFor by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceActions by rememberSaveable { mutableStateOf<String?>(null) }
@@ -231,14 +231,9 @@ internal fun displayText(raw: String): String =
             }
         }
     }
-    fun openTools(entry: LibraryEntry, asset: JSONObject) {
-        showMedia = null
-        tools = MediaTarget(entry.id, asset.text("id"))
-    }
     fun openImage(entry: LibraryEntry, asset: JSONObject, scan: Boolean) {
         returnToPhoto = if (showMedia == entry.id) MediaTarget(entry.id, asset.text("id")) else null
         showMedia = null
-        tools = null
         val target = MediaTarget(entry.id, asset.text("id"))
         if (scan) scanImage = target else editImage = target
     }
@@ -281,16 +276,7 @@ internal fun displayText(raw: String): String =
         }
     }
     fun capture(entry: LibraryEntry, asset: JSONObject, ms: Long) {
-        var result: JSONObject? = null
-        perform("Сохранение кадра", work = {
-            val file = checkNotNull(store.localFile(asset)) { "Видео недоступно" }
-            val bitmap = extractVideoFrame(file, ms)
-            try { result = storeDerivedImage(store, entry.id, asset, bitmap, timeMs = ms) }
-            finally { bitmap.recycle() }
-        }, done = {
-            showMedia = null
-            created = result?.let { MediaTarget(entry.id, it.text("id")) }
-        })
+        if (operation == null) frameRequest = videoFrameRequest(entry, asset, ms)
     }
     fun confirmMediaRemoval(entry: LibraryEntry, asset: JSONObject) {
         removal = MediaTarget(entry.id, asset.text("id"))
@@ -497,11 +483,11 @@ internal fun displayText(raw: String): String =
                         onPlaybackEnd = { asset, playback -> resumedPlayback.storePlayback(videoPlaybackKey(e.id, asset), playback) },
                         onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
                         active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
-                            tools == null && editImage == null && framingImage == null && scanImage == null && operation == null && created == null,
+                            editImage == null && framingImage == null && scanImage == null &&
+                            operation == null && created == null && frameRequest == null,
                         playingId = playingId, onPlay = { playingId = it },
                         maxHeight = if (article) 240 else 720,
                         onFull = { asset, position -> openMedia(asset.text("id"), position) },
-                        onTools = { asset -> openTools(e, asset) },
                         onEdit = { asset -> openImage(e, asset, scan = false) },
                         onScan = { asset -> openImage(e, asset, scan = true) },
                         onFrame = { asset, position -> capture(e, asset, position) },
@@ -733,11 +719,11 @@ internal fun displayText(raw: String): String =
                                 onPlaybackEnd = { asset, playback -> resumedPlayback.storePlayback(videoPlaybackKey(e.id, asset), playback) },
                                 onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
                                 active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
-                                    tools == null && editImage == null && framingImage == null && scanImage == null && operation == null && created == null,
+                                    editImage == null && framingImage == null && scanImage == null &&
+                                    operation == null && created == null && frameRequest == null,
                                 playingId = playingId, onPlay = { playingId = it },
                                 maxHeight = 360,
                                 onFull = { asset, position -> openMedia(asset.text("id"), position) },
-                                onTools = { asset -> openTools(e, asset) },
                                 onEdit = { asset -> openImage(e, asset, scan = false) },
                                 onScan = { asset -> openImage(e, asset, scan = true) },
                                 onFrame = { asset, position -> capture(e, asset, position) },
@@ -817,9 +803,9 @@ internal fun displayText(raw: String): String =
                     showMedia = null
                     if (initialFullscreenPosition != null) onExitInitialFullscreen?.invoke()
                 },
-                    onTools = { openTools(entry, it) }, onFrame = { asset, time -> capture(entry, asset, time) },
+                    onFrame = { asset, time -> capture(entry, asset, time) },
                     initialMs = playbackStart, initialPlayback = playbackStartState, resumedPlayback = resumedPlayback,
-                    playingAllowed = operation == null,
+                    playingAllowed = operation == null && frameRequest == null,
                     onPlaybackReturn = { asset, playback ->
                         resumedPlayback.storePlayback(videoPlaybackKey(entry.id, asset), playback)
                         onReturnFullscreenPlayback?.invoke(entry, asset, playback)
@@ -848,18 +834,6 @@ internal fun displayText(raw: String): String =
                     done = { topicFor = null })
             }
         }
-    }
-    SelectedLocalMedia(mediaEntries, store, tools) { target, entry, asset, _ ->
-        val savedScan = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(target.attachmentId)
-            ?.takeIf { it.text("sha256") == asset.text("sha256") }?.text("text")
-        val history = remember(entry, asset) { photoVersions(entry, asset.text("id")) }
-        MediaTools(asset, savedScan, onDismiss = { tools = null },
-            onEdit = { openImage(entry, asset, scan = false) }, onScan = { openImage(entry, asset, scan = true) },
-            onViewScan = { tools = null; freshScan = null; scanResult = target }, onSave = onSave, onSend = onSend,
-            onVersions = history?.takeIf { it.versions.size > 1 }?.let {
-                { tools = null; photoHistory = target }
-            },
-            onCollect = { collectMedia(entry, it) }, onRemove = { confirmMediaRemoval(entry, asset) })
     }
     SelectedLocalMedia(mediaEntries, store, scanImage) { target, entry, asset, file ->
         val saved = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))
@@ -929,6 +903,13 @@ internal fun displayText(raw: String): String =
         AiEraseSheet(file, operation != null, onDismiss = { eraseImage = null }, draft = aiDraft, onCancel = { aiJob?.cancel() }) { key, prompt, mask ->
             runImageAi(entry, asset, "Удаление объектов с ИИ", AiImageEdit.eraseModel,
                 generate = { AiImageEdit.erase(context.cacheDir, file, key, prompt, mask, aiDraft) }, onSuccess = { eraseImage = null })
+        }
+    }
+    frameRequest?.let { request ->
+        VideoFrameCaptureSheet(request, store, onDismiss = { frameRequest = null }) {
+            frameRequest = null
+            showMedia = null
+            created = MediaTarget(request.entryId, it.text("id"))
         }
     }
     SelectedLocalMedia(mediaEntries, store, created) { target, _, asset, file ->

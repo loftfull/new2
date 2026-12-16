@@ -71,7 +71,6 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     onPlay: (String) -> Unit,
     maxHeight: Int,
     onFull: (JSONObject, VideoPlayback?) -> Unit,
-    onTools: (JSONObject) -> Unit,
     onEdit: (JSONObject) -> Unit,
     onScan: (JSONObject) -> Unit,
     onFrame: (JSONObject, Long) -> Unit,
@@ -154,21 +153,19 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                                 },
                                 chromeVisible = videoChrome, onToggleChrome = { videoChrome = !videoChrome },
                                 onFull = { onFull(asset, it) }, onFrame = { onFrame(asset, it) },
-                                onTools = { onTools(asset) }, backdrop = mediaBackdrop.bottom,
+                                onSaveVideo = onSave?.let { save -> { save(asset) } },
+                                onShareVideo = onShare?.let { share -> { share(asset) } },
+                                onCollectVideo = onCollect?.let { collect -> { collect(asset) } },
+                                backdrop = mediaBackdrop.bottom,
                                 autoPlay = id == playingId, resume = resume,
                                 onPlaybackEnd = { onPlaybackEnd?.invoke(asset, it) },
                                 poster = posterFile, posterFraming = poster?.let(entry::imageFraming), description = entry.readerTitle,
-                                videoOptions = { close ->
-                                    if (poster != null && posterFile != null && onFrameImage != null) {
-                                        DropdownMenuItem(text = { Text("Настроить ракурс обложки") },
-                                            onClick = { close(); onFrameImage(poster, frameRatio) })
-                                    }
-                                    onRemove?.let { remove -> DropdownMenuItem(text = { Text("Убрать из карусели", color = HubPalette.Danger) },
-                                        onClick = { close(); remove(asset) }) }
-                                    Text(if (reel) "Фон Reels" else "Фон видео", Modifier.padding(start = 16.dp, top = 8.dp),
-                                        color = HubPalette.Muted, fontSize = 12.sp)
-                                    BackgroundOptions(background) { selectBackground(it); close() }
-                                },
+                                videoBackground = background, onBackground = selectBackground,
+                                expectedAspect = assetAspectRatio(asset),
+                                onAdjustCover = if (poster != null && posterFile != null && onFrameImage != null) {
+                                    { onFrameImage(poster, frameRatio) }
+                                } else null,
+                                onRemove = onRemove?.let { remove -> { remove(asset) } },
                                 showCoverPlay = true)
                         }
                     } else {
@@ -211,43 +208,6 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
         } else if (assets.size > 1) {
             Text("${selectedIndex + 1} / ${assets.size}", Modifier.testTag("inline-media-counter"),
                 fontSize = 12.sp, color = HubPalette.Muted)
-        }
-    }
-}
-
-@Composable internal fun MediaTools(
-    asset: JSONObject,
-    previousScan: String?,
-    onDismiss: () -> Unit,
-    onEdit: () -> Unit,
-    onScan: () -> Unit,
-    onViewScan: () -> Unit,
-    onSave: (JSONObject) -> Unit,
-    onSend: (JSONObject) -> Unit,
-    onCollect: (JSONObject) -> Unit = {},
-    onRemove: (() -> Unit)? = null,
-    onVersions: (() -> Unit)? = null,
-) {
-    RecoverySheet(onDismiss = onDismiss, allowPartial = true) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
-            .navigationBarsPadding()) {
-            val image = asset.text("mimeType").startsWith("image/")
-            RecoverySheetHeader(if (image) "Изображение" else "Видео", "Закрыть инструменты", onDismiss)
-            if (image) {
-                Row {
-                    HubIcon("crop", "Редактировать изображение", onEdit)
-                    HubIcon("scan", "Распознать текст", onScan)
-                }
-                if (!previousScan.isNullOrBlank()) TextButton(onClick = onViewScan) { Text("Открыть распознанный текст") }
-                onVersions?.let { PostAction("compare", "Версии фото", it) }
-            }
-            PostAction("folder", if (image) "Только это фото в коллекцию" else "Только это видео в коллекцию") {
-                onDismiss()
-                onCollect(asset)
-            }
-            TextButton(onClick = { onDismiss(); onSave(asset) }) { Text("Сохранить файл") }
-            TextButton(onClick = { onDismiss(); onSend(asset) }) { Text("Поделиться файлом") }
-            if (onRemove != null) PostAction("trash", "Убрать из карусели") { onDismiss(); onRemove() }
         }
     }
 }
@@ -402,7 +362,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                             adjustments = false
                             compare = false
                         }, selected = document, enabled = !saving, caption = "Документ")
-                        MediaControlIcon("reset", "Повернуть на 90 градусов", { applyEdit(edit.copy(turns = (edit.turns + 1) % 4)) },
+                        MediaControlIcon("rotate", "Повернуть на 90 градусов", { applyEdit(edit.copy(turns = (edit.turns + 1) % 4)) },
                             enabled = !saving, caption = "Поворот")
                         MediaControlIcon("mirror", "Отразить по горизонтали", { applyEdit(edit.copy(mirror = !edit.mirror)) },
                             selected = edit.mirror, enabled = !saving, caption = "Отразить")
@@ -675,7 +635,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             feedback?.let { Text(it, color = HubPalette.Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp)) }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
                 HubIcon("star", "Автопроверка", ::checkText, enabled = !locked && current.isNotBlank())
-                HubIcon("clipboard", "Копировать", {
+                HubIcon("copy", "Копировать", {
                     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
                         ClipData.newPlainText("Распознанный текст", current))
                     feedback = "Текст скопирован"

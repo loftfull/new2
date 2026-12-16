@@ -6,6 +6,7 @@ import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,18 +16,21 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -87,7 +91,7 @@ class RecoveryPlaybackTest {
                 .put("mimeType", "image/jpeg").put("role", "CONTENT")
             val entry = LibraryEntry(JSONObject().put("id", "exif-post").put("title", "JPEG с поворотом")
                 .put("attachments", JSONArray().put(photo)))
-            compose.setContent { FullMedia(entry, store, photo.text("id"), {}, {}, { _, _ -> }) }
+            compose.setContent { FullMedia(entry, store, photo.text("id"), {}, { _, _ -> }) }
             val image = hasTestTag("fullscreen-photo")
             compose.waitUntil(20_000) { compose.onAllNodes(image).fetchSemanticsNodes().isNotEmpty() }
             val node = compose.onNode(image)
@@ -123,73 +127,145 @@ class RecoveryPlaybackTest {
             }
         }
         assertTrue(duration >= 15_000L)
-        var fullscreenPosition = -1L
+        val fullscreen = mutableStateOf<VideoPlayback?>(null)
+        var playbackReturned: VideoPlayback? = null
+        val fileSha = hash(file)
+        val asset = JSONObject().put("id", "qa-cinema-video").put("sha256", fileSha)
+            .put("mimeType", "video/mp4").put("role", "CONTENT").put("byteSize", file.length())
+            .put("width", 320).put("height", 180)
+        val entry = LibraryEntry(JSONObject().put("id", "qa-cinema-entry").put("title", "Кинотеатр")
+            .put("attachments", JSONArray().put(asset)))
+        val store = LibraryStore.get(instrumentation.targetContext)
+        val storedFile = store.mediaRoot.resolve(fileSha)
+        val ownsStoredFile = !storedFile.exists()
+        if (ownsStoredFile) file.copyTo(storedFile)
         var zoom = 1f
         val position = java.util.concurrent.atomic.AtomicLong()
-        compose.setContent {
-            RecoveryTheme {
-                MediaPlayer(file, Modifier.fillMaxWidth().height(320.dp), autoPlay = false,
-                    onFull = { fullscreenPosition = it.positionMs }, onFrame = {}, onZoom = { zoom = it },
-                    onPosition = position::set)
+        try {
+            compose.setContent {
+                RecoveryTheme {
+                    val checkpoint = fullscreen.value
+                    if (checkpoint == null) {
+                        MediaPlayer(file, Modifier.fillMaxWidth().height(320.dp), autoPlay = false,
+                            resume = playbackReturned,
+                            onFull = { fullscreen.value = it }, onFrame = {}, onZoom = { zoom = it },
+                            onPosition = position::set)
+                    } else {
+                        FullMedia(entry, store, asset.text("id"), { fullscreen.value = null }, { _, _ -> },
+                            initialPlayback = checkpoint, onPlaybackReturn = { _, playback -> playbackReturned = playback })
+                    }
+                }
             }
-        }
-        compose.onNodeWithTag("video-controls").assertDoesNotExist()
-        compose.onNodeWithTag("media-play-mark").assertDoesNotExist()
-        compose.onNodeWithTag("video-touch-surface").performTouchInput { longClick(center) }
-        compose.waitUntil(timeoutMillis = 45_000) {
-            compose.onAllNodesWithContentDescription("Выключить звук").fetchSemanticsNodes()
-                .any { !it.config.contains(SemanticsProperties.Disabled) }
-        }
-        compose.onNodeWithContentDescription("Выключить звук").assertIsEnabled().performClick()
-        compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed().performClick()
-        compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
-        compose.mainClock.autoAdvance = false
-        val surface = compose.onNodeWithTag("video-touch-surface")
-        val frame = surface.fetchSemanticsNode().boundsInWindow
-        val touch = frame.center
-        compose.onNodeWithContentDescription("Воспроизвести видео").performClick()
-        compose.waitUntil(timeoutMillis = 45_000) {
-            compose.mainClock.advanceTimeBy(100L)
-            position.get() >= 500L
-        }
-        // Inject into the test window without Espresso waiting for the active decoder to idle.
-        val automation = instrumentation.uiAutomation
-        val down = android.os.SystemClock.uptimeMillis() - 130L
-        for (index in 0..1) {
-            val time = down + index * 90L
-            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-                val event = android.view.MotionEvent.obtain(time, time + if (action == android.view.MotionEvent.ACTION_UP) 35L else 0L,
-                    action, touch.x, touch.y, 0)
-                try {
-                    event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-                    assertTrue(automation.injectInputEvent(event, false))
-                } finally { event.recycle() }
+            compose.onNodeWithTag("video-controls").assertDoesNotExist()
+            compose.onNodeWithTag("media-play-mark").assertDoesNotExist()
+            compose.onNodeWithTag("video-touch-surface").performTouchInput { longClick(center) }
+            compose.waitUntil(timeoutMillis = 45_000) {
+                compose.onAllNodesWithContentDescription("Выключить звук").fetchSemanticsNodes()
+                    .any { !it.config.contains(SemanticsProperties.Disabled) }
             }
+            compose.onNodeWithContentDescription("Выключить звук").assertIsEnabled().performClick()
+            compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed().performClick()
+            compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
+            compose.mainClock.autoAdvance = false
+            val surface = compose.onNodeWithTag("video-touch-surface")
+            compose.onNodeWithContentDescription("Воспроизвести видео").performClick()
+            compose.waitUntil(timeoutMillis = 45_000) {
+                compose.mainClock.advanceTimeBy(100L)
+                position.get() >= 500L
+            }
+            surface.performSemanticsAction(SemanticsActions.OnClick)
+            compose.mainClock.autoAdvance = true
+            compose.onNodeWithContentDescription("Воспроизвести видео").assertIsDisplayed()
+            compose.onNodeWithTag("video-touch-surface").performTouchInput {
+                val step = width / 8f
+                val offset = androidx.compose.ui.geometry.Offset(step, 0f)
+                pinch(center - offset, center - offset * 2f, center + offset, center + offset * 2f)
+            }
+            compose.runOnIdle { assertTrue("Pinch increased the video scale to $zoom", zoom > 1.5f) }
+            val expected = (duration * .55f).toLong()
+            compose.onNodeWithTag("video-progress").performTouchInput {
+                swipe(androidx.compose.ui.geometry.Offset(width * .22f, centerY),
+                    androidx.compose.ui.geometry.Offset(width * .55f, centerY))
+            }
+            compose.waitUntil(timeoutMillis = 10_000) {
+                val current = compose.onNodeWithTag("video-progress").fetchSemanticsNode().config
+                    .getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current ?: -1f
+                kotlin.math.abs(current - expected.toFloat()) < 1000f
+            }
+            compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
+            compose.onNodeWithText("1.5×").assertIsDisplayed().performClick()
+            compose.onNodeWithContentDescription("Развернуть видео").performClick()
+            compose.onNodeWithTag("fullscreen-media").assertIsDisplayed()
+            compose.onNodeWithTag("video-type-badge").assertDoesNotExist()
+            val video = compose.onNodeWithTag("video-visible-frame").getUnclippedBoundsInRoot()
+            val top = compose.onNodeWithTag("video-top-controls").getUnclippedBoundsInRoot()
+            val bottom = compose.onNodeWithTag("video-controls").getUnclippedBoundsInRoot()
+            assertTrue(top.bottom <= video.top && bottom.top >= video.bottom)
+            compose.onNodeWithContentDescription("Вернуть обычный вид").performClick()
+            compose.runOnIdle {
+                val returned = checkNotNull(playbackReturned)
+                assertTrue("Position was ${returned.positionMs}, expected $expected", kotlin.math.abs(returned.positionMs - expected) < 1000)
+                assertEquals(1.5f, returned.speed)
+                assertTrue(!returned.playing)
+            }
+        } finally {
+            if (ownsStoredFile) storedFile.delete()
         }
-        compose.mainClock.autoAdvance = true
-        compose.onNodeWithContentDescription("Воспроизвести видео").assertIsDisplayed()
-        compose.onNodeWithTag("video-touch-surface").performTouchInput {
-            val step = width / 8f
-            val offset = androidx.compose.ui.geometry.Offset(step, 0f)
-            pinch(center - offset, center - offset * 2f, center + offset, center + offset * 2f)
-        }
-        compose.runOnIdle { assertTrue("Pinch increased the video scale to $zoom", zoom > 1.5f) }
-        val expected = (duration * .55f).toLong()
-        compose.onNodeWithTag("video-progress").performTouchInput {
-            swipe(androidx.compose.ui.geometry.Offset(width * .22f, centerY),
-                androidx.compose.ui.geometry.Offset(width * .55f, centerY))
-        }
-        compose.waitUntil(timeoutMillis = 10_000) {
-            val current = compose.onNodeWithTag("video-progress").fetchSemanticsNode().config
-                .getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current ?: -1f
-            kotlin.math.abs(current - expected.toFloat()) < 1000f
-        }
-        compose.onNodeWithContentDescription("Скорость и настройки видео").performClick()
-        compose.onNodeWithText("Настройки видео").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Закрыть настройки видео").performClick()
-        compose.onNodeWithContentDescription("Развернуть видео").performClick()
-        compose.runOnIdle {
-            assertTrue("Position was $fullscreenPosition, expected $expected", kotlin.math.abs(fullscreenPosition - expected) < 1000)
+    }
+
+    @Test fun nativeFramePreviewCanBeCancelledAndOnlyConfirmedFrameIsSaved() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val fixture = InstrumentationRegistry.getArguments().getString("cinema_color_fixture")
+        assumeTrue("Requires the blue and red H.264 cinema fixture", fixture != null)
+        val input = File(instrumentation.targetContext.cacheDir, requireNotNull(fixture))
+        val sha = hash(input)
+        val store = LibraryStore.get(instrumentation.targetContext)
+        val mediaFile = store.mediaRoot.resolve(sha)
+        val ownsMedia = !mediaFile.exists()
+        if (ownsMedia) input.copyTo(mediaFile)
+        val asset = JSONObject().put("id", "qa-source-video").put("sha256", sha)
+            .put("mimeType", "video/mp4").put("role", "CONTENT").put("byteSize", mediaFile.length())
+        val entry = LibraryEntry(JSONObject().put("id", "qa-frame-${System.nanoTime()}").put("title", "Кадр")
+            .put("attachments", JSONArray().put(asset)))
+        store.upsert(entry)
+        val capture = videoFrameRequest(entry, asset, 6_500L)
+        val request = mutableStateOf<VideoFrameRequest?>(capture)
+        var saved: JSONObject? = null
+        try {
+            compose.setContent {
+                RecoveryTheme {
+                    request.value?.let {
+                        VideoFrameCaptureSheet(it, store, onDismiss = { request.value = null }) { frame ->
+                            saved = frame
+                            request.value = null
+                        }
+                    }
+                }
+            }
+            fun assertBluePreview() {
+                val preview = hasTestTag("video-frame-preview")
+                compose.waitUntil(45_000) { compose.onAllNodes(preview).fetchSemanticsNodes().isNotEmpty() }
+                val pixels = compose.onNode(preview).captureToImage().toPixelMap()
+                val center = pixels[pixels.width / 2, pixels.height / 2]
+                assertTrue("The requested 6.5s frame is blue: $center", center.blue > .65f && center.red < .25f)
+            }
+            assertBluePreview()
+            compose.onNodeWithText("Отмена").performClick()
+            compose.runOnIdle {
+                assertEquals(1, store.find(entry.id)?.attachments?.size)
+                request.value = capture
+            }
+            assertBluePreview()
+            compose.onNodeWithText("Сохранить кадр").performClick()
+            compose.waitUntil(45_000) { saved != null }
+            val result = checkNotNull(saved)
+            assertEquals(6_500L, result.optLong("sourceTimeMs"))
+            assertEquals("FRAME", result.text("role"))
+            assertTrue(store.localFile(result)?.isFile == true)
+            assertEquals(2, store.find(entry.id)?.attachments?.size)
+        } finally {
+            store.setDeleted(entry.id, true)
+            if (ownsMedia) mediaFile.delete()
         }
     }
 }

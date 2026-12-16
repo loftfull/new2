@@ -36,6 +36,29 @@ python3 tools/verify_recovery_apk.py app/build/outputs/apk/debug/app-debug.apk
 
 Последняя команда требует подключённое устройство или эмулятор. Для локального запуска Robolectric с заранее загруженным SDK можно указать `-ProbolectricSdkDir=/path/to/jars`.
 
+### Приёмка кинотеатра с MP4
+
+Два инструментальных сценария использовали синтетический H.264 (320 × 180, 24 секунды, AAC). Отрезок 6–8 секунд синий, остальное видео красное или жёлтое. Ключевые кадры расположены на 0, 10 и 20 секундах. Синий предпросмотр на отметке 6,5 секунды подтверждает декодирование запрошенного участка.
+
+```sh
+ffmpeg -f lavfi -i color=red:s=320x180:r=24:d=6 \
+  -f lavfi -i color=blue:s=320x180:r=24:d=2 \
+  -f lavfi -i color=yellow:s=320x180:r=24:d=16 \
+  -f lavfi -i sine=frequency=330:sample_rate=44100:duration=24 \
+  -filter_complex '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]' \
+  -map '[v]' -map 3:a -c:v libx264 -pix_fmt yuv420p -g 240 -keyint_min 240 \
+  -sc_threshold 0 -c:a aac -movflags +faststart cinema.mp4
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell run-as com.inspira.app.recovery mkdir -p cache
+adb shell -T run-as com.inspira.app.recovery sh -c '"cat > cache/cinema.mp4"' < cinema.mp4
+adb shell am instrument -w -r \
+  -e class 'com.inspira.app.recovery.RecoveryPlaybackTest#pausedOfflineVideoSupportsPlaybackMuteSeekAndPositionHandoff,com.inspira.app.recovery.RecoveryPlaybackTest#nativeFramePreviewCanBeCancelledAndOnlyConfirmedFrameIsSaved' \
+  -e playback_fixture cinema.mp4 -e cinema_color_fixture cinema.mp4 \
+  com.inspira.app.recovery.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 Для релизной сборки владелец проекта предоставляет существующий Recovery-ключ через локальные `RECOVERY_KEYSTORE`, `RECOVERY_STORE_PASSWORD` и `RECOVERY_KEY_PASSWORD`.
 
 ```sh

@@ -102,7 +102,7 @@ internal fun CatalogBareIcon(
         .semantics { contentDescription = label; selected = active }
         .then(if (tag == null) Modifier else Modifier.testTag(tag)), contentAlignment = Alignment.Center) {
         Box(if (glyphEndInset == null) Modifier else Modifier.align(Alignment.CenterEnd).padding(end = glyphEndInset)) {
-            Glyph(icon, if (active) HubPalette.Accent else HubPalette.Ink, glyphSize)
+            Glyph(icon, if (active) HubPalette.Accent else HubPalette.Ink, glyphSize, active = active)
         }
         if (active) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).size(12.dp, 2.dp)
             .background(HubPalette.Accent, RoundedCornerShape(1.dp)))
