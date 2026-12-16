@@ -34,6 +34,7 @@ internal object HubType {
 internal object HubDimensions {
     val TouchTarget = 48.dp
     val SourceBadge = 28.dp
+    val CatalogSourceBadge = 32.dp
 }
 
 private val RecoveryColors = lightColorScheme(

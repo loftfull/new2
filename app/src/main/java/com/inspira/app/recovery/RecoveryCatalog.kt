@@ -473,11 +473,20 @@ private fun CatalogSourcesHeader(
     val ordered = remember(sources) {
         val byKey = sources.associateBy(CatalogSource::key)
         val extra = sources.filter { it.key !in pinned + listOf(ALL_CATALOG_SOURCES, "Internet", "Файлы") }
-        listOf(byKey[ALL_CATALOG_SOURCES] ?: CatalogSource(ALL_CATALOG_SOURCES, 0)) +
-            pinned.map { byKey[it] ?: CatalogSource(it, 0) } + extra +
+        pinned.map { byKey[it] ?: CatalogSource(it, 0) } + extra +
             listOfNotNull(byKey["Internet"], byKey["Файлы"])
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val unfiltered = selected.isEmpty()
+        val resetLabel = if (unfiltered) "Все источники" else "Сбросить выбор источников"
+        Box(Modifier.size(HubDimensions.TouchTarget)
+            .clickable(role = Role.Button) { onSource(ALL_CATALOG_SOURCES) }
+            .semantics { selected = unfiltered; contentDescription = resetLabel }
+            .testTag("catalog-source-Все"), contentAlignment = Alignment.Center) {
+            if (unfiltered) Text("Все", style = HubType.Metadata, color = HubPalette.Muted,
+                modifier = Modifier.clearAndSetSemantics {})
+            else Glyph("reset", HubPalette.Ink, 18.dp)
+        }
         Box(Modifier.weight(1f)) {
             CatalogSourceRail(ordered, selected, mode, iconShape, onSourceSettings, onSource, tiles = true)
         }
@@ -529,7 +538,7 @@ private fun CatalogSourcesHeader(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val iconSlot = if (tiles && mode == SourceDisplayMode.ICONS) {
             val visibleSlots = (maxWidth / HubDimensions.TouchTarget).toInt().coerceIn(1, ordered.size.coerceAtLeast(1))
-            maxWidth / visibleSlots
+            (maxWidth / visibleSlots).coerceAtMost(56.dp)
         } else null
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             LazyRow(Modifier.weight(1f).then(if (tiles) Modifier else Modifier.selectableGroup()).testTag("catalog-source-rail"), state = rail,
@@ -538,7 +547,7 @@ private fun CatalogSourcesHeader(
                 items(ordered, key = { it.key }) { source ->
                     val allSources = source.key == ALL_CATALOG_SOURCES
                     val active = source.key in selectedSources || allSources && selectedSources.isEmpty()
-                    val label = if (tiles && allSources) "Все источники" else catalogSourceLabel(source.key)
+                    val label = catalogSourceLabel(source.key)
                     val interaction = remember { MutableInteractionSource() }
                     val pressed by interaction.collectIsPressedAsState()
                     var tooltip by remember(source.key) { mutableStateOf(false) }
@@ -566,11 +575,15 @@ private fun CatalogSourcesHeader(
                         ) {
                             Row(horizontalArrangement = Arrangement.spacedBy(if (tiles) 4.dp else 6.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                val showIcon = tiles && allSources || mode != SourceDisplayMode.NAMES
-                                val showName = !(tiles && allSources) && mode != SourceDisplayMode.ICONS
+                                val showIcon = mode != SourceDisplayMode.NAMES
+                                val showName = mode != SourceDisplayMode.ICONS
                                 val recessed = active || pressed
-                                if (showIcon) SourceButtonFace(iconShape.badgeShape, recessed,
-                                    Modifier.size(if (tiles) 38.dp else HubDimensions.SourceBadge)) {
+                                val brand = remember(source.key) { sourceBrand(source.key) }
+                                if (showIcon) SourceButtonFace(
+                                    iconShape.badgeShape, recessed,
+                                    Modifier.size(if (tiles) HubDimensions.CatalogSourceBadge else HubDimensions.SourceBadge),
+                                    darkFace = brand == SourceBrand.X || brand == SourceBrand.VC,
+                                ) {
                                     SourceIcon(source.key, Modifier.fillMaxSize(), monochrome = false, shape = iconShape)
                                 }
                                 if (showName) {
@@ -620,22 +633,26 @@ private fun CatalogSourcesHeader(
 }
 
 @Composable
-private fun SourceButtonFace(shape: Shape, recessed: Boolean, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+private fun SourceButtonFace(
+    shape: Shape, recessed: Boolean, modifier: Modifier, darkFace: Boolean = false, content: @Composable BoxScope.() -> Unit,
+) {
     val depth by animateFloatAsState(
         if (recessed) 1f else 0f, tween(SelectionMotionMs), label = "Source relief",
     )
     val shade = Color(0xFF101D30)
     Box(modifier.dropShadow(shape) {
-        radius = 3.dp.toPx()
-        offset = Offset(1.dp.toPx(), 2.dp.toPx())
+        radius = 2.5.dp.toPx()
+        offset = Offset(.75.dp.toPx(), 1.5.dp.toPx())
         color = shade
-        alpha = .28f * (1f - depth)
+        alpha = .22f * (1f - depth)
     }.drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val face = Path().apply { addOutline(outline) }
         val farCorner = Offset(size.width, size.height)
         val dark = Brush.linearGradient(listOf(shade, Color.Transparent), end = farCorner)
-        val light = Brush.linearGradient(listOf(Color.Transparent, Color(0xFFC4CDDC)), end = farCorner)
+        val reflected = if (darkFace) Color(0xFFCED8E5) else Color(0xFFC4CDDC)
+        val light = Brush.linearGradient(listOf(Color.Transparent, reflected), end = farCorner)
+        val reflectionStrength = if (darkFace) 1.65f else .66f
         val inset = 2.dp.toPx()
         // Taper the shifted outlines into the fill and clip the shading to the face.
         val falloff = listOf(.045f, .07f, .11f, .17f, .26f)
@@ -646,7 +663,7 @@ private fun SourceButtonFace(shape: Shape, recessed: Boolean, modifier: Modifier
             if (shadowDepth > 0f) clipPath(face) {
                 strokes.forEachIndexed { index, stroke ->
                     val alpha = falloff[index] * shadowDepth
-                    translate(-inset, -inset) { drawOutline(outline, light, alpha * .66f, style = stroke) }
+                    translate(-inset, -inset) { drawOutline(outline, light, alpha * reflectionStrength, style = stroke) }
                     translate(inset, inset) { drawOutline(outline, dark, alpha, style = stroke) }
                 }
             }
@@ -682,7 +699,7 @@ private fun SourceButtonFace(shape: Shape, recessed: Boolean, modifier: Modifier
                         .testTag("source-shape-${option.name}").padding(6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
-                        SourceIcon("Instagram", Modifier.size(HubDimensions.SourceBadge), monochrome = false, shape = option)
+                        SourceIcon("Instagram", Modifier.size(HubDimensions.CatalogSourceBadge), monochrome = false, shape = option)
                         Text(option.label, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             color = if (iconShape == option) HubPalette.Accent else HubPalette.Ink, fontSize = 12.sp)
                     }
