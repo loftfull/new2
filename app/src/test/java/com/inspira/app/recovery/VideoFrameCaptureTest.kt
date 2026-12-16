@@ -161,7 +161,7 @@ class VideoFrameCaptureTest {
     }
 
     @Test
-    @Config(qualifiers = "land-w568dp-h320dp-xhdpi")
+    @Config(qualifiers = "w568dp-h320dp-land-xhdpi")
     fun shortLandscapeKeepsBothActionsVisibleAtLargeTextSize() {
         compose.setContent {
             RecoveryTheme {
