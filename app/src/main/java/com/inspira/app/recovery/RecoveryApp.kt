@@ -1370,11 +1370,17 @@ internal fun sharedPayloadText(intent: Intent?): String {
         }).plus(pickedFiles.map(Uri::parse)).filter { it.scheme in setOf("content", "file") }.distinct()
     }
     val sharedBody = sharedText.takeIf { it.isNotBlank() && sharedLinks.isEmpty() }
-    val draftTopic = remember(links, sharedText, sharedLinks) {
+    val draftTopic = remember(links, sharedText, sharedLinks, availableTopics) {
         when (links.size) {
             0 -> sharedBody?.let { organizeLink("", sharedCaption = it).topic }
-            1 -> organizeLink(links.single(), sharedCaption = sharedText.takeIf { sharedLinks.size == 1 &&
-                canonicalUrl(sharedLinks.single()) == canonicalUrl(links.single()) }.orEmpty()).topic
+            1 -> {
+                val url = links.single()
+                val caption = sharedText.takeIf { sharedLinks.size == 1 &&
+                    canonicalUrl(sharedLinks.single()) == canonicalUrl(url) }.orEmpty()
+                if (sourceName(url) == "Instagram") {
+                    InstagramTopicEvidence.match(listOf(caption), emptyList(), availableTopics.toSet())?.topic
+                } else organizeLink(url, sharedCaption = caption).topic
+            }
             else -> null
         }
     }

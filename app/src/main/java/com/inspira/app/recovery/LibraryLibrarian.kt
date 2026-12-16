@@ -21,8 +21,12 @@ import kotlinx.coroutines.withContext
 
 internal data class TopicProposal(val topic: String, val confidence: Int)
 
-internal fun LibraryEntry.librarianProposal(): TopicProposal? {
+internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = emptySet()): TopicProposal? {
     if (collectionOnly || topic != "Без темы") return null
+    if (source == "Instagram") {
+        return InstagramTopicEvidence.match(listOf(description, sharedCaption), activeSearchScans().take(4), availableTopics)
+            ?.let { TopicProposal(it.topic, it.score) }
+    }
     val result = organizeLink(url, readerTitle, description, sourceTags = tags,
         articleText = readerBody.ifBlank { activeSearchScans().firstOrNull().orEmpty() }, sharedCaption = sharedCaption)
     return result.topic?.takeIf { result.confidence >= 6 }?.let { TopicProposal(it, result.confidence) }
@@ -42,7 +46,8 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
     val page = remember(unclassified, limit) { unclassified.take(limit) }
     val suggestions by produceState<Map<String, TopicProposal?>?>(null, page) {
         value = withContext(Dispatchers.Default) {
-            page.associate { entry -> ensureActive(); entry.id to entry.librarianProposal() }
+            val topics = store.instagramTopics()
+            page.associate { entry -> ensureActive(); entry.id to entry.librarianProposal(topics) }
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("library-librarian")) {

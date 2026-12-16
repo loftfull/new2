@@ -28,6 +28,10 @@ class InstagramPublicAuditTest {
         val requestRows = JSONArray(root.resolve("requests.json").readText()).objects()
         assertEquals(30, requestRows.size)
         val context = ApplicationProvider.getApplicationContext<Context>()
+        if (System.getenv("KH_INSTAGRAM_TOPIC_AUDIT") == "1") {
+            topicCatalogPreferences(context, "").edit().putStringSet("named-topics",
+                TopicCoverPreset.entries.mapTo(mutableSetOf()) { it.label }).commit()
+        }
         val reports = JSONArray()
         val failures = mutableListOf<String>()
         LibraryStore(context).use { store ->
@@ -63,7 +67,7 @@ class InstagramPublicAuditTest {
                     val alternate = if (identity.first == "p") folder.resolve("reel-embed.html")
                         .takeIf(File::isFile)?.let {
                             val reel = "https://www.instagram.com/reel/${identity.second}/embed/"
-                            instagramEmbedMedia(it.readText(), reel, url)?.takeIf { it.kind == "VIDEO" }
+                            instagramEmbedMedia(it.readText(), reel, url)?.takeIf { it.kind == "VIDEO" || it.restricted }
                         } else null
                     val raw = folder.resolve("page.html").takeIf(File::isFile)?.readBytes() ?: byteArrayOf()
                     val response = row.optJSONObject("page")
@@ -131,6 +135,7 @@ class InstagramPublicAuditTest {
                     val poster = saved.localCover(store)
                     val gallery = galleryAssets(saved, null)
                     result.put("outcome", saved.state).put("format", saved.format)
+                        .put("topic", saved.topic)
                         .put("images", saved.content.count { it.text("mimeType").startsWith("image/") })
                         .put("videos", saved.content.count { it.text("mimeType").startsWith("video/") })
                         .put("poster", poster != null).put("posterWidth", poster?.optInt("width"))
