@@ -13,6 +13,7 @@ internal data class InstagramPublicMedia(
     val kind: String,
     val count: Int,
     val assets: List<InstagramAsset>,
+    val permalinkRoute: String = "",
 )
 
 internal data class InstagramAsset(val kind: String, val url: String, val alternates: List<String> = emptyList())
@@ -23,7 +24,8 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
     val identity = instagramPostIdentity(requestedUrl) ?: return null
     val document = Jsoup.parse(html, url)
     val embed = document.select(".Embed[data-permalink]").singleOrNull() ?: return null
-    if (instagramPostIdentity(embed.absUrl("data-permalink"))?.second != identity.second) return null
+    val permalink = instagramPostIdentity(embed.absUrl("data-permalink")) ?: return null
+    if (permalink.second != identity.second) return null
     val type = embed.attr("data-media-type")
     fun visibleImageFallback(): InstagramPublicMedia? {
         if (type != "GraphImage") return null
@@ -46,7 +48,7 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
         }?.wholeText()?.trim().orEmpty().take(32_000)
         val author = embed.selectFirst(".UsernameText")?.text().orEmpty().take(200)
         return InstagramPublicMedia(author, caption, "PHOTO", 1,
-            listOf(InstagramAsset("IMAGE", original, urls.drop(1).take(8))))
+            listOf(InstagramAsset("IMAGE", original, urls.drop(1).take(8))), permalink.first)
     }
     val context = document.select("script").asSequence()
         .map { it.data() }
@@ -68,13 +70,13 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
     val owner = media.optJSONObject("owner")
     val author = owner?.text("full_name").orEmpty().ifBlank { owner?.text("username").orEmpty() }.take(200)
     return when (type) {
-        "GraphImage" -> embedAsset(media)?.let { InstagramPublicMedia(author, caption, "PHOTO", 1, listOf(it)) }
+        "GraphImage" -> embedAsset(media)?.let { InstagramPublicMedia(author, caption, "PHOTO", 1, listOf(it), permalink.first) }
             ?: visibleImageFallback()?.copy(author = author, caption = caption)
         "GraphVideo" -> InstagramPublicMedia(author, caption, "VIDEO", 1, listOfNotNull(embedAsset(media)))
         "GraphSidecar" -> {
             val slides = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges") ?: return null
             InstagramPublicMedia(author, caption, "CAROUSEL", slides.length(),
-                slides.objects().take(24).mapNotNull { it.optJSONObject("node")?.let(::embedAsset) })
+                slides.objects().take(24).mapNotNull { it.optJSONObject("node")?.let(::embedAsset) }, permalink.first)
         }
         else -> null
     }

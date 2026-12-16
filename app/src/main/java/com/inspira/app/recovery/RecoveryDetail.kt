@@ -566,25 +566,37 @@ internal fun displayText(raw: String): String =
                         }
                     }
                 }
+                val instagramPartialMessage = e.url.isNotBlank() && !videoHidden &&
+                    e.source == "Instagram" && e.state == "PARTIAL" && e.error.isNotBlank()
                 if (e.url.isNotBlank() && (e.state == "CANCELLED" || !videoHidden &&
                         (e.state in setOf("PARTIAL", "FAILED", "ERROR") ||
                             (!isLoadingMedia && onlineVideo && video == null && (e.isReel() || file == null))))) {
                     item {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(when {
+                        val linkOnly = instagramPartialMessage && unsupportedInstagramLink(e.url)
+                        val status = when {
                                 e.state == "CANCELLED" -> "Загрузка отменена"
-                                e.source == "Instagram" && e.state == "PARTIAL" && e.error.isNotBlank() -> e.error
+                                instagramPartialMessage -> e.error
                                 offlineMedia && e.format != "Карусель" -> "Медиа доступны офлайн"
                                 onlineVideo && video == null -> "Видео не загружено"
                                 e.format == "Ссылка" && e.web == null && file == null -> "Только ссылка"
                                 else -> "Сохранено частично"
-                            },
-                                Modifier.weight(1f), fontSize = 12.sp, color = HubPalette.Muted)
-                            TextButton(onClick = { onRetry(e.id) }, enabled = !isLoadingMedia) {
-                                Text(if (e.isReel() && video == null) "Загрузить видео" else "Повторить")
+                        }
+                        if (instagramPartialMessage && !sourcePlayback) {
+                            Column {
+                                Text(status, fontSize = 13.sp, lineHeight = 19.sp, color = HubPalette.Muted)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!linkOnly) TextButton(onClick = { onRetry(e.id) }) { Text("Повторить") }
+                                    TextButton(onClick = { openSource() }) { Text("Открыть в Instagram") }
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(status, Modifier.weight(1f), fontSize = 12.sp, color = HubPalette.Muted)
+                                TextButton(onClick = { onRetry(e.id) }, enabled = !isLoadingMedia) {
+                                    Text(if (e.isReel() && video == null) "Загрузить видео" else "Повторить")
+                                }
                             }
                         }
-
                     }
                 }
                 if (isLoadingMedia) item {
@@ -597,7 +609,9 @@ internal fun displayText(raw: String): String =
                 val importError = if (offlineMedia) e.error
                     .removePrefix("YouTube воспроизводит ролик в источнике.")
                     .replace(" Оригинальные медиа откройте в источнике.", "") else e.error
-                if(importError.isNotBlank() && !onlineVideo)item {Text(importError,fontSize=13.sp,color=HubPalette.Muted,lineHeight=19.sp)}
+                if (importError.isNotBlank() && !onlineVideo && !instagramPartialMessage) {
+                    item { Text(importError, fontSize = 13.sp, color = HubPalette.Muted, lineHeight = 19.sp) }
+                }
                 val documents=e.attachments.filter{!it.text("mimeType").startsWith("image/")&&!it.text("mimeType").startsWith("video/")}
                 if(documents.isNotEmpty())items(documents,key={"file-${it.text("id")}"}){file->Column {
                     Text(file.text("displayName").ifBlank { file.text("fileName") },fontSize=13.sp,maxLines=2)

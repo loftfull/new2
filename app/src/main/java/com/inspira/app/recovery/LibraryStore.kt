@@ -189,7 +189,7 @@ internal data class LibraryEntry(val json: JSONObject) {
     }
 }
 
-private fun mediaIdentity(url: String): String = runCatching {
+internal fun mediaIdentity(url: String): String = runCatching {
     val uri = URI(url)
     if (isInstagramMediaUrl(url) && !uri.path.isNullOrBlank()) uri.path else url
 }.getOrDefault(url)
@@ -1037,9 +1037,10 @@ internal class LibraryStore(
 
     private fun saveLink(raw: String, topic: String?, tags: List<String>, sharedText: String): String {
         val normalized = canonicalUrl(raw)
-        val old = readableDatabase.rawQuery("SELECT id,deleted FROM materials WHERE url=?", arrayOf(normalized)).use { c ->
+        val exact = readableDatabase.rawQuery("SELECT id,deleted FROM materials WHERE url=?", arrayOf(normalized)).use { c ->
             if (c.moveToFirst()) c.getString(0) to (c.getLong(1) != 0L) else null
-        } ?: findLegacyInstagram(normalized) ?: findLegacyX(normalized)
+        }
+        val old = exact?.takeUnless { it.second } ?: findLegacyInstagram(normalized) ?: exact ?: findLegacyX(normalized)
         if (old != null) {
             val (id, deleted) = old
             if (deleted) setDeleted(id, false)
@@ -1166,12 +1167,17 @@ internal class LibraryStore(
         return collection?.id ?: createCollection(name)
     }
 
-    // Older databases may have stored an Instagram link with an author prefix or without a trailing slash.
+    // The shortcode identifies the publication across route aliases and older URL formats.
     private fun findLegacyInstagram(normalized: String): Pair<String, Boolean>? {
-        val identity = instagramPostIdentity(normalized) ?: return null
-        return readableDatabase.rawQuery("SELECT id,deleted,url FROM materials WHERE url LIKE ?", arrayOf("%instagram.com/%")).use { cursor ->
+        val shortcode = instagramPostIdentity(normalized)?.second ?: return null
+        return readableDatabase.rawQuery(
+            "SELECT id,deleted,url FROM materials WHERE url LIKE ? ORDER BY deleted, rowid",
+            arrayOf("%instagram.com/%"),
+        ).use { cursor ->
             while (cursor.moveToNext()) {
-                if (instagramPostIdentity(cursor.getString(2)) == identity) return@use cursor.getString(0) to (cursor.getLong(1) != 0L)
+                if (instagramPostIdentity(cursor.getString(2))?.second == shortcode) {
+                    return@use cursor.getString(0) to (cursor.getLong(1) != 0L)
+                }
             }
             null
         }

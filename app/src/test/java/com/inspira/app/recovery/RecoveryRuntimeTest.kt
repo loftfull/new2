@@ -647,6 +647,23 @@ class RecoveryRuntimeTest {
         compose.onNodeWithContentDescription("Открыть медиа").assertDoesNotExist()
     }
 
+    @Test fun partialInstagramCarouselShowsOneStatusAndCanRetryOrOpenTheSource() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val id = store.saveUrl("https://www.instagram.com/p/PartialCarousel/")
+        val reason = "Сохранено медиа: 2 из 3."
+        store.edit(id) { it.put("state", "PARTIAL").put("error", reason) }
+        var retryId = ""
+        compose.setContent {
+            RecoveryDetail(listOf(store.find(id)!!), id, store, {}, {}, {}, {},
+                onRetry = { retryId = it }, onSave = {}, onSend = {})
+        }
+        compose.onNodeWithTag("post-reader-$id").performScrollToNode(hasText(reason))
+        compose.onAllNodesWithText(reason).assertCountEquals(1)
+        compose.onNodeWithText("Открыть в Instagram").assertHasClickAction()
+        compose.onNodeWithText("Повторить").performClick()
+        compose.runOnIdle { assertEquals(id, retryId) }
+    }
+
     @Test fun carouselSwipesInPlaceAndUsesToolsForTheSelectedSlide() {
         val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
         val images = (1..2).map { index ->
