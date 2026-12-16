@@ -2,6 +2,7 @@ package com.inspira.app.recovery
 
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -27,18 +28,18 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -556,26 +557,33 @@ private fun CatalogSourcesHeader(
                                 .testTag("catalog-source-${source.key}").padding(horizontal = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val namesOnly = tiles && !allSources && mode == SourceDisplayMode.NAMES
                             Row(horizontalArrangement = Arrangement.spacedBy(if (tiles) 4.dp else 6.dp),
-                                modifier = if (namesOnly) Modifier
-                                    .sourceButtonSurface(RoundedCornerShape(18.dp), active, pressed)
-                                    .heightIn(min = 32.dp).padding(horizontal = 8.dp) else Modifier,
                                 verticalAlignment = Alignment.CenterVertically) {
-                                if ((tiles && allSources) || mode != SourceDisplayMode.NAMES) {
-                                    if (tiles) CatalogSourceButton(source.key, iconShape, active, pressed)
-                                    else SourceIcon(source.key, Modifier.size(HubDimensions.SourceBadge), monochrome = false, shape = iconShape)
+                                val showIcon = tiles && allSources || mode != SourceDisplayMode.NAMES
+                                val showName = !(tiles && allSources) && mode != SourceDisplayMode.ICONS
+                                val recessed = active || pressed
+                                if (showIcon) SourceButtonFace(iconShape.badgeShape, recessed,
+                                    Modifier.size(if (tiles) 38.dp else HubDimensions.SourceBadge)) {
+                                    SourceIcon(source.key, Modifier.fillMaxSize(), monochrome = false, shape = iconShape)
                                 }
-                                if ((!tiles || !allSources) && mode != SourceDisplayMode.ICONS) Text(label,
-                                    fontSize = if (tiles) 11.sp else 13.sp, lineHeight = if (tiles) 14.sp else 16.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (active) HubPalette.Accent else HubPalette.Ink,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (namesOnly && active) Glyph("check", HubPalette.Accent, 12.dp)
+                                if (showName) {
+                                    val name: @Composable () -> Unit = {
+                                        Text(label, fontSize = if (tiles) 11.sp else 13.sp,
+                                            lineHeight = if (tiles) 14.sp else 16.sp,
+                                            fontWeight = FontWeight.Medium, color = HubPalette.Ink,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (showIcon) name()
+                                    else {
+                                        val shape = RoundedCornerShape(18.dp)
+                                        SourceButtonFace(shape, recessed, Modifier.heightIn(min = 32.dp)) {
+                                            Box(Modifier.align(Alignment.Center).background(catalogFrost, shape)
+                                                .heightIn(min = 32.dp).padding(horizontal = 8.dp),
+                                                contentAlignment = Alignment.Center) { name() }
+                                        }
+                                    }
+                                }
                             }
-                            if (active && !tiles) Box(Modifier.align(Alignment.BottomCenter)
-                                .padding(bottom = 5.dp).size(20.dp, 2.dp)
-                                .background(HubPalette.Accent, RoundedCornerShape(1.dp)).testTag("source-selected-mark"))
                         }
                         if (tooltip) androidx.compose.ui.window.Popup(popupPositionProvider = tooltipPosition,
                             onDismissRequest = { tooltip = false }) {
@@ -605,34 +613,31 @@ private fun CatalogSourcesHeader(
 }
 
 @Composable
-private fun CatalogSourceButton(key: String, iconShape: SourceIconShape, active: Boolean, pressed: Boolean) {
-    val shape = if (iconShape == SourceIconShape.ROUND) CircleShape else RoundedCornerShape(11.dp)
-    val recessed = active || pressed
-    val shift by androidx.compose.animation.core.animateDpAsState(
-        if (recessed) .5.dp else 0.dp, tween(SelectionMotionMs), label = "Source press",
+private fun SourceButtonFace(shape: Shape, recessed: Boolean, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    val depth by animateFloatAsState(
+        if (recessed) 1f else 0f, tween(SelectionMotionMs), label = "Source relief",
     )
-    Box(Modifier.size(38.dp).sourceButtonSurface(shape, active, pressed), contentAlignment = Alignment.Center) {
-        SourceIcon(key, Modifier.offset(y = shift).size(HubDimensions.SourceBadge), monochrome = false, shape = iconShape)
-        if (active) Box(Modifier.align(Alignment.BottomEnd).offset(x = 1.dp, y = 1.dp).size(14.dp)
-            .background(HubPalette.Accent, CircleShape).border(1.dp, Color.White, CircleShape)
-            .testTag("source-selected-mark").clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-            Glyph("check", Color.White, 9.dp)
-        }
+    val shade = Color(0xFF101D30)
+    Box(modifier.dropShadow(shape) {
+        radius = 3.dp.toPx()
+        offset = Offset(1.dp.toPx(), 2.dp.toPx())
+        color = shade
+        alpha = .28f * (1f - depth)
+    }, contentAlignment = Alignment.Center) {
+        content()
+        // Draw the recess over the artwork so opaque logos cannot cover it.
+        Spacer(Modifier.matchParentSize().innerShadow(shape) {
+            radius = 3.dp.toPx()
+            offset = Offset((-1.5).dp.toPx(), (-2).dp.toPx())
+            color = Color(0xFFC4CDDC)
+            alpha = .30f * depth
+        }.innerShadow(shape) {
+            radius = 4.dp.toPx()
+            offset = Offset(1.5.dp.toPx(), 2.5.dp.toPx())
+            color = shade
+            alpha = .72f * depth
+        })
     }
-}
-
-@Composable
-private fun Modifier.sourceButtonSurface(shape: androidx.compose.ui.graphics.Shape, active: Boolean, pressed: Boolean): Modifier {
-    val recessed = active || pressed
-    val top by animateColorAsState(
-        if (recessed) Color(0xFFD4E4F6) else Color.White, tween(SelectionMotionMs), label = "Source light",
-    )
-    val bottom by animateColorAsState(
-        if (recessed) Color(0xFFF2F7FC) else Color(0xFFE6EDF5), tween(SelectionMotionMs), label = "Source shade",
-    )
-    return shadow(if (recessed) 0.dp else 1.dp, shape)
-        .background(Brush.verticalGradient(listOf(top, bottom)), shape)
-        .border(if (active) 1.5.dp else 1.dp, if (active) HubPalette.Accent else Color.White, shape)
 }
 
 @Composable internal fun CatalogSourceAppearanceSheet(

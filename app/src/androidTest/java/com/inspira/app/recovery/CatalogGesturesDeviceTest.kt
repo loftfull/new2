@@ -5,6 +5,7 @@ import android.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
@@ -79,14 +80,29 @@ class CatalogGesturesDeviceTest {
     }
 
     @Test fun sourcesInTheRailAndIndexFilterTheSameCatalog() {
+        val preferences = CatalogSourcePreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+        preferences.mode = SourceDisplayMode.ICONS
+        preferences.shape = SourceIconShape.ROUND
         start()
         val count = compose.onNodeWithTag("catalog-count", useUnmergedTree = true)
         val instagram = compose.onNodeWithTag("catalog-source-Instagram")
         val youtube = compose.onNodeWithTag("catalog-source-YouTube")
+        val round = compose.onNodeWithTag("source-round-Instagram", useUnmergedTree = true)
+        round.assertWidthIsEqualTo(38.dp).assertHeightIsEqualTo(38.dp)
         instagram.performClick().assertIsSelected()
         youtube.performClick().assertIsSelected()
         instagram.assertIsSelected()
+        round.assertWidthIsEqualTo(38.dp).assertHeightIsEqualTo(38.dp)
         count.assertTextEquals("12 материалов")
+        compose.onNodeWithContentDescription("Прочее · источники").performClick()
+        compose.onNode(hasText("Настройки источников") and hasAnyAncestor(isPopup())).performClick()
+        compose.onNodeWithTag("source-shape-ROUNDED_SQUARE").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithContentDescription("Закрыть настройки источников").performClick()
+        round.assertDoesNotExist()
+        compose.onNodeWithTag("source-square-Instagram", useUnmergedTree = true)
+            .assertWidthIsEqualTo(38.dp).assertHeightIsEqualTo(38.dp)
+        instagram.assertIsSelected()
+        youtube.assertIsSelected()
         compose.onNodeWithContentDescription("Прочее · источники").performClick()
         compose.onNode(hasText("Все источники") and hasAnyAncestor(isPopup())).performClick()
         compose.onNodeWithTag("catalog-index-search").performTextInput("Telegram")
