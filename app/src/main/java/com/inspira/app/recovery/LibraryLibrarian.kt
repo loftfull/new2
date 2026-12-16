@@ -24,7 +24,8 @@ internal data class TopicProposal(val topic: String, val confidence: Int)
 internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = emptySet()): TopicProposal? {
     if (collectionOnly || topic != "Без темы") return null
     if (source == "Instagram") {
-        return InstagramTopicEvidence.match(listOf(description, sharedCaption), activeSearchScans().take(4), availableTopics)
+        return InstagramTopicEvidence.match(listOf(description, sharedCaption), activeSearchScans().take(4), availableTopics,
+            boundTopicSpeech())
             ?.let { TopicProposal(it.topic, it.score) }
     }
     val result = organizeLink(url, readerTitle, description, sourceTags = tags,

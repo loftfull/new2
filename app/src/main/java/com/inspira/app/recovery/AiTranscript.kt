@@ -182,6 +182,11 @@ internal fun LibraryStore.saveVideoTranscript(
             "Превышен лимит сохранённых версий транскрипта"
         }
         record.put("recoveryVideoTranscripts", versions)
+        if (attachmentId != null && entry.source == "Instagram" && !entry.needsImport && !entry.hasReaderBodyOverride) {
+            val match = InstagramTopicEvidence.match(listOf(entry.description, entry.sharedCaption),
+                entry.activeSearchScans().take(4), instagramTopics(), LibraryEntry(record).boundTopicSpeech())
+            record.applyInstagramTopic(match, verifiedContent = false)
+        }
     }
     true
 }
@@ -192,6 +197,32 @@ internal fun LibraryEntry.videoTranscripts(attachmentId: String?): List<StoredVi
         val source = stored.text(if (attachmentId == null) "sourceUrl" else "sourceSha256")
         if (stored.text("sourceAttachmentId") != binding.first || source != binding.second) null
         else parsedTranscript(stored)?.let { StoredVideoTranscript(it, stored.optLong("importedAt")) }
+    }
+}
+
+internal fun LibraryEntry.boundTopicSpeech(): List<String> = content.asSequence()
+    .filter { it.text("mimeType").startsWith("video/") }.take(3)
+    .mapNotNull { videoTranscripts(it.text("id")).lastOrNull()?.transcript?.evidenceExcerpt() }
+    .toList()
+
+internal fun ParsedTranscript.evidenceExcerpt(): String = buildString {
+    for (cue in cues) {
+        val space = 4_000 - length
+        if (space <= 1) break
+        if (isNotEmpty()) append(' ')
+        append(cue.text.take(space - 1))
+    }
+}
+
+internal fun ParsedTranscript.asWebVtt(): String = buildString {
+    fun timestamp(ms: Long): String = "%02d:%02d:%02d.%03d".format(java.util.Locale.ROOT,
+        ms / 3_600_000, (ms / 60_000) % 60, (ms / 1_000) % 60, ms % 1_000)
+    append("WEBVTT\n\n")
+    for (cue in cues) {
+        val start = cue.startMs ?: continue
+        val end = cue.endMs ?: continue
+        append(timestamp(start)).append(" --> ").append(timestamp(end)).append('\n')
+        append(cue.text).append("\n\n")
     }
 }
 

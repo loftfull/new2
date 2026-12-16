@@ -650,6 +650,7 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                             ?: downloadImage(imageUrl, store, role, instagram)
                     }
                     retryMedia = retryMedia || (attemptedPrimaryRetry && store.find(id)?.state == "PARTIAL")
+                    if (instagram) refineInstagramFromLocalSpeech(applicationContext, store, id, revision)
                 }
             }
             // The user already requested this origin's import. Catalog rendering itself never contacts it.
@@ -669,6 +670,31 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
             if (retry && saved) Result.retry() else Result.success()
         }
     }
+}
+
+private suspend fun refineInstagramFromLocalSpeech(context: Context, store: LibraryStore, id: String, revision: Long) {
+    val language = automaticReelSpeechLanguage(context, store.projectId) ?: return
+    val current = store.find(id) ?: return
+    if (current.state != "READY" || current.topic != "Без темы" || current.json.optBoolean("recoveryTopicEdited") ||
+        current.hasReaderBodyOverride || current.importRevision != revision) return
+    val video = current.content.firstOrNull { it.text("mimeType").startsWith("video/") } ?: return
+    if (current.videoTranscripts(video.text("id")).isNotEmpty()) return
+    val file = store.usableVideoFile(video, verifySha256 = true) ?: return
+    val speech = try {
+        transcribeLocalVideo(context, file, language, maxDurationMs = 45_000L)
+    } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+        return
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return
+    } catch (_: LinkageError) {
+        return
+    }
+    if (automaticReelSpeechLanguage(context, store.projectId) != language) return
+    store.refineInstagramTopic(id, revision, listOf(current.description, current.sharedCaption),
+        current.activeSearchScans().take(4), complete = false, media = setOf(video.text("id") to video.text("sha256")),
+        audioEvidence = speech.evidenceExcerpt())
 }
 
 private fun fetchInstagramEmbed(canonicalPost: String, suffix: String): InstagramPublicMedia? {
@@ -1048,7 +1074,7 @@ internal suspend fun applyImportedPage(
     val hasInstagramOriginals = instagram && verified.isNotEmpty()
     val captions = listOf(page.description.ifBlank { entry.description }, entry.sharedCaption)
     val instagramTopic = if (hasInstagramOriginals) {
-        InstagramTopicEvidence.match(captions, emptyList(), store.instagramTopics())
+        InstagramTopicEvidence.match(captions, emptyList(), store.instagramTopics(), entry.boundTopicSpeech())
     } else null
     val savedCurrent = store.editImport(id, revision) { record ->
         val saved = LibraryEntry(record)

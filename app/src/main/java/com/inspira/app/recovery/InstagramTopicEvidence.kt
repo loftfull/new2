@@ -42,16 +42,19 @@ internal object InstagramTopicEvidence {
 
     data class Match(val topic: String, val score: Int)
 
-    fun match(captions: List<String>, visualText: List<String>, available: Set<String>): Match? {
+    fun match(captions: List<String>, visualText: List<String>, available: Set<String>, speech: List<String> = emptyList()): Match? {
         if (available.isEmpty()) return null
         val caption = captions.map(::normalize).filter(String::isNotEmpty).distinct().joinToString(" ")
         val visuals = visualText.map(::normalize).filter(String::isNotEmpty).distinct()
+        val spoken = speech.map(::normalize).filter(String::isNotEmpty).distinct()
         val ranks = rules.map { rule ->
             val written = rule.cues.filterTo(hashSetOf()) { it.containsMatchIn(caption) }
             val visible = rule.cues.filterTo(hashSetOf()) { cue -> visuals.any { cue.containsMatchIn(it) } }
-            val distinct = (written + visible).size
-            val score = distinct * 3 + if (distinct >= 2 && written.isNotEmpty() && visible.isNotEmpty()) 2 else 0
-            Triple(rule, score, distinct >= 2)
+            val audible = rule.cues.filterTo(hashSetOf()) { cue -> spoken.any { cue.containsMatchIn(it) } }
+            val distinct = (written + visible + audible).size
+            val channels = listOf(written, visible, audible).count { it.isNotEmpty() }
+            val score = distinct * 3 + if (distinct >= 2 && channels > 1) 2 else 0
+            Triple(rule, score, distinct >= 2 && (written.isNotEmpty() || visible.isNotEmpty() || audible.size >= 3))
         }.sortedByDescending { it.second }
         val (rule, score, eligible) = ranks.first()
         if (!eligible || score - ranks[1].second < 3) return null
