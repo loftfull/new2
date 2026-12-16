@@ -21,6 +21,24 @@ import org.robolectric.annotation.GraphicsMode
 class FullscreenOcrRuntimeTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun previousOcrIsPreviewedBeforeActivation() {
+        val active = JSONObject().put("scanId", "active").put("text", "Текущий результат")
+        val earlier = JSONObject().put("scanId", "prior").put("text", "Сырой текст").put("editedText", "Выверенная версия")
+        var activated: String? = null
+        compose.setContent {
+            RecoveryTheme {
+                OcrResultSheet("Текущий результат", "", false, {}, {}, versions = listOf(active, earlier),
+                    onActivateVersion = { activated = it })
+            }
+        }
+        compose.onNodeWithText("Версии OCR · 2").performClick()
+        compose.onNodeWithText("Выверенная версия").performClick()
+        compose.onNodeWithText("Выверенная версия").assertIsDisplayed()
+        compose.runOnIdle { check(activated == null) }
+        compose.onNodeWithText("Сделать активной").performClick()
+        compose.runOnIdle { check(activated == "prior") }
+    }
+
     @Test fun opensSavedScanAfterNavigatingOutsideOriginalResults() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = LibraryStore.get(context)

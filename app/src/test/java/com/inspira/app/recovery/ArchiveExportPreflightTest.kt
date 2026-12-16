@@ -60,4 +60,28 @@ class ArchiveExportPreflightTest {
         assertNull(store.find(id));assertEquals(setOf(id),store.memberIds(c))
         assertEquals("immutable export bytes",store.localFile(asset)!!.readText())
     }
+
+    @Test fun archivePreparationAcceptsAProjectLargerThanTheOldLimit() {
+        val size = 60L * 1024 * 1024
+        for (index in 1..9) {
+            val id = store.saveUrl("https://example.org/large-archive-$index")
+            val temporary = app.cacheDir.resolve("large-test-attachment")
+            java.io.RandomAccessFile(temporary, "rw").use { file ->
+                file.setLength(size)
+                file.writeInt(index)
+            }
+            val digest = hash(temporary)
+            assertTrue(temporary.renameTo(store.mediaRoot.resolve(digest)))
+            store.attachFiles(id, listOf(JSONObject().put("id", "asset-$index").put("fileName", "$index.mp4")
+                .put("sha256", digest).put("byteSize", size).put("mimeType", "video/mp4").put("role", "CONTENT")))
+        }
+        val archive = ByteArrayOutputStream().also(store::exportArchive)
+        assertTrue(store.mediaRoot.deleteRecursively())
+        val destination = LibraryStore(app, projectId = "5045da3a-3bd3-4ad0-9cb6-dfe75399b6f8")
+        destination.use { restored ->
+            assertEquals(9, restored.importPortableArchive(archive.toByteArray().inputStream()).visibleImported)
+            assertEquals(9, restored.entries.value.size)
+            assertTrue(restored.entries.value.all { restored.localFile(it.attachments.single())?.length() == size })
+        }
+    }
 }

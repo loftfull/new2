@@ -135,6 +135,8 @@ internal fun displayText(raw: String): String =
     var collectEntry by rememberSaveable { mutableStateOf<String?>(null) }
     var aiImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var freshScan by rememberSaveable { mutableStateOf<Pair<MediaOcrResult, ImageEdit>?>(null) }
+    var freshScanSha by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOcrRevision by rememberSaveable { mutableStateOf<String?>(null) }
     val partSaver = remember(store) {
         listSaver<Pair<String, PostPart>?, String>(
             save = { selection -> selection?.let { listOf(it.first, serializePostPart(it.second)) }.orEmpty() },
@@ -156,11 +158,13 @@ internal fun displayText(raw: String): String =
         pendingPart = null
         chooseCollection = false
         comparePhotoResult = false
+        pendingOcrRevision = null
     }
-    fun selectPart(entryId: String, part: PostPart, collectionOnly: Boolean = false) {
+    fun selectPart(entryId: String, part: PostPart, collectionOnly: Boolean = false, ocrRevision: String? = null) {
         dismissPart()
         pendingPart = entryId to part
         chooseCollection = collectionOnly
+        pendingOcrRevision = ocrRevision
     }
     fun openSourceUrl(url: String) {
         val uri = Uri.parse(url)
@@ -254,6 +258,7 @@ internal fun displayText(raw: String): String =
         scanResult?.let { editorState.removeState("ocr:${it.entryId}:${it.attachmentId}") }
         scanResult = null
         freshScan = null
+        freshScanSha = null
         returnToPhoto?.let { target ->
             mediaAttachment = target.attachmentId
             playbackStart = 0
@@ -869,6 +874,7 @@ internal fun displayText(raw: String): String =
                 val found = result
                 if (found == null || found.text.isBlank()) warning = "В выбранной области текст не найден" else {
                     freshScan = found to region
+                    freshScanSha = asset.text("sha256")
                     scanImage = null
                     scanResult = target
                 }
@@ -947,15 +953,31 @@ internal fun displayText(raw: String): String =
     if (pendingPart == null && scanTarget != null) {
         editorState.SaveableStateProvider("ocr:${scanTarget.entryId}:${scanTarget.attachmentId}") {
             SelectedLocalMedia(mediaEntries, store, scanTarget) { _, entry, asset, file ->
-                val saved = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))
-                    ?.takeIf { it.text("sha256") == asset.text("sha256") }
-                val original = freshScan?.first?.text ?: saved?.text("text")
-                if (original != null) OcrResultSheet(original,
-                    if (freshScan == null) saved?.text("editedText").orEmpty() else "",
-                    operation != null, onClose = ::returnFromScan, onSave = { text ->
-                        if (text == null) perform("Сохранение текста", work = { store.editMediaOcr(entry.id, asset, null) })
-                        else selectPart(entry.id, PostPart.Text(text, asset))
-                    }, fresh = freshScan != null, sourceImage = file)
+                val versions = remember(entry, asset) { entry.ocrVersions(asset) }
+                val saved = versions.firstOrNull()
+                val fresh = freshScan?.takeIf { freshScanSha == asset.text("sha256") }
+                if (freshScan != null && fresh == null) {
+                    LaunchedEffect(asset.text("sha256")) {
+                        returnFromScan()
+                        warning = "Изображение изменилось. Повторите распознавание."
+                    }
+                }
+                val displayedScan = remember { mutableStateOf(saved) }
+                val original = fresh?.first?.text ?: displayedScan.value?.text("text")
+                if (original != null) {
+                    val revision = displayedScan.value?.ocrRevision()
+                    OcrResultSheet(original, if (fresh == null) displayedScan.value?.text("editedText").orEmpty() else "",
+                        operation != null, onClose = ::returnFromScan, onSave = { text ->
+                            if (text == null) perform("Сохранение текста", work = { store.editMediaOcr(entry.id, asset, null, revision) },
+                                done = { displayedScan.value = store.find(entry.id)?.ocrVersions(asset)?.firstOrNull() })
+                            else selectPart(entry.id, PostPart.Text(text, asset), ocrRevision = revision)
+                        }, fresh = fresh != null, sourceImage = file,
+                        versions = if (fresh == null) versions else emptyList(),
+                        stale = fresh == null && (revision != saved?.ocrRevision() || displayedScan.value?.text("sha256") != asset.text("sha256")),
+                        onActivateVersion = { revision -> perform("Выбор версии", work = {
+                            store.activateOcrVersion(entry.id, asset, revision)
+                        }, done = { displayedScan.value = store.find(entry.id)?.ocrVersions(asset)?.firstOrNull() }) })
+                }
             }
         }
     }
@@ -1041,15 +1063,20 @@ internal fun displayText(raw: String): String =
                 PostAction("image", "В материалы поста") {
                     if (!busy) {
                         var savedAsset: JSONObject? = null
+                        var ocrActivated = true
                         val scan = freshScan
+                        val scanSha = freshScanSha
+                        val revision = pendingOcrRevision
                         perform("Сохранение в материале", work = {
                             when (part) {
                                 is PostPart.Media -> part.prepared?.let { savedAsset = store.addDerivedMedia(id, it.asset, it.file) }
                                 is PostPart.Text -> {
                                     val asset = checkNotNull(part.source)
-                                    if (scan != null) store.saveMediaOcr(id, asset, scan.first.text, scan.second,
-                                        scan.first.model, scan.first.engine, editedText = part.body)
-                                    else store.editMediaOcr(id, asset, part.body)
+                                    if (scan != null) {
+                                        check(scanSha == asset.text("sha256")) { "Изображение изменилось. Повторите распознавание." }
+                                        ocrActivated = store.saveMediaOcr(id, asset, scan.first.text, scan.second,
+                                            scan.first.model, scan.first.engine, editedText = part.body)
+                                    } else store.editMediaOcr(id, asset, part.body, revision)
                                 }
                             }
                         }, done = {
@@ -1058,7 +1085,7 @@ internal fun displayText(raw: String): String =
                                 closeImageEditor(reopenFullscreen = false)
                                 created = savedAsset?.let { MediaTarget(id, it.text("id")) }
                             } else returnFromScan()
-                            notify("Сохранено в материале")
+                            notify(if (ocrActivated) "Сохранено в материале" else "Новый результат сохранён в версиях OCR. Выверенный текст остаётся активным.")
                         })
                     }
                 }

@@ -44,6 +44,7 @@ internal class RecoveryAiChatSession(
     private val client: RecoveryAiClient,
     private val scope: CoroutineScope,
 ) {
+    val workspaceDrafts = AiWorkspaceDrafts()
     var config by mutableStateOf(settings.config())
         private set
     var hasCredential by mutableStateOf(settings.hasCredential(config))

@@ -5,6 +5,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 
+private val PortableAttachmentMaps = setOf("recoveryMediaOcr", "recoveryMediaOcrHistory", OCR_VERSIONS_KEY,
+    "recoveryImageFraming", "recoveryVideoTranscripts")
+
 internal data class ArchiveMergeConflict(
     val kind:String,val archiveId:String,val localId:String,val title:String,val fields:List<String>,
 )
@@ -55,7 +58,7 @@ private fun portableRecord(entry:LibraryEntry):JSONObject {
                     context=="root"&&field=="attachments"->"attachment"
                     field=="recoveryPartOrigin"->"origin"
                     field=="recoveryImageReplacements"->"replacement-map"
-                    field in setOf("recoveryMediaOcr","recoveryMediaOcrHistory","recoveryImageFraming","recoveryVideoTranscripts")->"references"
+                    PortableAttachmentMaps.contains(field) -> "references"
                     else->context.takeUnless{it=="root"}.orEmpty()
                 }
                 val outputKey=if(context in setOf("references","replacement-map"))aliases[field]?:field.substringBeforeLast(':').let{prefix->
@@ -121,7 +124,8 @@ internal fun portableArchiveConflicts(
         val keys=before.keys().asSequence().toSet()+archived.keys().asSequence().toSet()
         val allowedContent=if(!local.second&&incoming.id !in deletedIds&&isEmptyLink(local.first)&&canEnrichFromArchive(incoming))setOf(
             "attachments","webPublication","publication","externalPublication","originalText","recoverySnapshotAttachmentId",
-            "recoveryMediaOcr","recoveryMediaOcrHistory","recoveryImageReplacements","recoveryReadingText","recoveryHiddenMedia",
+            "recoveryMediaOcr","recoveryMediaOcrHistory",OCR_VERSIONS_KEY,"recoveryImageReplacements","recoveryReadingText","recoveryHiddenMedia",
+            POST_PROOFREAD_KEY,
             "ocr","recoveryImageFraming","recoveryVideoTranscripts",
         )else emptySet()
         fields+=keys.filter{it !in allowedContent&&!portableSame(before.opt(it),archived.opt(it))}.sorted()

@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -25,6 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +48,27 @@ private data class CenterRequest(
     val photo: CenterMedia? = null,
 )
 
+internal class AiWorkspaceDraft {
+    val transcripts = mutableStateMapOf<Pair<String, String?>, String>()
+    val answers = mutableMapOf<AiAnswerKey, AiAnswerDraft>()
+}
+
+internal data class AiAnswerKey(val task: AiCenterTask, val materialIds: List<String>, val attachmentId: String?)
+
+internal class AiAnswerDraft {
+    var result by mutableStateOf<AiCenterResult?>(null)
+    var answer by mutableStateOf("")
+    var savedId by mutableStateOf<String?>(null)
+    var savedAnswer by mutableStateOf<String?>(null)
+}
+
+internal class AiWorkspaceDrafts : ViewModel() {
+    private val drafts = mutableMapOf<Triple<String, String, AiCenterMode>, AiWorkspaceDraft>()
+
+    fun get(project: String, scope: String, mode: AiCenterMode): AiWorkspaceDraft =
+        drafts.getOrPut(Triple(project, scope, mode)) { AiWorkspaceDraft() }
+}
+
 @Composable
 internal fun RecoveryAiCenter(
     entries: List<LibraryEntry>,
@@ -53,7 +79,10 @@ internal fun RecoveryAiCenter(
     onOpenSaved: (String) -> Unit,
     initialMode: AiCenterMode? = null,
     scopeName: String? = null,
+    collectionId: String? = null,
 ) {
+    val owner = LocalView.current.findViewTreeViewModelStoreOwner()
+    val drafts = remember(owner, session) { owner?.let { ViewModelProvider(it)[AiWorkspaceDrafts::class.java] } ?: session.workspaceDrafts }
     var mode by rememberSaveable(origin?.id, initialMode) { mutableStateOf(initialMode) }
     var chat by rememberSaveable(origin?.id) { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
@@ -72,7 +101,9 @@ internal fun RecoveryAiCenter(
             RecoveryAiChat(origin?.let { RecoveryAiContext(it.readerTitle, it.url, it.readerBody) }, session)
         }
         activeMode != null -> key(activeMode) {
-            AiCenterWorkspace(activeMode, entries, store, session, origin, ::closeMode, { settings = true }, onOpenSaved, scopeName)
+            val draftScope = collectionId?.let { "collection:$it" } ?: origin?.let { "material:${it.id}" } ?: "library"
+            val draft = remember(drafts, store.projectId, draftScope, activeMode) { drafts.get(store.projectId, draftScope, activeMode) }
+            AiCenterWorkspace(activeMode, entries, store, session, origin, ::closeMode, { settings = true }, onOpenSaved, draft, scopeName)
         }
         else -> Column(Modifier.fillMaxSize().testTag("ai-center").verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -136,6 +167,7 @@ private fun AiCenterWorkspace(
     onBack: () -> Unit,
     onSettings: () -> Unit,
     onOpenSaved: (String) -> Unit,
+    workspace: AiWorkspaceDraft,
     scopeName: String? = null,
 ) {
     val app = LocalContext.current
@@ -154,14 +186,9 @@ private fun AiCenterWorkspace(
     var parameter by rememberSaveable(task) { mutableStateOf("") }
     var photoId by rememberSaveable { mutableStateOf<String?>(null) }
     var videoId by rememberSaveable { mutableStateOf<String?>(null) }
-    var transcriptDraft by remember { mutableStateOf("") }
     var addTranscript by rememberSaveable { mutableStateOf(false) }
     var transcriptOpen by rememberSaveable { mutableStateOf(false) }
     var request by remember { mutableStateOf<CenterRequest?>(null) }
-    var result by remember { mutableStateOf<AiCenterResult?>(null) }
-    var answer by remember { mutableStateOf("") }
-    var savedId by remember { mutableStateOf<String?>(null) }
-    var savedAnswer by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var operation by remember { mutableStateOf<Job?>(null) }
@@ -180,6 +207,22 @@ private fun AiCenterWorkspace(
     val photo = photos.find { it.asset.text("id") == photoId } ?: photos.firstOrNull()
     val videos = remember(only) { only?.content.orEmpty().filter { it.text("mimeType").startsWith("video/") } }
     val video = videos.find { it.text("id") == videoId } ?: videos.firstOrNull()
+    val answerAttachment = when (mode) {
+        AiCenterMode.Recognition -> photo?.asset?.text("sha256")
+        AiCenterMode.Video -> video?.text("sha256")
+        else -> null
+    }
+    val answerKey = AiAnswerKey(task, selection.map(LibraryEntry::id), answerAttachment)
+    val draft = remember(workspace, answerKey) { workspace.answers.getOrPut(answerKey) { AiAnswerDraft() } }
+    val result = draft.result
+    val answer = draft.answer
+    val editedAnswer = result != null && answer != recoveryAiPrefix(result.text, AiCenterAnswerLimit) && answer != draft.savedAnswer
+    var discardAnswer by remember(answerKey) { mutableStateOf(false) }
+    val projectEntries by store.entries.collectAsState()
+    val previousNote = draft.savedId?.let { id -> projectEntries.firstOrNull { it.id == id } }
+    val canUpdateNote = previousNote != null && !previousNote.hasReaderBodyOverride && previousNote.readerBody == draft.savedAnswer?.trim()
+    val transcriptKey = only?.id.orEmpty() to video?.text("sha256")
+    val transcriptDraft = workspace.transcripts[transcriptKey].orEmpty()
     val transcript = remember(only, video) { only?.availableVideoTranscript(video?.text("id")) }
     val minSources = if (mode == AiCenterMode.Research) 2 else 1
     val maxSources = if (mode in setOf(AiCenterMode.Recognition, AiCenterMode.Video)) 1 else AiCenterSourceLimit
@@ -200,10 +243,10 @@ private fun AiCenterWorkspace(
     }
     fun showResult(next: AiCenterResult) {
         require(next.text.isNotBlank()) { "Результат пуст" }
-        result = next
-        answer = recoveryAiPrefix(next.text, AiCenterAnswerLimit)
-        savedId = null
-        savedAnswer = null
+        draft.result = next
+        draft.answer = recoveryAiPrefix(next.text, AiCenterAnswerLimit)
+        draft.savedId = null
+        draft.savedAnswer = null
     }
     fun openRequest() {
         val sources = when (mode) {
@@ -232,7 +275,7 @@ private fun AiCenterWorkspace(
                 Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(output.toByteArray())).toString()
             }
             withContext(Dispatchers.Default) { parseAiTranscript(raw) }
-            transcriptDraft = raw
+            workspace.transcripts[transcriptKey] = recoveryAiPrefix(raw, 256_000)
             addTranscript = true
         }
     }
@@ -278,7 +321,6 @@ private fun AiCenterWorkspace(
             if (videos.size > 1) CenterAttachmentChoice("Видео", videos, video?.text("id"), !busy) {
                 videoId = it
                 addTranscript = false
-                transcriptDraft = ""
             }
             Text(if (transcript != null) "Транскрипция доступна" else "Добавьте доступную транскрипцию или субтитры",
                 fontSize = 14.sp, color = HubPalette.Muted)
@@ -290,7 +332,7 @@ private fun AiCenterWorkspace(
                 TextButton(onClick = { transcriptOpen = !transcriptOpen }) { Text(if (transcriptOpen) "Скрыть транскрипцию" else "Показать транскрипцию") }
                 if (transcriptOpen) OutlinedTextField(recoveryAiPrefix(formatCenterTranscript(transcript), 12_000), {},
                     Modifier.fillMaxWidth(), readOnly = true, maxLines = 10)
-                if (transcript.cues.any { it.startMs != null }) OutlinedButton(enabled = !busy, onClick = {
+                if (transcript.cues.any { it.startMs != null }) OutlinedButton(enabled = !busy && !editedAnswer, onClick = {
                     val source = aiCenterSource(only, "Транскрипция", formatCenterTranscript(transcript), video)
                     showResult(AiCenterResult(task, localTranscriptOutline(transcript), listOf(source), "По таймкодам"))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Список таймкодов") }
@@ -315,11 +357,11 @@ private fun AiCenterWorkspace(
                 showResult(AiCenterResult(task, ocr.text,
                     listOf(aiCenterSource(target.entry, "Изображение", "", target.asset)), ocr.engine))
             }
-        }, enabled = photo != null && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Распознать на устройстве") }
+        }, enabled = photo != null && !busy && !editedAnswer, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Распознать на устройстве") }
         val visionReady = mode != AiCenterMode.Recognition || config.supportsAiCenterVision
         val needsSetup = !visionReady || !canSend
         Button(onClick = { if (needsSetup) onSettings() else openRequest() },
-            enabled = (needsSetup || enabled) && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-run")) {
+            enabled = (needsSetup || enabled && !editedAnswer) && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-run")) {
             Text(when {
                 !visionReady -> "Настроить модель для изображений"
                 !canSend -> "Настроить провайдера"
@@ -339,8 +381,9 @@ private fun AiCenterWorkspace(
         result?.let { output ->
             HorizontalDivider(color = HubPalette.Border)
             Text("Результат · ${output.engine}", fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(answer, { answer = recoveryAiPrefix(it, AiCenterAnswerLimit) },
+            OutlinedTextField(answer, { draft.answer = recoveryAiPrefix(it, AiCenterAnswerLimit) },
                 Modifier.fillMaxWidth().testTag("ai-center-result"), enabled = !busy, label = { Text("Текст результата") }, minLines = 5)
+            if (editedAnswer) TextButton(onClick = { discardAnswer = true }, enabled = !busy) { Text("Сбросить правки результата") }
             output.sources.forEachIndexed { index, source ->
                 Text("[${index + 1}] ${source.title}", color = HubPalette.Muted, fontSize = 13.sp)
             }
@@ -352,31 +395,42 @@ private fun AiCenterWorkspace(
                 TextButton(enabled = answer.isNotBlank() && !busy, onClick = { exportFile.launch("ai-result.md") }) { Text("Скачать Markdown") }
             }
             Button(enabled = answer.isNotBlank() && !busy, onClick = {
-                val saved = savedId
-                if (saved != null && savedAnswer == answer) onOpenSaved(saved)
+                val saved = draft.savedId
+                val latest = saved?.let { id -> store.entries.value.firstOrNull { it.id == id } }
+                val unchanged = latest != null && !latest.hasReaderBodyOverride && latest.readerBody == draft.savedAnswer?.trim()
+                if (canUpdateNote && !unchanged) status = "Заметка изменилась. Можно сохранить отдельную копию."
+                else if (unchanged && draft.savedAnswer == answer) onOpenSaved(checkNotNull(saved))
                 else {
                     val text = answer
                     perform("Сохранение заметки") {
-                        savedId = withContext(Dispatchers.IO) { store.saveAiCenterResult(output, text, saved) }
-                        savedAnswer = text
-                        status = "Заметка сохранена в теме AI"
+                        draft.savedId = withContext(Dispatchers.IO) { store.saveAiCenterResult(output, text,
+                            saved.takeIf { unchanged }, expectedBody = draft.savedAnswer?.trim()) }
+                        draft.savedAnswer = text
+                        status = if (saved != null && !unchanged) "Сохранена отдельная заметка в теме AI" else "Заметка сохранена в теме AI"
                     }
                 }
             }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(when {
-                    savedId == null -> "Сохранить заметку"
-                    savedAnswer != answer -> "Сохранить изменения"
+                    draft.savedId == null -> "Сохранить заметку"
+                    !canUpdateNote -> "Сохранить отдельную заметку"
+                    draft.savedAnswer != answer -> "Сохранить изменения"
                     else -> "Открыть заметку"
                 })
             }
         }
     }
+    if (discardAnswer) AlertDialog(onDismissRequest = { discardAnswer = false }, title = { Text("Сбросить правки результата?") },
+        text = { Text("Вернётся последний сохранённый текст или исходный ответ.") },
+        confirmButton = { TextButton(onClick = {
+            draft.answer = draft.savedAnswer ?: recoveryAiPrefix(draft.result?.text.orEmpty(), AiCenterAnswerLimit)
+            discardAnswer = false
+        }) { Text("Сбросить") } },
+        dismissButton = { TextButton(onClick = { discardAnswer = false }) { Text("Отмена") } })
     if (picking) CenterSourcePicker(available, selected, maxSources, { picking = false }) { next ->
         if (next != selected) {
             selected = next
             photoId = null
             videoId = null
-            transcriptDraft = ""
             addTranscript = false
             transcriptOpen = false
         }
@@ -387,7 +441,10 @@ private fun AiCenterWorkspace(
             Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 RecoverySheetHeader("Транскрипция", "Закрыть транскрипцию", { addTranscript = false }, busy)
-                OutlinedTextField(transcriptDraft, { transcriptDraft = recoveryAiPrefix(it, 256_000) }, Modifier.fillMaxWidth(),
+                OutlinedTextField(transcriptDraft, { value ->
+                    if (value.isEmpty()) workspace.transcripts.remove(transcriptKey)
+                    else workspace.transcripts[transcriptKey] = recoveryAiPrefix(value, 256_000)
+                }, Modifier.fillMaxWidth(),
                     enabled = !busy, label = { Text("Текст, SRT или WebVTT") }, minLines = 5, maxLines = 10)
                 error?.let { Text(it, color = HubPalette.Danger) }
                 Button(enabled = transcriptDraft.isNotBlank() && !busy, onClick = {
@@ -400,7 +457,7 @@ private fun AiCenterWorkspace(
                             }
                         }
                         addTranscript = false
-                        transcriptDraft = ""
+                        workspace.transcripts.remove(transcriptKey)
                         status = "Транскрипция сохранена"
                     }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Сохранить транскрипцию") }
@@ -409,17 +466,31 @@ private fun AiCenterWorkspace(
         }
     }
     request?.let { pending ->
+        var expanded by remember(pending) { mutableStateOf(setOf<Int>()) }
         AlertDialog(onDismissRequest = { request = null }, title = { Text("Отправить в ${pending.config.provider.label}?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(pending.config.model + " · " + pending.config.endpoint?.host.orEmpty())
                     Text(if (pending.photo != null) "Отправится выбранное изображение и команда «${pending.task.label}»."
                         else "Отправятся названия и фрагменты текста, включая ссылки внутри них. История чата не прикладывается.")
-                    if (pending.photo == null && pending.parameter.isNotBlank()) Text("Дополнение · ${pending.parameter}")
-                    pending.sources.forEach { source ->
+                    if (pending.photo != null) {
+                        LocalPicture(pending.photo.file, "Изображение для отправки", Modifier.fillMaxWidth().height(132.dp), fit = true)
+                    } else {
+                        Text("${pending.sources.sumOf { it.excerpt.length }} символов из материалов", color = HubPalette.Muted)
+                        if (pending.parameter.isNotBlank()) Text("Дополнение · ${pending.parameter.trim()}")
+                    }
+                    pending.sources.forEachIndexed { index, source ->
                         Text(source.title, fontWeight = FontWeight.SemiBold)
                         if (source.truncated) Text("Отрывок · первые ${source.excerpt.length} символов")
-                        if (source.excerpt.isNotBlank()) Text(recoveryAiPrefix(source.excerpt, 160), fontSize = 12.sp)
+                        if (source.excerpt.length > 160) TextButton(onClick = {
+                            expanded = if (index in expanded) expanded - index else expanded + index
+                        }, modifier = Modifier.testTag("ai-confirm-source-$index")) {
+                            Text(if (index in expanded) "Свернуть текст" else "Показать весь отправляемый текст")
+                        }
+                        if (source.excerpt.isNotBlank()) SelectionContainer {
+                            Text(if (index in expanded || source.excerpt.length <= 160) source.excerpt
+                                else recoveryAiPrefix(source.excerpt, 160) + "…", fontSize = 13.sp)
+                        }
                     }
                     Text(pending.config.provider.tariffFor(pending.config.model), color = HubPalette.Muted)
                 }

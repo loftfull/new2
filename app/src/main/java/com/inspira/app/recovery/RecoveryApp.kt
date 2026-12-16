@@ -805,7 +805,7 @@ private fun RecoveryLibrary(
                                 }
                                 RecoveryAiCenter(scopeEntries, store, aiChatSession, onBack = { collectionAnalysis = null },
                                     onOpenSaved = { id -> collectionAnalysis = null; openAiMaterial(id) },
-                                    initialMode = AiCenterMode.Research, scopeName = currentCollection?.name)
+                                    initialMode = AiCenterMode.Research, scopeName = currentCollection?.name, collectionId = collection)
                             } else if (collection != null) stateHolder.SaveableStateProvider("collection:$collection") {
                                 var collectionFolders by rememberSaveable { mutableStateOf(false) }
                                 var collectionFilter by rememberSaveable { mutableStateOf(CollectionMediaFilter.All) }
@@ -863,6 +863,7 @@ private fun RecoveryLibrary(
         if (showBackup) PostActionSheet("Резервная копия и перенос", { showBackup = false }) {
             Text("Текущий проект · ${project.name}", color = HubPalette.Muted)
             Text("В ZIP войдут материалы, файлы, коллекции, заметки и корзина этого профиля. Ключи ИИ не включены. Архив без пароля, храните его в защищённом месте.", color = HubPalette.Muted)
+            Text("До 2 ГиБ распакованных данных. Архивы больше 512 МиБ требуют эту или более новую сборку. Оформление тем хранится на этом устройстве.", color = HubPalette.Muted)
             PostAction("download", "Сохранить копию проекта", ::prepareExport)
             PostAction("folder", "Восстановить или объединить из ZIP") {
                 showBackup = false
