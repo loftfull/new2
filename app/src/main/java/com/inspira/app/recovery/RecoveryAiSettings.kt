@@ -46,6 +46,8 @@ internal class RecoveryAiSettings(context: Context) {
             prefs.contains("secret_${config.provider.name}")
     }
 
+    fun connectionRevision(): String = prefs.getString("connection_revision", "").orEmpty()
+
     fun save(config: RecoveryAiConfig, replacement: String, clearCredential: Boolean) {
         require(config.error == null && validAiCredential(replacement))
         val provider = config.provider
@@ -53,6 +55,9 @@ internal class RecoveryAiSettings(context: Context) {
         val secretName = "secret_${provider.name}"
         val bindingName = "binding_${provider.name}"
         val editor = prefs.edit().putString("active", provider.name).putString("model_${provider.name}", config.model)
+        if (config != this.config() || clearCredential || replacement.isNotEmpty()) {
+            editor.putString("connection_revision", java.util.UUID.randomUUID().toString())
+        }
         if (provider == RecoveryAiProvider.Custom) editor.putString("custom_endpoint", config.endpoint.toString())
         when {
             replacement.isNotEmpty() -> {

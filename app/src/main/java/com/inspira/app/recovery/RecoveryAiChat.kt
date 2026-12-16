@@ -2,38 +2,32 @@
 
 package com.inspira.app.recovery
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -49,17 +43,35 @@ internal class RecoveryAiChatSession(
         private set
     var hasCredential by mutableStateOf(settings.hasCredential(config))
         private set
-    var draft by mutableStateOf("")
+    var draft by mutableStateOf(TextFieldValue())
+    var attachment by mutableStateOf<RecoveryChatAttachment?>(null)
     var turns by mutableStateOf(emptyList<RecoveryAiTurn>())
         private set
-    var pending by mutableStateOf<String?>(null)
+    var pending by mutableStateOf<RecoveryChatRequest?>(null)
+        private set
+    var stopped by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
         private set
     private var active: Job? = null
+    private var connectionRevision = settings.connectionRevision()
 
     fun savedConfig(provider: RecoveryAiProvider) = settings.config(provider)
     fun hasSavedCredential(config: RecoveryAiConfig) = settings.hasCredential(config)
+
+    fun reloadSettings() {
+        val saved = settings.config()
+        val revision = settings.connectionRevision()
+        if (saved != config || revision != connectionRevision) {
+            active?.cancel()
+            turns = emptyList()
+            stopped = false
+            error = null
+        }
+        config = saved
+        connectionRevision = revision
+        hasCredential = settings.hasCredential(saved)
+    }
 
     suspend fun save(newConfig: RecoveryAiConfig, replacement: String, erase: Boolean) {
         val storedCredential = withContext(Dispatchers.IO) {
@@ -70,8 +82,10 @@ internal class RecoveryAiChatSession(
         if (newConfig != config || erase || replacement.isNotEmpty()) {
             active?.cancel()
             turns = emptyList()
+            stopped = false
         }
         config = newConfig
+        connectionRevision = settings.connectionRevision()
         hasCredential = storedCredential
         error = null
     }
@@ -80,6 +94,7 @@ internal class RecoveryAiChatSession(
         if (pending != null) return
         turns = emptyList()
         error = null
+        stopped = false
     }
 
     private suspend fun credential(chosen: RecoveryAiConfig): String {
@@ -97,18 +112,25 @@ internal class RecoveryAiChatSession(
         client.send(chosen, credential(chosen), aiConnectionProbe(chosen))
     }
 
-    fun send(question: String, source: RecoveryAiContext?) {
-        if (pending != null || question.isBlank() || config.error != null) return
-        val chosen = config
-        val history = turns
-        pending = question
+    fun send(request: RecoveryChatRequest) {
+        if (pending != null || request.config != config || config.error != null) return
+        val chosen = request.config
+        val question = request.question
+        val attached = request.attachment
+        val source = (attached as? RecoveryChatAttachment.Source)?.context
+        val photo = attached as? RecoveryChatAttachment.Photo
+        if (photo != null && !chosen.supportsAiCenterVision) return
+        pending = request
         error = null
-        active = scope.launch {
+        stopped = false
+        active = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val key = credential(chosen)
-                val answer = client.send(chosen, key, aiChatPayload(chosen, question, history, source))
-                turns = (turns + RecoveryAiTurn(question, answer, source)).takeLast(50)
-                if (draft.trim() == question) draft = ""
+                val payload = withContext(Dispatchers.Default) { aiChatPayload(chosen, question, request.history, source, photo?.jpeg) }
+                val answer = client.send(chosen, key, payload)
+                turns = (turns + RecoveryAiTurn(question, answer, source?.copy(text = ""), photo?.title)).takeLast(50)
+                draft = TextFieldValue()
+                attachment = null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: RecoveryAiServiceException) {
@@ -121,161 +143,39 @@ internal class RecoveryAiChatSession(
         }
     }
 
-    fun cancel() { active?.cancel() }
+    fun cancel() {
+        if (pending == null) return
+        stopped = true
+        active?.cancel()
+    }
 }
 
+internal data class RecoveryChatRequest(
+    val config: RecoveryAiConfig, val question: String, val attachment: RecoveryChatAttachment?,
+    val history: List<RecoveryAiTurn>,
+)
+
 @Composable
-internal fun rememberRecoveryAiChatSession(): RecoveryAiChatSession {
+internal fun rememberRecoveryAiChatSession(projectId: String = ""): RecoveryAiChatSession {
     val appContext = LocalContext.current.applicationContext
+    val owner = LocalView.current.findViewTreeViewModelStoreOwner()
     val scope = rememberCoroutineScope()
-    return remember(appContext, scope) { RecoveryAiChatSession(RecoveryAiSettings(appContext), RecoveryAiClient(appContext), scope) }
+    val session = remember(appContext, owner, projectId, scope) {
+        if (owner == null) RecoveryAiChatSession(RecoveryAiSettings(appContext), RecoveryAiClient(appContext), scope)
+        else ViewModelProvider(owner)[RecoveryChatSessions::class.java].get(appContext, projectId)
+    }
+    LaunchedEffect(session) { session.reloadSettings() }
+    return session
 }
 
-@Composable
-internal fun RecoveryAiChat(
-    context: RecoveryAiContext? = null,
-    session: RecoveryAiChatSession = rememberRecoveryAiChatSession(),
-) {
-    val app = LocalContext.current
-    val focus = LocalFocusManager.current
-    val chatScroll = rememberLazyListState()
-    var settings by remember { mutableStateOf(false) }
-    var clear by remember { mutableStateOf(false) }
-    var includeSource by remember(context) { mutableStateOf(false) }
-    var consent by remember { mutableStateOf<AiConsent?>(null) }
-    val config = session.config
-    val needsCredential = config.provider != RecoveryAiProvider.Custom && !session.hasCredential
-    val busy = session.pending != null
-    val turns = session.turns
-    val lastAnswer = turns.lastOrNull()?.answer
-    LaunchedEffect(turns.size, lastAnswer, busy) {
-        val last = turns.size + if (busy) 1 else 0
-        if (last > 0) chatScroll.animateScrollToItem(last - 1)
-    }
-    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp).testTag("ai-chat")) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("AI", Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            if (turns.isNotEmpty()) HubIcon("add", "Новый диалог", { clear = true }, enabled = !busy)
-            HubIcon("settings", "Настройки AI", { settings = true }, enabled = !busy)
-        }
-        Surface(
-            onClick = { settings = true },
-            enabled = !busy,
-            shape = RoundedCornerShape(12.dp), color = HubPalette.Soft,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-provider-settings"),
-        ) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(config.provider.label + config.model.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
-                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(config.provider.tariffFor(config.model), color = HubPalette.Muted, fontSize = 12.sp)
-                }
-                Glyph("down", HubPalette.Muted, 16.dp)
-            }
-        }
-        if (turns.isEmpty() && !busy) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Чем помочь с материалами?", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                if (needsCredential) {
-                    Text("Добавьте свой ключ API, чтобы начать диалог.", color = HubPalette.Muted, fontSize = 14.sp)
-                    TextButton(onClick = { settings = true }) { Text("Настроить провайдера") }
-                } else {
-                    Text("Задайте вопрос, попросите краткий пересказ или сравните идеи.", color = HubPalette.Muted, fontSize = 14.sp)
-                }
-            }
-        } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = chatScroll,
-                contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(turns) { turn ->
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(color = HubPalette.Soft, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(.94f).align(Alignment.End)) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SelectionContainer { Text(turn.question, lineHeight = 21.sp) }
-                                turn.source?.let { Text("Материал · ${it.displayTitle}", color = HubPalette.Muted, fontSize = 12.sp) }
-                            }
-                        }
-                        Surface(color = HubPalette.Surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(.96f)) {
-                            Column(Modifier.padding(start = 12.dp, top = 9.dp, end = 12.dp, bottom = 5.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Ответ AI", Modifier.weight(1f), color = HubPalette.Accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    HubIcon("copy", "Копировать ответ", {
-                                        app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Ответ AI", turn.answer))
-                                    })
-                                }
-                                SelectionContainer { Text(turn.answer, lineHeight = 22.sp) }
-                            }
-                        }
-                    }
-                }
-                session.pending?.let { question ->
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(question, fontWeight = FontWeight.SemiBold)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text("Ждём ответ…", color = HubPalette.Muted, modifier = Modifier.weight(1f))
-                                TextButton(onClick = session::cancel) { Text("Остановить") }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        session.error?.let { failure ->
-            Text(failure, modifier = Modifier.padding(vertical = 5.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                color = HubPalette.Danger, fontSize = 13.sp)
-        }
-        if (context?.available == true) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .toggleable(value = includeSource, enabled = !busy, role = Role.Checkbox) { includeSource = it }, verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = includeSource, onCheckedChange = null, enabled = !busy, modifier = Modifier.padding(horizontal = 10.dp))
-                Text("Приложить текст · ${context.displayTitle}", color = HubPalette.Ink, fontSize = 13.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(bottom = 9.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = session.draft, onValueChange = { session.draft = recoveryAiPrefix(it, AiQuestionLimit) },
-                modifier = Modifier.weight(1f).testTag("ai-chat-input"), shape = RoundedCornerShape(14.dp),
-                enabled = !busy, placeholder = { Text("Ваш вопрос") }, maxLines = 4)
-            Button(onClick = {
-                focus.clearFocus()
-                if (needsCredential || config.error != null) settings = true
-                else consent = AiConsent(session.draft.trim(), context.takeIf { includeSource && it?.available == true })
-            }, enabled = !busy && session.draft.isNotBlank(), modifier = Modifier.heightIn(min = 48.dp).testTag("ai-chat-send")) {
-                Text("Отправить")
-            }
-        }
-    }
-    if (settings) RecoveryAiSettingsSheet(session) { settings = false }
-    if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Начать новый диалог?") },
-        text = { Text("Текущая переписка будет очищена.") }, confirmButton = {
-            TextButton(onClick = { session.clear(); includeSource = false; clear = false }) { Text("Начать") }
-        }, dismissButton = { TextButton(onClick = { clear = false }) { Text("Отмена") } })
-    consent?.let { send ->
-        AlertDialog(onDismissRequest = { consent = null }, title = { Text("Отправить запрос в ${config.provider.label}?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    config.endpoint?.let { Text(it.host, fontWeight = FontWeight.SemiBold) }
-                    Text(if (turns.isEmpty()) "Отправится ваш вопрос." else "Отправятся ваш вопрос и часть переписки в этом диалоге.")
-                    send.source?.let {
-                        val quantity = if (it.text.trim().length > AiSourceLimit) "Первые $AiSourceLimit символов" else "Сохранённый текст"
-                        val fields = if (it.safeUrl != null) ", название и ссылка." else " и название."
-                        Text("${it.displayTitle}\n$quantity$fields")
-                    }
-                    Text(config.provider.tariffFor(config.model), color = HubPalette.Muted)
-                }
-            }, confirmButton = { TextButton(onClick = {
-                consent = null
-                includeSource = false
-                session.send(send.question, send.source)
-            }, modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
-            dismissButton = { TextButton(onClick = { consent = null }) { Text("Отмена") } })
-    }
-}
+internal class RecoveryChatSessions : ViewModel() {
+    private val byProject = mutableMapOf<String, RecoveryAiChatSession>()
 
-private data class AiConsent(val question: String, val source: RecoveryAiContext?)
+    fun get(context: android.content.Context, projectId: String): RecoveryAiChatSession =
+        byProject.getOrPut(projectId) {
+            RecoveryAiChatSession(RecoveryAiSettings(context), RecoveryAiClient(context), viewModelScope)
+        }
+}
 
 @Composable
 internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: () -> Unit) {

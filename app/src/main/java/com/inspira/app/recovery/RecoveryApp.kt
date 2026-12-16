@@ -91,7 +91,7 @@ private fun RecoveryLibrary(
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
     val tagAliases by store.tagAliases.collectAsState()
     val prefs = remember(context, project.id) { topicCatalogPreferences(context, project.id) }
-    val aiChatSession = rememberRecoveryAiChatSession()
+    val aiChatSession = rememberRecoveryAiChatSession(project.id)
     var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
     var nav by rememberSaveable{mutableStateOf("Библиотека")};var selected by rememberSaveable{mutableStateOf<String?>(null)}
     var detailIds by rememberSaveable{mutableStateOf(listOf<String>())}
@@ -670,7 +670,9 @@ private fun RecoveryLibrary(
         ModalNavigationDrawer(drawerState = drawerState, gesturesEnabled = drawerState.isOpen, drawerContent = {
             LibrarySettingsDrawer(drawerState, project, profiles, onClose = { leaveSettings() },
                 onActivate = { profile -> leaveSettings {
-                    runCatching { onActivate(profile) }.onFailure { message = it.message ?: "Не удалось переключить профиль" }
+                    runCatching { onActivate(profile) }
+                        .onSuccess { aiChatSession.cancel() }
+                        .onFailure { message = it.message ?: "Не удалось переключить профиль" }
                 } },
                 onEditProfile = { profile -> leaveSettings { editingProfile = profile.id } },
                 onAddProfile = { leaveSettings { addingProfile = true } },

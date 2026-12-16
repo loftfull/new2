@@ -22,7 +22,7 @@ class RecoveryAiRuntimeTest {
 
     @Test fun defaultsToRussianProviderAndCanOpenFreeProviderSettingsWithoutAKey() {
         compose.setContent { RecoveryTheme { RecoveryAiChat() } }
-        compose.onNodeWithText("GigaChat · GigaChat-2").assertIsDisplayed()
+        compose.onNodeWithText("GigaChat-2").assertIsDisplayed()
         compose.onNodeWithTag("ai-chat-input").assertIsDisplayed()
         compose.onNodeWithTag("ai-chat").captureRoboImage("recovery-ai-chat.png")
 
