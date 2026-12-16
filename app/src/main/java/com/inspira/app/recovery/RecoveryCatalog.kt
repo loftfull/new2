@@ -481,7 +481,7 @@ private fun CatalogSourcesHeader(
         val resetLabel = if (unfiltered) "Все источники" else "Сбросить выбор источников"
         Box(Modifier.size(HubDimensions.TouchTarget)
             .clickable(role = Role.Button) { onSource(ALL_CATALOG_SOURCES) }
-            .semantics { selected = unfiltered; contentDescription = resetLabel }
+            .semantics { this.selected = unfiltered; contentDescription = resetLabel }
             .testTag("catalog-source-Все"), contentAlignment = Alignment.Center) {
             if (unfiltered) Text("Все", style = HubType.Metadata, color = HubPalette.Muted,
                 modifier = Modifier.clearAndSetSemantics {})
