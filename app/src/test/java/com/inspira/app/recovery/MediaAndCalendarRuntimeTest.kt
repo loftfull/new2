@@ -153,7 +153,7 @@ class MediaAndCalendarRuntimeTest {
         val actions = mutableListOf<String>()
         try {
             compose.setContent {
-                FullMedia(entry, store, "photo", {}, {}, { _, _ -> },
+                FullMedia(entry, store, "photo", {}, { _, _ -> },
                     onSave = { actions += "save:${it.text("id")}" },
                     onShare = { actions += "share:${it.text("id")}" },
                     onScan = { actions += "scan:${it.text("id")}" })
@@ -198,7 +198,7 @@ class MediaAndCalendarRuntimeTest {
             .put("attachments", org.json.JSONArray(assets)))
         var next = 0
         try {
-            compose.setContent { FullMedia(entry, store, "slide-1", {}, {}, { _, _ -> }, onNextMaterial = { next++ }) }
+            compose.setContent { FullMedia(entry, store, "slide-1", {}, { _, _ -> }, onNextMaterial = { next++ }) }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("fullscreen-photo").fetchSemanticsNodes().isNotEmpty() }
             val viewer = compose.onNodeWithTag("fullscreen-media")
             fun photo(status: String) = hasTestTag("fullscreen-photo") and
@@ -393,7 +393,7 @@ class MediaAndCalendarRuntimeTest {
         try {
             compose.setContent {
                 DetailMedia(entry, store, listOf(photo, video), true, null, {}, 440,
-                    onFull = { _, _ -> }, onTools = {}, onEdit = {}, onScan = {}, onFrame = { _, _ -> })
+                    onFull = { _, _ -> }, onEdit = {}, onScan = {}, onFrame = { _, _ -> })
             }
             val viewport = compose.onNodeWithTag("inline-media-mixed")
             val height = viewport.fetchSemanticsNode().boundsInRoot.height
@@ -404,7 +404,7 @@ class MediaAndCalendarRuntimeTest {
             compose.mainClock.advanceTimeBy(450)
             val videoPicture = compose.onNodeWithTag("video-picture")
             assertEquals(height, videoPicture.fetchSemanticsNode().boundsInRoot.height)
-            compose.onNodeWithContentDescription("Скорость и настройки видео").performClick()
+            compose.onNodeWithContentDescription("Фон просмотра").performScrollTo().performClick()
             compose.onNodeWithText("Светлый").performScrollTo().performClick()
             compose.runOnIdle {
                 assertEquals("Light", context.getSharedPreferences("fullscreen", 0).getString("reelsBackground", null))

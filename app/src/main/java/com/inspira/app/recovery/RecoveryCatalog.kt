@@ -34,9 +34,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -66,211 +63,6 @@ internal fun materialCount(n:Int):String {
     return "$n $word"
 }
 internal fun foundMaterials(n:Int):String=(if(n%10==1&&n%100!=11)"Найден "else"Найдено ")+materialCount(n)
-@Composable internal fun Glyph(kind:String,color:Color=HubPalette.Ink,size:Dp=20.dp) {
-    Canvas(Modifier.size(size)) {
-        scale(this.size.width/24f,this.size.height/24f,pivot=Offset.Zero) {
-            val s=Stroke(1.6f)
-            fun line(x:Float,y:Float,a:Float,b:Float)=drawLine(color,Offset(x,y),Offset(a,b),1.6f)
-            when(kind) {
-                "search"->{drawCircle(color,7f,Offset(10f,10f),style=s);line(15f,15f,22f,22f)}
-                "close"->{line(5f,5f,19f,19f);line(19f,5f,5f,19f)}
-                "link"->{line(5f,7f,11f,7f);line(5f,17f,11f,17f);line(5f,7f,5f,17f);line(13f,7f,19f,7f);line(13f,17f,19f,17f);line(19f,7f,19f,17f);line(8f,12f,16f,12f)}
-                "add"->{line(12f,3f,12f,21f);line(3f,12f,21f,12f)}
-                "pin" -> {
-                    val head = Path().apply {
-                        moveTo(10f, 3f); lineTo(18f, 7f); lineTo(16f, 9f); lineTo(15f, 13f)
-                        lineTo(15f, 16f); lineTo(7f, 12f); lineTo(10f, 10f); lineTo(12f, 6f); close()
-                    }
-                    drawPath(head, color, style = s)
-                    line(11f, 14f, 7f, 21f)
-                }
-                "more"->{for(y in listOf(5f,12f,19f))drawCircle(color,1.5f,Offset(12f,y))}
-                "menu" -> { line(3f, 6f, 21f, 6f); line(3f, 12f, 17f, 12f); line(3f, 18f, 21f, 18f) }
-                "sort" -> {
-                    line(7f, 3f, 7f, 21f); line(3f, 7f, 7f, 3f); line(7f, 3f, 11f, 7f)
-                    line(17f, 3f, 17f, 21f); line(13f, 17f, 17f, 21f); line(17f, 21f, 21f, 17f)
-                }
-                "text" -> { line(4f, 5f, 20f, 5f); line(12f, 5f, 12f, 20f); line(8f, 20f, 16f, 20f) }
-                "document" -> {
-                    val outline = Path().apply {
-                        moveTo(5f, 2f); lineTo(14f, 2f); lineTo(20f, 8f); lineTo(20f, 22f); lineTo(5f, 22f); close()
-                    }
-                    drawPath(outline, color, style = s)
-                    line(14f, 2f, 14f, 8f); line(14f, 8f, 20f, 8f); line(8f, 13f, 17f, 13f); line(8f, 17f, 17f, 17f)
-                }
-                "back"->{line(16f,3f,7f,12f);line(7f,12f,16f,21f)}
-                "next"->{line(8f,3f,17f,12f);line(17f,12f,8f,21f)}
-                "check"->{line(4f,12f,10f,18f);line(10f,18f,21f,6f)}
-                "clock" -> { drawCircle(color, 8.5f, Offset(12f, 12f), style = s); line(12f, 6f, 12f, 12f); line(12f, 12f, 16f, 14f) }
-                "stack" -> { drawRect(color, Offset(6f, 4f), Size(14f, 13f), style = s); line(3f, 7f, 3f, 20f); line(3f, 20f, 16f, 20f) }
-                "download" -> {
-                    line(12f, 3f, 12f, 15f); line(7f, 10f, 12f, 15f); line(12f, 15f, 17f, 10f)
-                    line(5f, 15f, 5f, 21f); line(5f, 21f, 19f, 21f); line(19f, 21f, 19f, 15f)
-                }
-                "share" -> {
-                    line(7f, 11f, 16f, 6f); line(7f, 13f, 16f, 18f)
-                    for ((x, y) in listOf(5f to 12f, 18f to 5f, 18f to 19f))
-                        drawCircle(color, 2.5f, Offset(x, y), style = s)
-                }
-                "down", "up" -> {
-                    val outer = if (kind == "down") 9f else 15f
-                    line(5f, outer, 12f, 24f - outer)
-                    line(12f, 24f - outer, 19f, outer)
-                }
-                "calendar" -> {
-                    drawRect(color, Offset(3f, 5f), Size(18f, 16f), style = s)
-                    line(7f, 2f, 7f, 7f); line(17f, 2f, 17f, 7f); line(3f, 10f, 21f, 10f)
-                }
-                "edit" -> {
-                    val pencil = Path().apply {
-                        moveTo(4f, 16f); lineTo(16f, 4f); lineTo(20f, 8f)
-                        lineTo(8f, 20f); lineTo(4f, 20f); close()
-                    }
-                    drawPath(pencil, color, style = s)
-                }
-                "crop" -> {
-                    line(6f, 2f, 6f, 18f); line(6f, 18f, 22f, 18f)
-                    line(2f, 6f, 18f, 6f); line(18f, 6f, 18f, 22f)
-                }
-                "mirror" -> {
-                    line(12f, 3f, 12f, 21f)
-                    line(3f, 18f, 8f, 6f); line(8f, 6f, 8f, 18f); line(8f, 18f, 3f, 18f)
-                    line(21f, 18f, 16f, 6f); line(16f, 6f, 16f, 18f); line(16f, 18f, 21f, 18f)
-                }
-                "fullscreen" -> {
-                    for (x in listOf(4f, 20f)) for (y in listOf(4f, 20f)) {
-                        line(x, y, x + if (x < 12f) 5f else -5f, y)
-                        line(x, y, x, y + if (y < 12f) 5f else -5f)
-                    }
-                }
-                "fullscreen-exit" -> {
-                    for (x in listOf(9f, 15f)) for (y in listOf(9f, 15f)) {
-                        line(x, y, x + if (x < 12f) -5f else 5f, y)
-                        line(x, y, x, y + if (y < 12f) -5f else 5f)
-                    }
-                }
-                "frame" -> {
-                    drawRect(color, Offset(3f, 7f), Size(18f, 13f), style = s)
-                    drawCircle(color, 3.5f, Offset(12f, 13.5f), style = s)
-                    line(8f, 4f, 16f, 4f)
-                }
-                "scan" -> {
-                    for (x in listOf(3f, 21f)) for (y in listOf(3f, 21f)) {
-                        line(x, y, x + if (x < 12f) 4f else -4f, y)
-                        line(x, y, x, y + if (y < 12f) 4f else -4f)
-                    }
-                    line(7f, 9f, 17f, 9f); line(7f, 13f, 17f, 13f); line(7f, 17f, 13f, 17f)
-                }
-                "folder"->{val p=Path().apply { moveTo(2f,6f);lineTo(9f,6f);lineTo(12f,9f);lineTo(22f,9f);lineTo(22f,21f);lineTo(2f,21f);close() };drawPath(p,color,style=s)}
-                "tag" -> {
-                    val path = Path().apply {
-                        moveTo(3f, 4f); lineTo(11f, 4f); lineTo(21f, 14f)
-                        lineTo(14f, 21f); lineTo(3f, 11f); close()
-                    }
-                    drawPath(path, color, style = s)
-                    drawCircle(color, 1.4f, Offset(7.5f, 8.5f))
-                }
-                "home"->{val p=Path().apply{moveTo(2f,11f);lineTo(12f,2f);lineTo(22f,11f);lineTo(22f,22f);lineTo(15f,22f);lineTo(15f,14f);lineTo(9f,14f);lineTo(9f,22f);lineTo(2f,22f);close()};drawPath(p,color,style=s)}
-                "list"->{for(y in listOf(3f,10f,17f)){drawRect(color,Offset(2f,y),Size(4f,4f),style=s);line(10f,y+2,23f,y+2)}}
-                "grid2", "grid3" -> {
-                    val count = if (kind == "grid2") 2 else 3
-                    val cell = if (count == 2) 8f else 4.5f
-                    val gap = 2.5f
-                    val start = (24f - count * cell - (count - 1) * gap) / 2f
-                    for (x in 0 until count) for (y in 0 until count) {
-                        drawRect(color, Offset(start + x * (cell + gap), start + y * (cell + gap)), Size(cell, cell), style = s)
-                    }
-                }
-                "feed" -> {
-                    drawRect(color, Offset(3f, 4f), Size(18f, 16f), style = s)
-                    line(7f, 9f, 18f, 9f); line(7f, 14f, 18f, 14f)
-                    drawCircle(color, 1.3f, Offset(5f, 9f)); drawCircle(color, 1.3f, Offset(5f, 14f))
-                }
-                "article" -> {
-                    drawRect(color, Offset(5f, 3f), Size(14f, 18f), style = s)
-                    for (y in listOf(8f, 12f, 16f)) line(8f, y, 16f, y)
-                }
-                "tune" -> {
-                    for ((y, stop) in listOf(6f to 8f, 12f to 16f, 18f to 10f)) {
-                        line(3f, y, stop - 2.5f, y)
-                        line(stop + 2.5f, y, 21f, y)
-                        drawCircle(color, 2.3f, Offset(stop, y), style = s)
-                    }
-                }
-                "clipboard" -> {
-                    drawRect(color, Offset(5f, 5f), Size(14f, 16f), style = s)
-                    drawRect(color, Offset(9f, 2f), Size(6f, 5f), style = s)
-                    line(8f, 12f, 16f, 12f); line(8f, 16f, 16f, 16f)
-                }
-                "undo", "redo" -> scale(scaleX = if (kind == "redo") -1f else 1f, scaleY = 1f, pivot = Offset(12f, 12f)) {
-                    line(3f, 9f, 8f, 4f); line(3f, 9f, 8f, 14f)
-                    val path = Path().apply {
-                        moveTo(3f, 9f); lineTo(14f, 9f); cubicTo(23f, 9f, 23f, 20f, 14f, 20f); lineTo(9f, 20f)
-                    }
-                    drawPath(path, color, style = s)
-                }
-                "compare" -> {
-                    drawRect(color, Offset(3f, 4f), Size(18f, 16f), style = s)
-                    line(12f, 2f, 12f, 22f); line(6f, 14f, 9f, 10f); line(15f, 14f, 18f, 10f)
-                }
-                "reset" -> {
-                    val path = Path().apply { arcTo(androidx.compose.ui.geometry.Rect(4f, 4f, 20f, 20f), -135f, 295f, true) }
-                    drawPath(path, color, style = s)
-                    line(4f, 5f, 4f, 11f)
-                    line(4f, 11f, 10f, 11f)
-                }
-                "image"->{drawRect(color,Offset(3f,3f),Size(18f,18f),style=s);drawCircle(color,2f,Offset(16f,8f),style=s);line(4f,19f,10f,12f);line(10f,12f,15f,18f);line(15f,18f,18f,14f);line(18f,14f,21f,18f)}
-                "play"->{val p=Path().apply { moveTo(7f,3f);lineTo(21f,12f);lineTo(7f,21f);close() };drawPath(p,color,style=s)}
-                "video" -> {
-                    drawRoundRect(color, Offset(3f, 4f), Size(18f, 16f), CornerRadius(2.5f), style = s)
-                    line(3f, 9f, 21f, 9f)
-                    line(8f, 4f, 11f, 9f)
-                    line(14f, 4f, 17f, 9f)
-                }
-                "pause" -> { line(9f, 5f, 9f, 19f); line(15f, 5f, 15f, 19f) }
-                "seek" -> {
-                    drawCircle(color, 9f, Offset(12f, 12f), style = s)
-                    line(12f, 6f, 12f, 12f); line(12f, 12f, 16f, 14f)
-                }
-                "volume", "mute" -> {
-                    val speaker = Path().apply {
-                        moveTo(3f, 9f); lineTo(7f, 9f); lineTo(12f, 5f); lineTo(12f, 19f)
-                        lineTo(7f, 15f); lineTo(3f, 15f); close()
-                    }
-                    drawPath(speaker, color, style = s)
-                    if (kind == "mute") { line(16f, 9f, 21f, 15f); line(21f, 9f, 16f, 15f) }
-                    else {
-                        drawArc(color, -55f, 110f, false, Offset(9f, 8f), Size(10f, 8f), style = s)
-                        drawArc(color, -55f, 110f, false, Offset(8f, 4f), Size(15f, 16f), style = s)
-                    }
-                }
-                "speed" -> {
-                    drawArc(color, 195f, 150f, false, Offset(2f, 4f), Size(20f, 18f), style = s)
-                    line(12f, 14f, 17f, 9f); drawCircle(color, 1.4f, Offset(12f, 14f))
-                }
-                "loop" -> {
-                    line(4f, 9f, 4f, 6f); line(4f, 6f, 20f, 6f); line(17f, 3f, 20f, 6f); line(20f, 6f, 17f, 9f)
-                    line(20f, 15f, 20f, 18f); line(20f, 18f, 4f, 18f); line(7f, 15f, 4f, 18f); line(4f, 18f, 7f, 21f)
-                }
-                "erase" -> {
-                    val eraser = Path().apply {
-                        moveTo(3f, 14f); lineTo(13f, 4f); lineTo(21f, 12f); lineTo(13f, 20f); lineTo(9f, 20f); close()
-                    }
-                    drawPath(eraser, color, style = s)
-                    line(8f, 9f, 16f, 17f); line(13f, 20f, 22f, 20f)
-                }
-                "star"->{val p=Path().apply { moveTo(12f,1f);lineTo(15f,9f);lineTo(23f,12f);lineTo(15f,15f);lineTo(12f,23f);lineTo(9f,15f);lineTo(1f,12f);lineTo(9f,9f);close() };drawPath(p,color,style=s)}
-                "trash" -> {
-                    line(4f, 6f, 20f, 6f); line(9f, 3f, 15f, 3f)
-                    line(6f, 6f, 7f, 21f); line(7f, 21f, 17f, 21f); line(17f, 21f, 18f, 6f)
-                    line(10f, 9f, 10f, 17f); line(14f, 9f, 14f, 17f)
-                }
-                "bookmark"->{val p=Path().apply { moveTo(6f,2f);lineTo(18f,2f);lineTo(18f,22f);lineTo(12f,17f);lineTo(6f,22f);close() };drawPath(p,color,style=s)}
-                else->{drawCircle(color,8f,Offset(12f,12f),style=s);line(7f,12f,17f,12f)}
-            }
-        }
-    }
-}
 @Composable internal fun HubIcon(
     kind: String, label: String, onClick: () -> Unit, selected: Boolean = false, glyphSize: Dp = 20.dp,
     accessibilityState: String? = null, color: Color = HubPalette.Ink, enabled: Boolean = true, badgeCount: Int = 0,
@@ -288,7 +80,7 @@ internal fun foundMaterials(n:Int):String=(if(n%10==1&&n%100!=11)"Найден "
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.size(36.dp).background(fill, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Glyph(kind, tint, glyphSize)
+            Glyph(kind, tint, glyphSize, active = selected)
         }
         if (badgeCount > 0) Box(
             Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 2.dp).testTag("active-filter-count")
@@ -541,7 +333,7 @@ internal fun LibraryCatalog(
                     }
                     CatalogLayoutBar(columns, feedView, onLayoutSelect)
                     Box {
-                        CatalogBareIcon("tune", "Фильтры", active = activeFilterCount > 0,
+                        CatalogBareIcon("filter", "Фильтры", active = activeFilterCount > 0,
                             width = 40.dp, height = 40.dp, onClick = onFilters)
                         if (activeFilterCount > 0) Text(activeFilterCount.toString(),
                             Modifier.align(Alignment.TopEnd).padding(top = 3.dp).testTag("active-filter-count")
@@ -1298,11 +1090,11 @@ internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
                                     }
                                 } else {
                                     Box(Modifier.size(39.dp, 26.dp).background(fill, RoundedCornerShape(12.dp)),
-                                        contentAlignment = Alignment.Center) { Glyph(icon, tint, 21.dp) }
+                                        contentAlignment = Alignment.Center) { Glyph(icon, tint, 21.dp, active = active) }
                                 }
-                                if (!primary) {
+                                if (!primary || largeText) {
                                     BasicText(label, style = HubType.Navigation.copy(
-                                        color = tint, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                                        color = if (primary) HubPalette.Accent else tint, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
                                         maxLines = if (split) 2 else 1,
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 1.dp),
                                         overflow = TextOverflow.Ellipsis,

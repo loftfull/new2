@@ -184,9 +184,8 @@ class RecoveryPlaybackTest {
                 .getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current ?: -1f
             kotlin.math.abs(current - expected.toFloat()) < 1000f
         }
-        compose.onNodeWithContentDescription("Скорость и настройки видео").performClick()
-        compose.onNodeWithText("Настройки видео").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Закрыть настройки видео").performClick()
+        compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
+        compose.onNodeWithText("1.5×").assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("Развернуть видео").performClick()
         compose.runOnIdle {
             assertTrue("Position was $fullscreenPosition, expected $expected", kotlin.math.abs(fullscreenPosition - expected) < 1000)

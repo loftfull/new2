@@ -37,7 +37,7 @@ class FullscreenSwipeCommitTest {
         var switches = 0
 
         try {
-            compose.setContent { FullMedia(entry, store, null, {}, {}, { _, _ -> }, onNextMaterial = { switches++ }) }
+            compose.setContent { FullMedia(entry, store, null, {}, { _, _ -> }, onNextMaterial = { switches++ }) }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("fullscreen-photo").fetchSemanticsNodes().isNotEmpty() }
             val viewer = compose.onNodeWithTag("fullscreen-media")
             val distance = with(compose.density) { 90.dp.toPx() }
@@ -98,7 +98,7 @@ class FullscreenSwipeCommitTest {
             .put("attachments", JSONArray().put(photo).put(video)))
 
         try {
-            compose.setContent { FullMedia(entry, store, null, {}, {}, { _, _ -> }, playingAllowed = false) }
+            compose.setContent { FullMedia(entry, store, null, {}, { _, _ -> }, playingAllowed = false) }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("fullscreen-photo").fetchSemanticsNodes().isNotEmpty() }
             val photoNode = compose.onNodeWithTag("fullscreen-photo")
             val beforeDrag = photoNode.fetchSemanticsNode().boundsInRoot

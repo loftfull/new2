@@ -64,10 +64,10 @@ class VideoPlayerInteractionTest {
             compose.onNodeWithTag("media-play-mark").assertDoesNotExist()
             compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
             compose.onNodeWithTag("video-progress").assertExists()
-            compose.onNodeWithContentDescription("Скорость и настройки видео").performClick()
-            compose.onNodeWithText("Настройки видео").assertIsDisplayed()
-            compose.onNodeWithContentDescription("На весь экран").assertDoesNotExist()
-            compose.onNodeWithContentDescription("Закрыть настройки видео").performClick()
+            compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
+            compose.onNodeWithText("1.5×").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Развернуть видео").assertIsDisplayed()
+            compose.onNodeWithText("1.5×").performClick()
             compose.onNodeWithContentDescription("Развернуть видео").performClick()
             compose.runOnIdle { assertTrue(opened) }
         } finally { file.delete() }
@@ -107,13 +107,12 @@ class VideoPlayerInteractionTest {
             compose.onNodeWithContentDescription("Развернуть видео").assertDoesNotExist()
             compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed()
             compose.onNodeWithContentDescription("Отключить повтор").assertIsDisplayed()
-            val settings = compose.onNodeWithContentDescription("Скорость и настройки видео")
+            val settings = compose.onNodeWithContentDescription("Скорость воспроизведения")
             settings.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1.5×"))
             compose.onNodeWithContentDescription("Включить звук").performClick()
             settings.performClick()
             compose.onNodeWithText("0.75×").performClick()
-            compose.onNodeWithText("Отключить повтор видео").performClick()
-            compose.onNodeWithContentDescription("Закрыть настройки видео").performClick()
+            compose.onNodeWithContentDescription("Отключить повтор").performClick()
             compose.onNodeWithContentDescription("Вернуть обычный вид").performTouchInput { click() }
             compose.runOnIdle { assertEquals(VideoPlayback(1_250, false, speed = .75f), returned) }
             compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
@@ -153,7 +152,7 @@ class VideoPlayerInteractionTest {
             compose.setContent {
                 Column {
                     DetailMedia(entry, store, listOf(photo, video), false, null, {}, 440, playerEligible = true,
-                        onFull = { _, _ -> }, onTools = {}, onEdit = {}, onScan = {}, onFrame = { _, _ -> })
+                        onFull = { _, _ -> }, onEdit = {}, onScan = {}, onFrame = { _, _ -> })
                     Text("Текст после видео", Modifier.testTag("after-inline-media"))
                 }
             }
@@ -236,7 +235,7 @@ class VideoPlayerInteractionTest {
                 .put("attachments", org.json.JSONArray(listOf(video, photo))))
             var returned: VideoPlayback? = null
             compose.setContent {
-                FullMedia(entry, store, video.text("id"), {}, {}, { _, _ -> }, playingAllowed = false,
+                FullMedia(entry, store, video.text("id"), {}, { _, _ -> }, playingAllowed = false,
                     initialPlayback = VideoPlayback(2_000, false, muted = true, speed = 1.5f, repeat = true),
                     onPlaybackReturn = { asset, state ->
                         if (asset.text("id") == video.text("id")) returned = state
@@ -262,7 +261,7 @@ class VideoPlayerInteractionTest {
             var returned: Pair<String, VideoPlayback>? = null
             val tester = StateRestorationTester(compose)
             tester.setContent {
-                FullMedia(entry, store, "clip-0", {}, {}, { _, _ -> }, playingAllowed = false,
+                FullMedia(entry, store, "clip-0", {}, { _, _ -> }, playingAllowed = false,
                     initialPlayback = VideoPlayback(2_000, false, muted = true, speed = 1.5f, repeat = true),
                     onPlaybackReturn = { asset, state -> returned = asset.text("id") to state })
             }
@@ -302,7 +301,7 @@ class VideoPlayerInteractionTest {
                 compose.onNodeWithTag("video-controls").assertIsDisplayed()
                 badge.assertDoesNotExist()
                 assertEquals(originalBounds, picture.getUnclippedBoundsInRoot())
-                listOf("Выключить звук", "Сохранить кадр", "Отключить повтор", "Развернуть видео", "Скорость и настройки видео")
+                listOf("Выключить звук", "Сохранить кадр", "Отключить повтор", "Развернуть видео", "Скорость воспроизведения")
                     .forEach { compose.onNodeWithContentDescription(it).assertIsDisplayed() }
                 compose.onNodeWithTag("video-progress").assertIsDisplayed()
                 val corner = compose.onNodeWithTag("video-screen-mode").getUnclippedBoundsInRoot()
@@ -314,6 +313,71 @@ class VideoPlayerInteractionTest {
                 videoFile.delete()
             }
         }
+    }
+
+    @Test fun cinemaRevealsControlsOutsideTheVideoAndAllowsChangingTheBackdrop() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = File.createTempFile("cinema-player", ".mp4", context.cacheDir)
+        try {
+            var closed = false
+            compose.setContent {
+                var background by remember { mutableStateOf(ViewerBackground.Cinema) }
+                MediaPlayer(file, Modifier.fillMaxWidth().height(500.dp), playingAllowed = false,
+                    fullscreen = true, onCollapse = { closed = true }, onFrame = {},
+                    videoBackground = background, onBackground = { background = it }, expectedAspect = 16f / 9f)
+            }
+            val picture = compose.onNodeWithTag("video-picture")
+            val frame = compose.onNodeWithTag("video-visible-frame")
+            val touch = compose.onNodeWithTag("video-touch-surface")
+            val top = compose.onNodeWithTag("video-top-controls")
+            val bottom = compose.onNodeWithTag("video-controls")
+            top.assertDoesNotExist()
+            bottom.assertDoesNotExist()
+            assertTrue(frame.getUnclippedBoundsInRoot().top > picture.getUnclippedBoundsInRoot().top)
+            touch.performTouchInput { click(Offset(center.x, 12f)) }
+            compose.mainClock.advanceTimeBy(600)
+            assertTrue(top.getUnclippedBoundsInRoot().bottom <= frame.getUnclippedBoundsInRoot().top)
+            assertTrue(bottom.getUnclippedBoundsInRoot().top >= frame.getUnclippedBoundsInRoot().bottom)
+            compose.onNodeWithTag("video-type-badge", useUnmergedTree = true).assertDoesNotExist()
+            touch.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Воспроизведение"))
+            compose.onNodeWithContentDescription("Фон просмотра").performClick()
+            compose.onNodeWithText("Графит").performScrollTo().performClick()
+            compose.onNodeWithText("Кинотеатр").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Заполнить экран видео").performClick()
+            compose.onNodeWithContentDescription("Показать видео целиком").performClick()
+            compose.onNodeWithContentDescription("Вернуть обычный вид").performClick()
+            compose.runOnIdle { assertTrue(closed) }
+        } finally { file.delete() }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "ru-rRU-w640dp-h320dp-land-xhdpi")
+    fun landscapeControlsLeaveVideoSpaceWhileChoosingSpeedOrBackdrop() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = File.createTempFile("landscape-cinema", ".mp4", context.cacheDir)
+        try {
+            compose.setContent {
+                MediaPlayer(file, Modifier.fillMaxWidth().height(320.dp), playingAllowed = false,
+                    fullscreen = true, resume = VideoPlayback(0, false), onCollapse = {},
+                    videoBackground = ViewerBackground.Cinema, onBackground = {}, expectedAspect = 9f / 16f)
+            }
+            fun assertPreviewFitsBetweenPanels() {
+                val top = compose.onNodeWithTag("video-top-controls").getUnclippedBoundsInRoot()
+                val frame = compose.onNodeWithTag("video-visible-frame").getUnclippedBoundsInRoot()
+                val bottom = compose.onNodeWithTag("video-controls").getUnclippedBoundsInRoot()
+                assertTrue(top.bottom <= frame.top)
+                assertTrue(bottom.top >= frame.bottom)
+                assertTrue(frame.bottom - frame.top >= 120.dp)
+            }
+            assertPreviewFitsBetweenPanels()
+            compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
+            assertPreviewFitsBetweenPanels()
+            compose.onNodeWithContentDescription("Фон просмотра").performClick()
+            compose.onNodeWithText("Графит").assertIsDisplayed()
+            assertPreviewFitsBetweenPanels()
+            val portrait = videoGestureBounds(VideoViewport(1f, 0f, 0f), 1f, 180f, 320f, 640f, 320f)
+            assertTrue(portrait.contains(Offset(234f, 160f)))
+            assertFalse(portrait.contains(Offset(12f, 160f)))
+        } finally { file.delete() }
     }
 
     @Test fun zoomAndPanCannotMoveVideoOutsideTheViewportOrExceedFiveTimes() {

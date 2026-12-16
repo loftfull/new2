@@ -40,6 +40,8 @@ internal fun LibraryEntry.localReelVideo(store: LibraryStore): JSONObject? = con
     resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
     onPlaybackEnd: ((String, JSONObject, VideoPlayback) -> Unit)? = null,
     onFrame: (LibraryEntry, org.json.JSONObject, Long) -> Unit = { _, _, _ -> },
+    onSave: ((JSONObject) -> Unit)? = null,
+    onShare: ((JSONObject) -> Unit)? = null,
     onRetry: ((String) -> Unit)? = null,
     onOpenSource: ((String) -> Unit)? = null,
 ) {
@@ -70,7 +72,6 @@ internal fun LibraryEntry.localReelVideo(store: LibraryStore): JSONObject? = con
                             val playbackKey = videoPlaybackKey(entry.id, asset)
                             val resumed = resumedPlayback[playbackKey]
                             MediaPlayer(clip, Modifier.fillMaxSize(), loop = true, playingAllowed = !pager.isScrollInProgress,
-                                fullscreen = true,
                                 initialMs = positions[playbackKey] ?: 0, resume = resumed,
                                 onPlaybackEnd = { onPlaybackEnd?.invoke(entry.id, asset, it) },
                                 onPosition = { time ->
@@ -79,12 +80,12 @@ internal fun LibraryEntry.localReelVideo(store: LibraryStore): JSONObject? = con
                                 onZoom = { videoZoom = it },
                                 backdrop = mediaBackdrop.bottom, poster = cover, posterFraming = poster?.let(entry::imageFraming),
                                 description = entry.readerTitle,
-                                inlineBadge = { CompactVideoBadge(reel = true, duration) },
+                                reelPreview = true, reelsDuration = duration,
+                                onSaveVideo = onSave?.let { save -> { save(asset) } },
+                                onShareVideo = onShare?.let { share -> { share(asset) } },
                                 onFull = { onFullscreen(entry.id, asset, it) }, onFrame = { onFrame(entry, asset, it) },
-                                videoOptions = { close ->
-                                    Text("Фон Reels", Modifier.padding(horizontal = 16.dp), color = HubPalette.Muted, fontSize = 12.sp)
-                                    BackgroundOptions(background) { selectBackground(it); close() }
-                                })
+                                expectedAspect = assetAspectRatio(asset),
+                                videoBackground = background, onBackground = selectBackground)
                         }
                     } else if (cover != null || clip != null) {
                         LocalPicture(cover, entry.readerTitle, Modifier.fillMaxSize(), fit = true, target = 1600, videoFile = clip,

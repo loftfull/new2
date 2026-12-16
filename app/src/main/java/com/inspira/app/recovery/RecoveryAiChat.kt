@@ -156,7 +156,7 @@ internal fun RecoveryAiChat(
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("AI", Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold)
             if (turns.isNotEmpty()) HubIcon("add", "Новый диалог", { clear = true }, enabled = !busy)
-            HubIcon("tune", "Настройки AI", { settings = true }, enabled = !busy)
+            HubIcon("settings", "Настройки AI", { settings = true }, enabled = !busy)
         }
         Surface(
             onClick = { settings = true },
@@ -199,7 +199,7 @@ internal fun RecoveryAiChat(
                             Column(Modifier.padding(start = 12.dp, top = 9.dp, end = 12.dp, bottom = 5.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text("Ответ AI", Modifier.weight(1f), color = HubPalette.Accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    HubIcon("clipboard", "Копировать ответ", {
+                                    HubIcon("copy", "Копировать ответ", {
                                         app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Ответ AI", turn.answer))
                                     })
                                 }

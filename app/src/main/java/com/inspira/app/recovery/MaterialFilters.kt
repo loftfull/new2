@@ -126,7 +126,7 @@ internal fun MaterialFiltersSheet(
                                                 }.semantics { selected = marked }.padding(vertical = 5.dp, horizontal = 2.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                                                 val foreground = if (marked) Color.White else HubPalette.Accent
-                                                Glyph(filterChoiceIcons[format] ?: "video", foreground, 20.dp)
+                                                Glyph(filterChoiceIcons[format] ?: "video", foreground, 20.dp, active = marked)
                                                 Text(format, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium,
                                                     textAlign = TextAlign.Center, color = if (marked) Color.White else HubPalette.Ink)
                                                 Text((totals[format] ?: 0).toString(), Modifier.testTag("filter-count-$format"), fontSize = 10.sp, lineHeight = 12.sp,
