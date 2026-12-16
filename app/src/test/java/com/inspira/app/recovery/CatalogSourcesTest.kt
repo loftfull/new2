@@ -74,6 +74,22 @@ class CatalogSourcesTest {
             orderedCatalogSources(catalogSources(emptyList()) + CatalogSource("web:removed.example", 0)).map { it.key })
     }
 
+    @Test fun sourceSelectionIsAnInclusiveUnionAndAllClearsIt() {
+        val site = material("https://a.example/story")
+        val instagram = material("https://instagram.com/p/Post/")
+        val files = material("")
+        val entries = listOf(site, instagram, files)
+        var selection = emptyList<String>()
+        listOf("Internet", "web:a.example", "Instagram").forEach { selection = toggleCatalogSource(selection, it) }
+        assertEquals(listOf(site, instagram), entries.filter { matchesSelectedCatalogSources(it, selection) })
+        selection = toggleCatalogSource(selection, "Internet")
+        assertEquals(listOf(site, instagram), entries.filter { matchesSelectedCatalogSources(it, selection) })
+        selection = toggleCatalogSource(selection, "web:a.example")
+        assertEquals(listOf(instagram), entries.filter { matchesSelectedCatalogSources(it, selection) })
+        selection = toggleCatalogSource(selection, ALL_CATALOG_SOURCES)
+        assertEquals(entries, entries.filter { matchesSelectedCatalogSources(it, selection) })
+    }
+
     @Test fun newDomainAppearsAndCanBeSelectedWhileItsPostsReorderTheRow() {
         var posts by mutableStateOf(listOf(material("https://a.example/a"), material("https://a.example/b")))
         var active by mutableStateOf(ALL_CATALOG_SOURCES)

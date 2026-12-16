@@ -43,6 +43,9 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal val SourceIconShape.badgeShape
+    get() = if (this == SourceIconShape.ROUND) CircleShape else RoundedCornerShape(22)
+
 internal enum class SourceBrand { Instagram, YouTube, Telegram, Pinterest, VC, VK, X }
 
 internal fun sourceBrand(key: String, url: String? = null): SourceBrand? {
@@ -112,7 +115,7 @@ internal fun SourceIcon(key: String, modifier: Modifier = Modifier.size(16.dp), 
 @Composable
 private fun SourceBadgeArtwork(key: String, brand: SourceBrand?, cached: File?, monochrome: Boolean, shape: SourceIconShape) {
     val round = shape == SourceIconShape.ROUND
-    val outline = if (round) CircleShape else RoundedCornerShape(22)
+    val outline = shape.badgeShape
     val background = when {
         monochrome && brand != null -> Color.Black
         brand == SourceBrand.Instagram -> Color(0xFFE94677)
