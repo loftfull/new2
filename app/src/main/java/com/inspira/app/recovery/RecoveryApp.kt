@@ -104,7 +104,8 @@ private fun RecoveryLibrary(
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
     var initialFullscreenPlayback by rememberSaveable { mutableStateOf<VideoPlayback?>(null) }
     val reelsFullscreenPlayback = rememberVideoPlaybackHistory()
-    var source by rememberSaveable{mutableStateOf(ALL_CATALOG_SOURCES)};var topic by rememberSaveable{mutableStateOf<String?>(null)}
+    var selectedSources by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var topic by rememberSaveable{mutableStateOf<String?>(null)}
     var materialFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
     var editingSection by rememberSaveable { mutableStateOf<String?>(null) }
     var buildingCarousel by rememberSaveable { mutableStateOf(false) }
@@ -235,7 +236,7 @@ private fun RecoveryLibrary(
     var catalogBottomPadding by remember { mutableStateOf(0.dp) }
     var selectedFromCatalog by rememberSaveable { mutableStateOf(false) }
     fun resetCatalog() {
-        source = ALL_CATALOG_SOURCES
+        selectedSources = emptyList()
         topic = null
         materialFilters = MaterialFilters()
         query = ""
@@ -352,9 +353,9 @@ private fun RecoveryLibrary(
             addOpen = true
         }
     }
-    val filterScope = remember(catalogEntries, source, topic, normalizedQuery, matches, favoritesOnly) {
+    val filterScope = remember(catalogEntries, selectedSources, topic, normalizedQuery, matches, favoritesOnly) {
         catalogEntries.filter { entry ->
-            matchesCatalogSource(entry, source) &&
+            matchesSelectedCatalogSources(entry, selectedSources) &&
                 (topic == null || entry.topic == topic) &&
                 (normalizedQuery.isEmpty() || matches?.contains(entry.id) == true) &&
                 (!favoritesOnly || entry.favorite)
@@ -602,10 +603,10 @@ private fun RecoveryLibrary(
     fun CatalogScreen() {
         stateHolder.SaveableStateProvider("catalog") {
             val contextName = "Избранное".takeIf { favoritesOnly }
-            LibraryCatalog(catalogEntries, visible, store, source, topic, columns, feedView, materialFilters,
+            LibraryCatalog(catalogEntries, visible, store, selectedSources, topic, columns, feedView, materialFilters,
                 contextName, query, "$query|$favoritesOnly|$saveRevision", filtering, filterError,
                 onAdd = { addOpen = true }, onOpenSettings = ::openSettings,
-                onSource = { source = it }, onTopic = {
+                onSource = { selectedSources = toggleCatalogSource(selectedSources, it) }, onTopic = {
                     topic = if (topic == it) null else it
                     materialFilters = materialFilters.copy(section = null)
                 },
@@ -1079,7 +1080,7 @@ private fun RecoveryLibrary(
                 MaterialFiltersSheet(
                     filterDraft,
                     scopeLabel = listOfNotNull(topic?.let { topicLabels[it] ?: if (it == "Без темы") "Входящие" else it },
-                        catalogSourceLabel(source).takeIf { source != ALL_CATALOG_SOURCES },
+                        selectedSources.takeIf { it.isNotEmpty() }?.joinToString(", ", transform = ::catalogSourceLabel),
                         "Избранное".takeIf { favoritesOnly },
                         normalizedQuery.takeIf(String::isNotBlank)?.let { "«$it»" },
                     ).joinToString(" · "),

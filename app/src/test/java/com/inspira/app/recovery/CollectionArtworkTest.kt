@@ -131,7 +131,7 @@ class CollectionArtworkTest {
         }
         compose.setContent {
             LibraryCatalog(
-                all, all, store, source = ALL_CATALOG_SOURCES, topic = null, columns = 2, feedView = false,
+                all, all, store, selectedSources = emptyList(), topic = null, columns = 2, feedView = false,
                 filters = MaterialFilters(), collectionName = null, query = "", filterToken = "",
                 filtering = false, filterError = null, onAdd = {},
                 onSource = {}, onTopic = {}, onFilters = {}, onOpen = {},

@@ -5,6 +5,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,15 +27,18 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -178,7 +183,7 @@ internal fun LibraryCatalog(
     all: List<LibraryEntry>,
     visible: List<LibraryEntry>,
     store: LibraryStore,
-    source: String,
+    selectedSources: List<String>,
     topic: String?,
     columns: Int,
     feedView: Boolean,
@@ -224,9 +229,9 @@ internal fun LibraryCatalog(
     var sourceMenu by rememberSaveable { mutableStateOf(false) }
     var topicsOpen by rememberSaveable { mutableStateOf(false) }
     var sourcesOpen by rememberSaveable { mutableStateOf(false) }
-    val sources = remember(all, source) {
+    val sources = remember(all, selectedSources) {
         val ranked = catalogSources(all)
-        if (ranked.none { it.key == source }) ranked + CatalogSource(source, 0) else ranked
+        ranked + selectedSources.filter { key -> ranked.none { it.key == key } }.map { CatalogSource(it, 0) }
     }
     val grid = rememberLazyGridState()
     val androidContext = androidx.compose.ui.platform.LocalContext.current
@@ -262,11 +267,11 @@ internal fun LibraryCatalog(
     }
     val activeFilterCount = filters.formats.count { it in materialFormats } + filters.tags.size + filters.notes.distinct().size +
         listOf(filters.from != null || filters.to != null, filters.oldestFirst,
-            topic != null, topicSection != null, source != ALL_CATALOG_SOURCES,
+            topic != null, topicSection != null, selectedSources.isNotEmpty(),
             collectionName != null, query.isNotBlank()).count { it }
     val fontScale = LocalDensity.current.fontScale
     val layoutColumns = if (fontScale >= 1.5f || feedView) 1 else columns
-    val fingerprint = listOf(source, topic, topicSection, filters, feedView, layoutColumns, filterToken).toString()
+    val fingerprint = listOf(selectedSources.sorted(), topic, topicSection, filters, filterToken).toString()
     var previous by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(fingerprint) }
     LaunchedEffect(fingerprint) {
         if (previous != fingerprint) {
@@ -274,11 +279,31 @@ internal fun LibraryCatalog(
             previous = fingerprint
         }
     }
+    val density = when {
+        feedView -> CatalogDensity.Feed
+        columns == 2 -> CatalogDensity.TwoColumns
+        columns == 3 -> CatalogDensity.ThreeColumns
+        else -> null
+    }
+    val densityStep by rememberUpdatedState<(Boolean) -> Unit> { denser ->
+        val next = density?.step(denser) ?: if (denser) CatalogDensity.TwoColumns else CatalogDensity.Feed
+        if (next != density) onLayoutSelect(next.columns, next.feed)
+    }
     Column(Modifier.fillMaxSize().background(catalogPage).testTag("unified-catalog")) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(layoutColumns),
             state = grid,
-            modifier = Modifier.weight(1f).testTag("material-grid"),
+            modifier = Modifier.weight(1f).testTag("material-grid")
+                .catalogDensityGesture(fontScale < 1.5f && !filtering && visible.isNotEmpty(), isOnMaterial = { point ->
+                    val items = grid.layoutInfo.visibleItemsInfo
+                    val overlay = items.firstOrNull { it.key == "catalog-controls" }
+                    val insideControls = overlay != null &&
+                        point.y >= overlay.offset.y && point.y < overlay.offset.y + overlay.size.height
+                    !insideControls && items.any { item ->
+                        item.index >= 2 && point.x >= item.offset.x && point.x < item.offset.x + item.size.width &&
+                            point.y >= item.offset.y && point.y < item.offset.y + item.size.height
+                    }
+                }, onStep = { densityStep(it) }),
             contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -310,7 +335,7 @@ internal fun LibraryCatalog(
                     }
                     TopicRails(topicGroups, all.size, topic, manualIcons, illustratedTopics, topicCovers, illustratedOverrides, topicPhotos, topicLabels, onTopic,
                         onEditIcon = ::editCover)
-                    CatalogSourcesHeader(sources, source, sourceDisplayMode, sourceIconShape, menuOpen = sourceMenu,
+                    CatalogSourcesHeader(sources, selectedSources, sourceDisplayMode, sourceIconShape, menuOpen = sourceMenu,
                         onMenuOpen = { sourceMenu = it }, onAll = { sourceMenu = false; sourcesOpen = true },
                         onSourceSettings = { sourceMenu = false; onSourceSettings() }, onSource = onSource)
                 }
@@ -384,12 +409,11 @@ internal fun LibraryCatalog(
     }
     if (sourcesOpen) CatalogIndexSheet("Источники", "Все источники",
         sources.filter { it.key != ALL_CATALOG_SOURCES }.map { it.key to it.count },
-        source.takeUnless { it == ALL_CATALOG_SOURCES },
+        selected = null, selectedKeys = selectedSources,
         onClose = { sourcesOpen = false }, labelFor = ::catalogSourceLabel,
         allCount = all.size, leading = { key ->
             SourceIcon(key ?: ALL_CATALOG_SOURCES, Modifier.size(HubDimensions.SourceBadge), monochrome = false, shape = sourceIconShape)
         }) { name ->
-        sourcesOpen = false
         onSource(name ?: ALL_CATALOG_SOURCES)
     }
     iconTopic?.let { name ->
@@ -428,7 +452,7 @@ internal fun LibraryCatalog(
 @Composable
 private fun CatalogSourcesHeader(
     sources: List<CatalogSource>,
-    selected: String,
+    selected: List<String>,
     mode: SourceDisplayMode,
     iconShape: SourceIconShape,
     menuOpen: Boolean,
@@ -464,7 +488,7 @@ private fun CatalogSourcesHeader(
     val mode = SourceDisplayMode.valueOf(modeName)
     var iconShape by rememberSaveable { mutableStateOf(preferences.shape) }
     var settings by rememberSaveable { mutableStateOf(false) }
-    CatalogSourceRail(sources, selectedSource, mode, iconShape, { settings = true }, onSource)
+    CatalogSourceRail(sources, listOf(selectedSource), mode, iconShape, { settings = true }, onSource)
     if (settings) CatalogSourceAppearanceSheet(mode, iconShape, { settings = false }, onShape = {
         iconShape = it
         preferences.shape = it
@@ -475,7 +499,7 @@ private fun CatalogSourcesHeader(
 }
 
 @Composable private fun CatalogSourceRail(
-    sources: List<CatalogSource>, selectedSource: String, mode: SourceDisplayMode, iconShape: SourceIconShape,
+    sources: List<CatalogSource>, selectedSources: List<String>, mode: SourceDisplayMode, iconShape: SourceIconShape,
     onSettings: () -> Unit, onSource: (String) -> Unit,
     tiles: Boolean = false,
 ) {
@@ -483,8 +507,9 @@ private fun CatalogSourcesHeader(
     val rail = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Reflowing labels or reranking sources can move the active tab outside the viewport.
-    val activeIndex = ordered.indexOfFirst { it.key == selectedSource }
-    LaunchedEffect(mode, activeIndex, selectedSource) {
+    val mostRecent = selectedSources.lastOrNull() ?: ALL_CATALOG_SOURCES
+    val activeIndex = ordered.indexOfFirst { it.key == mostRecent }
+    LaunchedEffect(mode, activeIndex, mostRecent) {
         if (activeIndex >= 0) {
             withFrameNanos { }
             val layout = rail.layoutInfo
@@ -499,12 +524,15 @@ private fun CatalogSourcesHeader(
             maxWidth / visibleSlots
         } else null
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LazyRow(Modifier.weight(1f).selectableGroup().testTag("catalog-source-rail"), state = rail,
+            LazyRow(Modifier.weight(1f).then(if (tiles) Modifier else Modifier.selectableGroup()).testTag("catalog-source-rail"), state = rail,
                 contentPadding = PaddingValues(0.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (tiles) 0.dp else 5.dp)) {
                 items(ordered, key = { it.key }) { source ->
-                    val active = selectedSource == source.key
-                    val label = catalogSourceLabel(source.key)
+                    val allSources = source.key == ALL_CATALOG_SOURCES
+                    val active = source.key in selectedSources || allSources && selectedSources.isEmpty()
+                    val label = if (tiles && allSources) "Все источники" else catalogSourceLabel(source.key)
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
                     var tooltip by remember(source.key) { mutableStateOf(false) }
                     val tooltipGap = with(LocalDensity.current) { 6.dp.roundToPx() }
                     val tooltipPosition = remember(tooltipGap) {
@@ -517,29 +545,35 @@ private fun CatalogSourcesHeader(
                     }
                     LaunchedEffect(tooltip) { if (tooltip) { kotlinx.coroutines.delay(2200); tooltip = false } }
                     Box {
-                        val allSources = source.key == ALL_CATALOG_SOURCES
                         Box(
                             Modifier.then(if (iconSlot != null) Modifier.width(iconSlot) else Modifier)
                                 .sizeIn(minWidth = HubDimensions.TouchTarget, minHeight = HubDimensions.TouchTarget,
                                 maxWidth = if (tiles) 162.dp else 200.dp)
-                                .combinedClickable(role = Role.Tab, onClick = { onSource(source.key) },
+                                .combinedClickable(interactionSource = interaction, indication = null,
+                                    role = if (tiles) Role.Button else Role.Tab, onClick = { onSource(source.key) },
                                     onLongClickLabel = "Показать название источника", onLongClick = { tooltip = true })
                                 .semantics { selected = active; stateDescription = materialCount(source.count); contentDescription = label }
                                 .testTag("catalog-source-${source.key}").padding(horizontal = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
+                            val namesOnly = tiles && !allSources && mode == SourceDisplayMode.NAMES
                             Row(horizontalArrangement = Arrangement.spacedBy(if (tiles) 4.dp else 6.dp),
+                                modifier = if (namesOnly) Modifier
+                                    .sourceButtonSurface(RoundedCornerShape(18.dp), active, pressed)
+                                    .heightIn(min = 32.dp).padding(horizontal = 8.dp) else Modifier,
                                 verticalAlignment = Alignment.CenterVertically) {
                                 if ((tiles && allSources) || mode != SourceDisplayMode.NAMES) {
-                                    SourceIcon(source.key, Modifier.size(HubDimensions.SourceBadge), monochrome = false, shape = iconShape)
+                                    if (tiles) CatalogSourceButton(source.key, iconShape, active, pressed)
+                                    else SourceIcon(source.key, Modifier.size(HubDimensions.SourceBadge), monochrome = false, shape = iconShape)
                                 }
                                 if ((!tiles || !allSources) && mode != SourceDisplayMode.ICONS) Text(label,
                                     fontSize = if (tiles) 11.sp else 13.sp, lineHeight = if (tiles) 14.sp else 16.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (active) HubPalette.Accent else HubPalette.Ink,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (namesOnly && active) Glyph("check", HubPalette.Accent, 12.dp)
                             }
-                            if (active) Box(Modifier.align(Alignment.BottomCenter)
+                            if (active && !tiles) Box(Modifier.align(Alignment.BottomCenter)
                                 .padding(bottom = 5.dp).size(20.dp, 2.dp)
                                 .background(HubPalette.Accent, RoundedCornerShape(1.dp)).testTag("source-selected-mark"))
                         }
@@ -568,6 +602,37 @@ private fun CatalogSourcesHeader(
             }, enabled = rail.canScrollForward, glyphSize = 14.dp)
         }
     }
+}
+
+@Composable
+private fun CatalogSourceButton(key: String, iconShape: SourceIconShape, active: Boolean, pressed: Boolean) {
+    val shape = if (iconShape == SourceIconShape.ROUND) CircleShape else RoundedCornerShape(11.dp)
+    val recessed = active || pressed
+    val shift by androidx.compose.animation.core.animateDpAsState(
+        if (recessed) .5.dp else 0.dp, tween(SelectionMotionMs), label = "Source press",
+    )
+    Box(Modifier.size(38.dp).sourceButtonSurface(shape, active, pressed), contentAlignment = Alignment.Center) {
+        SourceIcon(key, Modifier.offset(y = shift).size(HubDimensions.SourceBadge), monochrome = false, shape = iconShape)
+        if (active) Box(Modifier.align(Alignment.BottomEnd).offset(x = 1.dp, y = 1.dp).size(14.dp)
+            .background(HubPalette.Accent, CircleShape).border(1.dp, Color.White, CircleShape)
+            .testTag("source-selected-mark").clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+            Glyph("check", Color.White, 9.dp)
+        }
+    }
+}
+
+@Composable
+private fun Modifier.sourceButtonSurface(shape: androidx.compose.ui.graphics.Shape, active: Boolean, pressed: Boolean): Modifier {
+    val recessed = active || pressed
+    val top by animateColorAsState(
+        if (recessed) Color(0xFFD4E4F6) else Color.White, tween(SelectionMotionMs), label = "Source light",
+    )
+    val bottom by animateColorAsState(
+        if (recessed) Color(0xFFF2F7FC) else Color(0xFFE6EDF5), tween(SelectionMotionMs), label = "Source shade",
+    )
+    return shadow(if (recessed) 0.dp else 1.dp, shape)
+        .background(Brush.verticalGradient(listOf(top, bottom)), shape)
+        .border(if (active) 1.5.dp else 1.dp, if (active) HubPalette.Accent else Color.White, shape)
 }
 
 @Composable internal fun CatalogSourceAppearanceSheet(

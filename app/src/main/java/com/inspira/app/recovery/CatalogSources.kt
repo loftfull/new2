@@ -28,10 +28,24 @@ internal fun catalogSourceLabel(key: String): String = when (key) {
     else -> key.removePrefix(WEBSITE_PREFIX)
 }
 
-internal fun matchesCatalogSource(entry: LibraryEntry, key: String): Boolean = when (key) {
+internal fun matchesCatalogSource(entry: LibraryEntry, key: String): Boolean = matchesCatalogSourceKey(entry.catalogSourceKey(), key)
+
+private fun matchesCatalogSourceKey(source: String, key: String): Boolean = when (key) {
     ALL_CATALOG_SOURCES -> true
-    "Internet" -> isWebsiteSource(entry.catalogSourceKey())
-    else -> entry.catalogSourceKey() == key
+    "Internet" -> isWebsiteSource(source)
+    else -> source == key
+}
+
+internal fun matchesSelectedCatalogSources(entry: LibraryEntry, selection: List<String>): Boolean {
+    if (selection.isEmpty()) return true
+    val source = entry.catalogSourceKey()
+    return selection.any { matchesCatalogSourceKey(source, it) }
+}
+
+internal fun toggleCatalogSource(selection: List<String>, key: String): List<String> = when {
+    key == ALL_CATALOG_SOURCES -> emptyList()
+    key in selection -> selection - key
+    else -> selection + key
 }
 
 private fun isWebsiteSource(key: String): Boolean = key.startsWith(WEBSITE_PREFIX) || key == PINTEREST_SOURCE

@@ -144,6 +144,7 @@ internal fun CatalogIndexSheet(
     leading: @Composable (String?) -> Unit,
     onEdit: ((String) -> Unit)? = null,
     onCreate: (() -> Unit)? = null,
+    selectedKeys: List<String>? = null,
     onSelect: (String?) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -155,19 +156,26 @@ internal fun CatalogIndexSheet(
             val matching = choices.filter { (key, _) ->
                 key.contains(query.trim(), ignoreCase = true) || labelFor(key).contains(query.trim(), ignoreCase = true)
             }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp).selectableGroup(),
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp)
+                .then(if (selectedKeys == null) Modifier.selectableGroup() else Modifier),
                 contentPadding = PaddingValues(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (query.isBlank()) item {
-                    CatalogIndexRow(allLabel, allCount, selected == null, { leading(null) },
+                if (selectedKeys != null || query.isBlank()) item {
+                    CatalogIndexRow(allLabel, allCount, selectedKeys?.isEmpty() ?: (selected == null), { leading(null) },
+                        multiple = selectedKeys != null,
                         onEdit = onEdit?.let { edit -> { edit(ALL_TOPICS_COVER) } }) { onSelect(null) }
                 }
                 items(matching, key = { it.first }) { (key, count) ->
-                    CatalogIndexRow(labelFor(key), count, key == selected, { leading(key) },
+                    CatalogIndexRow(labelFor(key), count, selectedKeys?.contains(key) ?: (key == selected), { leading(key) },
+                        multiple = selectedKeys != null,
                         onEdit = onEdit?.let { edit -> { edit(key) } }) { onSelect(key) }
                 }
                 if (query.isNotBlank() && matching.isEmpty()) item {
                     Text("Ничего не найдено", Modifier.padding(12.dp), color = HubPalette.Muted)
                 }
+            }
+            if (selectedKeys != null) Button(onClick = onClose,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("catalog-sources-done")) {
+                Text("Готово")
             }
         }
     }
@@ -176,11 +184,12 @@ internal fun CatalogIndexSheet(
 @Composable
 private fun CatalogIndexRow(
     label: String, count: Int, active: Boolean, leading: @Composable () -> Unit,
-    onEdit: (() -> Unit)? = null, onClick: () -> Unit,
+    multiple: Boolean = false, onEdit: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(11.dp))
         .background(if (active) HubPalette.Soft else HubPalette.Surface.copy(alpha = .65f))
-        .selectable(active, role = Role.RadioButton, onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp),
+        .selectable(active, role = if (multiple) Role.Button else Role.RadioButton, onClick = onClick)
+        .padding(horizontal = 10.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { leading() }
         Column(Modifier.weight(1f)) {
