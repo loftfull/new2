@@ -139,6 +139,21 @@ class ReelImportReliabilityTest {
         assertNull(extractPageBytes(bytes, "text/html", reel, url.replace("VideoAsPost", "Different")).cover)
     }
 
+    @Test fun videoEmbedWithoutFileStillSavesItsCaptionAndAuthor() = runBlocking {
+        val url = "https://www.instagram.com/reel/CaptionOnly/"
+        val id = store.saveUrl(url)
+        applyImportedPage(store, store.find(id)!!, byteArrayOf(), "text/html", url,
+            getInstagramEmbed = {
+                InstagramPublicMedia("Автор", "Публичная подпись к ролику", "VIDEO", 1, emptyList())
+            }) { _, _ -> error("The embed does not expose a file") }
+        val saved = store.find(id)!!
+        assertEquals("PARTIAL", saved.state)
+        assertEquals("VIDEO", saved.web?.text("instagramKind"))
+        assertEquals("Автор", saved.readerTitle)
+        assertEquals("Публичная подпись к ролику", saved.readerBody)
+        assertTrue(saved.content.isEmpty())
+    }
+
     @Test fun postRouteCanRecoverVideoFromThePublicReelAlias() = runBlocking {
         val url = "https://www.instagram.com/p/VideoAsPost/"
         val source = "https://video.cdninstagram.com/clip.mp4"

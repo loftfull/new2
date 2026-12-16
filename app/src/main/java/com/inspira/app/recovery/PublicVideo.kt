@@ -31,15 +31,16 @@ internal fun installVerifiedMediaDownload(temp: File, mediaRoot: File): File {
     return target
 }
 
-internal fun LibraryEntry.expectsInstagramVideo(): Boolean {
+internal fun LibraryEntry.expectsInstagramVideo(allowRouteHint: Boolean = true): Boolean {
     val (route, shortcode) = instagramPostIdentity(url) ?: return false
-    if (route in setOf("reel", "tv")) return true
     val address = web?.text("requestedUrl").orEmpty().ifBlank { web?.text("resolvedUrl").orEmpty() }
-    val verifiedPostVideo = web?.text("instagramKind") == "VIDEO" &&
-        instagramPostIdentity(address)?.second == shortcode
+    val kind = web?.text("instagramKind").orEmpty().takeIf { instagramPostIdentity(address)?.second == shortcode }
     val publication = json.optJSONObject("publication")
     val legacyVideo = publication?.text("kind") == "VIDEO" && publication.text("shortcode") == shortcode
-    return verifiedPostVideo || legacyVideo
+    val confirmedVideo = kind == "VIDEO" && (allowRouteHint || web?.optBoolean("instagramVideoVerified") == true ||
+        web?.optJSONArray("readerBlocks")?.objects()?.any { it.text("kind") == "VIDEO" } == true)
+    return confirmedVideo || legacyVideo ||
+        (allowRouteHint && route in setOf("reel", "tv") && kind !in setOf("PHOTO", "CAROUSEL"))
 }
 
 /** Background-only migration predicate. Explicit cancellation/removal always wins over automatic repair. */

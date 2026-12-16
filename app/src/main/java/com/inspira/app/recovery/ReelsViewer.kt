@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 
-internal fun LibraryEntry.isReel(): Boolean = instagramPostIdentity(url)?.first == "reel"
+internal fun LibraryEntry.isReel(): Boolean = instagramPostIdentity(url)?.first == "reel" && expectsInstagramVideo()
 
 internal fun LibraryEntry.localReelVideo(store: LibraryStore): JSONObject? = content.firstOrNull {
     store.usableVideoFile(it) != null

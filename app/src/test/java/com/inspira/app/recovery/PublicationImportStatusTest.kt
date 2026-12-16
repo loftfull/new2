@@ -110,19 +110,35 @@ class PublicationImportStatusTest {
     @Test fun weakerInstagramResponseCannotReplaceAnOfflineCarouselWithOneSlide() = runBlocking {
         val url = "https://www.instagram.com/p/StillACarousel/"
         val id = store.saveUrl(url)
-        suspend fun save(count: Int) {
+        suspend fun save(count: Int, unavailable: Int? = null, refreshed: Boolean = false) {
             val media = InstagramPublicMedia("Author", "Caption", if (count > 1) "CAROUSEL" else "PHOTO", count,
-                (1..count).map { InstagramAsset("IMAGE", "https://scontent.cdninstagram.com/$it.jpg") })
+                (1..count).map { InstagramAsset("IMAGE", "https://scontent.cdninstagram.com/$it.jpg" +
+                    if (refreshed) "?token=changed" else "") })
             applyImportedPage(store, checkNotNull(store.find(id)), byteArrayOf(), "text/html", url,
                 getInstagramEmbed = { media }) { address, role ->
-                val temp = store.mediaRoot.resolve("instagram-slide").apply { writeText(address) }
+                val fileName = address.substringBefore('?').substringAfterLast('/')
+                if (fileName == "$unavailable.jpg") throw SocketTimeoutException()
+                val temp = store.mediaRoot.resolve("instagram-slide").apply { writeText(address.substringBefore('?')) }
                 val digest = installVerifiedMediaDownload(temp, store.mediaRoot).name
                 temp.delete()
-                JSONObject().put("id", address.substringAfterLast('/')).put("role", role)
+                JSONObject().put("id", fileName).put("role", role)
                     .put("mimeType", "image/jpeg").put("sha256", digest).put("originUrl", address)
             }
         }
+        save(3, unavailable = 3)
+        assertEquals("PARTIAL", store.find(id)?.state)
+        save(3, unavailable = 1, refreshed = true)
+        val recovered = checkNotNull(store.find(id))
+        assertEquals("READY", recovered.state)
+        assertEquals(listOf("1.jpg", "2.jpg", "3.jpg"), galleryAssets(recovered, null).map { it.text("id") })
         save(3)
+        store.setReaderBody(id, "Моя редакция подписи")
+        applyImportedPage(store, checkNotNull(store.find(id)), byteArrayOf(), "text/html", url) { _, _ ->
+            error("A blank response has no download URLs")
+        }
+        assertEquals("READY", store.find(id)?.state)
+        assertEquals("Моя редакция подписи", store.find(id)?.readerBody)
+        assertEquals(id, store.saveUrl("https://www.instagram.com/reel/StillACarousel/?igsh=test"))
         save(1)
         val saved = checkNotNull(store.find(id))
         assertEquals("READY", saved.state)
@@ -131,6 +147,11 @@ class PublicationImportStatusTest {
         assertEquals(listOf("1.jpg", "2.jpg", "3.jpg"), galleryAssets(saved, null).map { it.text("id") })
 
         assertTrue(checkNotNull(store.localFile(saved.content.last())).delete())
+        applyImportedPage(store, checkNotNull(store.find(id)), byteArrayOf(), "text/html", url) { _, _ ->
+            error("A blank response has no download URLs")
+        }
+        assertEquals("PARTIAL", store.find(id)?.state)
+        assertEquals("Сохранено медиа: 2 из 3.", store.find(id)?.error)
         save(1)
         assertEquals("PARTIAL", store.find(id)?.state)
         assertEquals("Сохранено медиа: 2 из 3.", store.find(id)?.error)
