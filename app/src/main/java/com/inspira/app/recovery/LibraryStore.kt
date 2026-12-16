@@ -93,6 +93,7 @@ internal data class LibraryEntry(val json: JSONObject) {
     val topic get():String {
         val raw=json.text("topic").ifBlank{"Без темы"}
         if (json.optBoolean("recoveryTopicEdited") || (raw != "Без темы" && !raw.startsWith("Из "))) return raw
+        if (json.optBoolean("recoveryInstagramTopic")) return json.text("recoveryAutoTopic").ifBlank { "Без темы" }
         val sourceTopic = web?.text("suggestedTopic").orEmpty().takeUnless { it.startsWith("Из ") || it == "Без темы" }
         return sourceTopic.orEmpty().ifBlank { json.text("recoveryAutoTopic") }.ifBlank { "Без темы" }
     }
@@ -210,6 +211,11 @@ internal class LibraryStore(
     private val topicAppearanceArchive by lazy { TopicAppearanceArchive(app, projectId, mediaRoot) }
     private val mutableTopicAppearanceRevision = MutableStateFlow(0)
     val topicAppearanceRevision = mutableTopicAppearanceRevision.asStateFlow()
+    fun instagramTopics(): Set<String> {
+        val named = topicCatalogPreferences(app, projectId).getStringSet("named-topics", emptySet()).orEmpty()
+        return catalogTopicGroups(entries.value.filterNot(LibraryEntry::collectionOnly), named.toList())
+            .mapNotNullTo(linkedSetOf()) { (label, _) -> label.takeUnless { it.isBlank() || it == "Без темы" } }
+    }
     private val mutable = MutableStateFlow<List<LibraryEntry>>(emptyList())
     val collections = MutableStateFlow<List<LibraryCollection>>(emptyList())
     val entries = mutable.asStateFlow()
@@ -1010,6 +1016,20 @@ internal class LibraryStore(
         return true
     }
 
+    @Synchronized fun refineInstagramTopic(
+        id: String, revision: Long?, captions: List<String>, visualText: List<String>, complete: Boolean,
+        media: Set<Pair<String, String>>,
+    ) {
+        val current = find(id) ?: return
+        if ((revision != null && current.importRevision != revision) || current.needsImport ||
+            current.json.optBoolean("recoveryTopicEdited") || current.hasReaderBodyOverride) return
+        val visible = current.visualAttachments.mapTo(hashSetOf()) { it.text("id") to it.text("sha256") }
+        if (!visible.containsAll(media)) return
+        val topic = InstagramTopicEvidence.match(captions, visualText, instagramTopics())
+        if (visualText.isEmpty() || (topic == null && !complete)) return
+        edit(id) { it.applyInstagramTopic(topic, verifiedContent = complete) }
+    }
+
     @Synchronized fun claimImport(id: String, revision: Long): LibraryEntry? {
         val claimed = editImport(id, revision) { it.put("state", "PROCESSING").remove("error") }
         return if (claimed) find(id) else null
@@ -1154,8 +1174,15 @@ internal class LibraryStore(
                 if (captionAdded) record.put("recoveryShareText", sharedText)
                 val entry = LibraryEntry(record)
                 if ((!record.has("recoveryAutoTags") || captionAdded) && !entry.hasReaderBodyOverride) {
-                    record.applyAutomaticOrganization(organizeLink(entry.url, entry.readerTitle, entry.description,
-                        articleText = entry.web?.text("readableText").orEmpty(), sharedCaption = entry.sharedCaption))
+                    val organization = organizeLink(entry.url, entry.readerTitle, entry.description,
+                        articleText = entry.web?.text("readableText").orEmpty(), sharedCaption = entry.sharedCaption)
+                    if (entry.source == "Instagram") {
+                        record.applyAutomaticOrganization(organization.copy(topic = null, confidence = 0))
+                        if (instagramPostIdentity(entry.url) != null && captionAdded) {
+                            record.applyInstagramTopic(InstagramTopicEvidence.match(
+                                listOf(entry.description, entry.sharedCaption), emptyList(), instagramTopics()), false)
+                        }
+                    } else record.applyAutomaticOrganization(organization)
                 }
                 if (topic != null) record.put("topic", topic).put("recoveryTopicEdited", true)
                 if (tags.isNotEmpty()) {
@@ -1174,7 +1201,13 @@ internal class LibraryStore(
             .put("topic",topic ?: "Без темы").put("recoveryTopicEdited",topic != null)
             .put("tags",JSONArray(tags)).put("attachments",JSONArray()).put("savedAt",System.currentTimeMillis()).put("state","QUEUED")
         if (sharedText.isNotBlank()) j.put("recoveryShareText", sharedText)
-        j.applyAutomaticOrganization(organizeLink(raw.trim(), sharedCaption = LibraryEntry(j).sharedCaption))
+        val entry = LibraryEntry(j)
+        val organization = organizeLink(raw.trim(), sharedCaption = entry.sharedCaption)
+        if (entry.source == "Instagram") {
+            j.applyAutomaticOrganization(organization.copy(topic = null, confidence = 0))
+            if (instagramPostIdentity(entry.url) != null) j.applyInstagramTopic(
+                InstagramTopicEvidence.match(listOf(entry.sharedCaption), emptyList(), instagramTopics()), false)
+        } else j.applyAutomaticOrganization(organization)
         upsert(LibraryEntry(j)); return id
     }
 

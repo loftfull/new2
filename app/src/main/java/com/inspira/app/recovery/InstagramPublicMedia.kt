@@ -14,6 +14,7 @@ internal data class InstagramPublicMedia(
     val count: Int,
     val assets: List<InstagramAsset>,
     val permalinkRoute: String = "",
+    val restricted: Boolean = false,
 )
 
 internal data class InstagramAsset(val kind: String, val url: String, val alternates: List<String> = emptyList())
@@ -61,7 +62,10 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
             }.getOrNull()
         }.singleOrNull() ?: return visibleImageFallback()
     val identityData = context.optJSONObject("context") ?: return null
-    if (identityData.text("shortcode") != identity.second || identityData.optBoolean("copyright_blocked")) return null
+    if (identityData.text("shortcode") != identity.second) return null
+    if (identityData.optBoolean("copyright_blocked")) {
+        return InstagramPublicMedia("", "", "", 0, emptyList(), permalink.first, restricted = true)
+    }
     val media = context.optJSONObject("gql_data")?.optJSONObject("shortcode_media") ?: return null
     if (media.text("shortcode") != identity.second || media.text("__typename") != type ||
         media.optJSONObject("owner")?.optBoolean("is_private") == true) return null
