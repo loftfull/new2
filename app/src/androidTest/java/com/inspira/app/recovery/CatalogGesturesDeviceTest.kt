@@ -3,6 +3,8 @@ package com.inspira.app.recovery
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -87,11 +89,20 @@ class CatalogGesturesDeviceTest {
         val count = compose.onNodeWithTag("catalog-count", useUnmergedTree = true)
         val instagram = compose.onNodeWithTag("catalog-source-Instagram")
         val youtube = compose.onNodeWithTag("catalog-source-YouTube")
+        val youtubeFace = compose.onNodeWithTag("source-round-YouTube", useUnmergedTree = true)
+        val unselectedFace = youtubeFace.captureToImage().toPixelMap()
         val round = compose.onNodeWithTag("source-round-Instagram", useUnmergedTree = true)
         round.assertWidthIsEqualTo(38.dp).assertHeightIsEqualTo(38.dp)
         instagram.performClick().assertIsSelected()
         youtube.performClick().assertIsSelected()
         instagram.assertIsSelected()
+        val selectedFace = youtubeFace.captureToImage().toPixelMap()
+        val sampleX = selectedFace.width / 2
+        val sampleY = selectedFace.height / 9
+        org.junit.Assert.assertTrue(
+            selectedFace[sampleX, sampleY].luminance() < unselectedFace[sampleX, sampleY].luminance() - .01f,
+        )
+        org.junit.Assert.assertEquals(unselectedFace[sampleX, selectedFace.height / 2], selectedFace[sampleX, selectedFace.height / 2])
         round.assertWidthIsEqualTo(38.dp).assertHeightIsEqualTo(38.dp)
         count.assertTextEquals("12 материалов")
         compose.onNodeWithContentDescription("Прочее · источники").performClick()

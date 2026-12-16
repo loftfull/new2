@@ -33,13 +33,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.dropShadow
-import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -623,21 +630,28 @@ private fun SourceButtonFace(shape: Shape, recessed: Boolean, modifier: Modifier
         offset = Offset(1.dp.toPx(), 2.dp.toPx())
         color = shade
         alpha = .28f * (1f - depth)
-    }, contentAlignment = Alignment.Center) {
-        content()
-        // Draw the recess over the artwork so opaque logos cannot cover it.
-        Spacer(Modifier.matchParentSize().innerShadow(shape) {
-            radius = 3.dp.toPx()
-            offset = Offset((-1.5).dp.toPx(), (-2).dp.toPx())
-            color = Color(0xFFC4CDDC)
-            alpha = .30f * depth
-        }.innerShadow(shape) {
-            radius = 4.dp.toPx()
-            offset = Offset(1.5.dp.toPx(), 2.5.dp.toPx())
-            color = shade
-            alpha = .72f * depth
-        })
-    }
+    }.drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val face = Path().apply { addOutline(outline) }
+        val farCorner = Offset(size.width, size.height)
+        val dark = Brush.linearGradient(listOf(shade, Color.Transparent), end = farCorner)
+        val light = Brush.linearGradient(listOf(Color.Transparent, Color(0xFFC4CDDC)), end = farCorner)
+        val inset = 2.dp.toPx()
+        // Taper the shifted outlines into the fill and clip the shading to the face.
+        val falloff = listOf(.045f, .07f, .11f, .17f, .26f)
+        val strokes = falloff.indices.map { Stroke(((falloff.size - it) * 2).dp.toPx()) }
+        onDrawWithContent {
+            drawContent()
+            val shadowDepth = depth
+            if (shadowDepth > 0f) clipPath(face) {
+                strokes.forEachIndexed { index, stroke ->
+                    val alpha = falloff[index] * shadowDepth
+                    translate(-inset, -inset) { drawOutline(outline, light, alpha * .66f, style = stroke) }
+                    translate(inset, inset) { drawOutline(outline, dark, alpha, style = stroke) }
+                }
+            }
+        }
+    }, contentAlignment = Alignment.Center, content = content)
 }
 
 @Composable internal fun CatalogSourceAppearanceSheet(
