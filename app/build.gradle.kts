@@ -111,6 +111,8 @@ dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
     implementation("net.dankito.readability4j:readability4j:1.0.8")
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")

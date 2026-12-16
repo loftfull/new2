@@ -1019,14 +1019,17 @@ internal class LibraryStore(
     @Synchronized fun refineInstagramTopic(
         id: String, revision: Long?, captions: List<String>, visualText: List<String>, complete: Boolean,
         media: Set<Pair<String, String>>,
+        audioEvidence: String = "",
     ) {
         val current = find(id) ?: return
         if ((revision != null && current.importRevision != revision) || current.needsImport ||
             current.json.optBoolean("recoveryTopicEdited") || current.hasReaderBodyOverride) return
         val visible = current.visualAttachments.mapTo(hashSetOf()) { it.text("id") to it.text("sha256") }
         if (!visible.containsAll(media)) return
-        val topic = InstagramTopicEvidence.match(captions, visualText, instagramTopics())
-        if (visualText.isEmpty() || (topic == null && !complete)) return
+        if (audioEvidence.isNotBlank() && current.topic != "Без темы") return
+        val speech = current.boundTopicSpeech().ifEmpty { listOfNotNull(audioEvidence.takeIf(String::isNotBlank)) }
+        val topic = InstagramTopicEvidence.match(captions, visualText, instagramTopics(), speech)
+        if ((visualText.isEmpty() && speech.isEmpty()) || (topic == null && !complete)) return
         edit(id) { it.applyInstagramTopic(topic, verifiedContent = complete) }
     }
 

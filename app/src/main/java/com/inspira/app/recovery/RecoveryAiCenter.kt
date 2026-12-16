@@ -188,6 +188,10 @@ private fun AiCenterWorkspace(
     var videoId by rememberSaveable { mutableStateOf<String?>(null) }
     var addTranscript by rememberSaveable { mutableStateOf(false) }
     var transcriptOpen by rememberSaveable { mutableStateOf(false) }
+    var speechOptions by rememberSaveable { mutableStateOf(false) }
+    var speechLanguage by rememberSaveable { mutableStateOf(LocalSpeechLanguage.Russian) }
+    val speechPrefs = remember(app, store.projectId) { topicCatalogPreferences(app, store.projectId) }
+    var speechAuto by remember(speechPrefs) { mutableStateOf(speechPrefs.getString("instagram-speech-language", null)) }
     var request by remember { mutableStateOf<CenterRequest?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -224,6 +228,7 @@ private fun AiCenterWorkspace(
     val transcriptKey = only?.id.orEmpty() to video?.text("sha256")
     val transcriptDraft = workspace.transcripts[transcriptKey].orEmpty()
     val transcript = remember(only, video) { only?.availableVideoTranscript(video?.text("id")) }
+    val localVideo = remember(video, store) { video?.let { store.usableVideoFile(it) } }
     val minSources = if (mode == AiCenterMode.Research) 2 else 1
     val maxSources = if (mode in setOf(AiCenterMode.Recognition, AiCenterMode.Video)) 1 else AiCenterSourceLimit
 
@@ -321,6 +326,7 @@ private fun AiCenterWorkspace(
             if (videos.size > 1) CenterAttachmentChoice("Видео", videos, video?.text("id"), !busy) {
                 videoId = it
                 addTranscript = false
+                speechOptions = false
             }
             Text(if (transcript != null) "Транскрипция доступна" else "Добавьте доступную транскрипцию или субтитры",
                 fontSize = 14.sp, color = HubPalette.Muted)
@@ -328,6 +334,8 @@ private fun AiCenterWorkspace(
                 TextButton(enabled = !busy, onClick = { addTranscript = true }) { Text("Вставить текст") }
                 TextButton(enabled = !busy, onClick = { importText.launch(arrayOf("*/*")) }) { Text("Открыть файл") }
             }
+            if (localVideo != null) OutlinedButton(enabled = !busy, onClick = { speechOptions = true },
+                modifier = Modifier.fillMaxWidth()) { Text("Распознать речь на устройстве") }
             if (transcript != null) {
                 TextButton(onClick = { transcriptOpen = !transcriptOpen }) { Text(if (transcriptOpen) "Скрыть транскрипцию" else "Показать транскрипцию") }
                 if (transcriptOpen) OutlinedTextField(recoveryAiPrefix(formatCenterTranscript(transcript), 12_000), {},
@@ -433,6 +441,7 @@ private fun AiCenterWorkspace(
             videoId = null
             addTranscript = false
             transcriptOpen = false
+            speechOptions = false
         }
         picking = false
     }
@@ -461,6 +470,61 @@ private fun AiCenterWorkspace(
                         status = "Транскрипция сохранена"
                     }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Сохранить транскрипцию") }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+    if (speechOptions && only != null && video != null && localVideo != null) {
+        val language = speechLanguage
+        val installed = localSpeechModelInstalled(app, language)
+        RecoverySheet(onDismiss = { if (!busy) speechOptions = false }, busy = busy) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RecoverySheetHeader("Распознавание речи", "Закрыть распознавание", { speechOptions = false }, busy)
+                Text("Первые 3 минуты видео. Распознавание выполняется на устройстве.", color = HubPalette.Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (option in LocalSpeechLanguage.entries) {
+                        FilterChip(selected = option == language, enabled = !busy,
+                            onClick = { speechLanguage = option }, label = { Text(option.label) })
+                    }
+                }
+                if (!installed) Text("Для первого запуска нужна модель языка · ${language.bytes / 1_000_000} МБ",
+                    fontSize = 13.sp, color = HubPalette.Muted)
+                val automatic = speechAuto == language.name
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(checked = automatic, enabled = !busy && (installed || automatic), onCheckedChange = { enable ->
+                        speechAuto = language.name.takeIf { enable }
+                        speechPrefs.edit().putString("instagram-speech-language", speechAuto).apply()
+                    }, modifier = Modifier.testTag("auto-instagram-speech"))
+                    Text(if (installed || automatic) "Автоматически уточнять темы Instagram"
+                        else "Автоклассификация станет доступна после установки модели", fontSize = 13.sp)
+                }
+                if (installed || automatic) Text("При загрузке видео без темы анализируются первые 45 секунд. Аудио остаётся на устройстве. Текст этой проверки не сохраняется.",
+                    fontSize = 13.sp, color = HubPalette.Muted)
+                error?.let { Text(it, color = HubPalette.Danger) }
+                if (busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(action, color = HubPalette.Muted)
+                    TextButton(onClick = { operation?.cancel() }) { Text("Отмена") }
+                }
+                Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                    perform(if (installed) "Распознаём речь" else "Загружаем модель речи") {
+                        if (!installed) installLocalSpeechModel(app, language)
+                        action = "Распознаём речь"
+                        val file = withContext(Dispatchers.IO) { store.usableVideoFile(video, verifySha256 = true) }
+                            ?: error("Файл видео недоступен или повреждён")
+                        val result = try {
+                            transcribeLocalVideo(app, file, language)
+                        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                            error("Распознавание заняло слишком много времени")
+                        } catch (_: LinkageError) {
+                            error("Распознавание речи недоступно на этом устройстве")
+                        }
+                        workspace.transcripts[transcriptKey] = result.asWebVtt()
+                        speechOptions = false
+                        addTranscript = true
+                    }
+                }) { Text(if (installed) "Распознать" else "Скачать модель и распознать") }
                 Spacer(Modifier.height(8.dp))
             }
         }
