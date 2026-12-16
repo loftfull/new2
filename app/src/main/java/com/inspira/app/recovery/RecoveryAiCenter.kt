@@ -96,10 +96,12 @@ internal fun RecoveryAiCenter(
     }
     when {
         librarian -> LibraryLibrarian(entries, store, { librarian = false }, onOpenSaved)
-        chat -> Column(Modifier.fillMaxSize()) {
-            HubIcon("back", "К AI-центру", { chat = false })
-            RecoveryAiChat(origin?.let { RecoveryAiContext(it.readerTitle, it.url, it.readerBody) }, session)
-        }
+        chat -> RecoveryAiChat(
+            context = origin?.let { RecoveryAiContext(it.readerTitle, it.url, it.readerBody) },
+            session = session,
+            entries = entries,
+            onBack = { chat = false },
+        )
         activeMode != null -> key(activeMode) {
             val draftScope = collectionId?.let { "collection:$it" } ?: origin?.let { "material:${it.id}" } ?: "library"
             val draft = remember(drafts, store.projectId, draftScope, activeMode) { drafts.get(store.projectId, draftScope, activeMode) }
@@ -606,7 +608,7 @@ private fun CenterAttachmentChoice(label: String, assets: List<JSONObject>, id: 
 }
 
 @Composable
-private fun CenterSourcePicker(
+internal fun CenterSourcePicker(
     entries: List<LibraryEntry>,
     selected: List<String>,
     limit: Int,

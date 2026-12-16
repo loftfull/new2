@@ -1,0 +1,446 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.inspira.app.recovery
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private val ComposerEmojis = listOf("👍", "🎉", "🙏", "🔥", "✨", "👀", "🚀", "💡")
+
+@Composable
+internal fun RecoveryAiChat(
+    context: RecoveryAiContext? = null,
+    session: RecoveryAiChatSession = rememberRecoveryAiChatSession(),
+    entries: List<LibraryEntry> = emptyList(),
+    onBack: (() -> Unit)? = null,
+) {
+    val app = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val inputFocus = remember { FocusRequester() }
+    val chatScroll = rememberLazyListState()
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var clear by rememberSaveable { mutableStateOf(false) }
+    var attachMenu by remember { mutableStateOf(false) }
+    var emojiMenu by remember { mutableStateOf(false) }
+    var sourcePicker by rememberSaveable { mutableStateOf(false) }
+    var consent by remember { mutableStateOf<RecoveryChatRequest?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    var inputFocused by remember { mutableStateOf(false) }
+    var mentionIndex by remember { mutableIntStateOf(0) }
+    var mentionDismissed by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    val config = session.config
+    val needsSetup = config.error != null || (config.provider != RecoveryAiProvider.Custom && !session.hasCredential)
+    val busy = session.pending != null
+    val draft = session.draft
+    val turns = session.turns
+    val entriesWithText = remember(entries) { entries.filter { it.readerBody.isNotBlank() } }
+    val mention = remember(draft) { chatMentionAtCursor(draft) }
+    val mentionOptions = remember(mention, entriesWithText) {
+        if (mention == null) emptyList() else entriesWithText.asSequence().filter {
+            it.readerTitle.contains(mention.query, true) || it.topic.contains(mention.query, true)
+        }.take(5).toList()
+    }
+    val mentionOpen = inputFocused && !mentionDismissed && !busy && !reading && mentionOptions.isNotEmpty()
+    val activeMention = mentionIndex.coerceIn(0, (mentionOptions.size - 1).coerceAtLeast(0))
+
+    LaunchedEffect(turns.size, turns.lastOrNull(), busy) {
+        val hasPending = session.pending != null
+        if (turns.isNotEmpty() || hasPending) chatScroll.animateScrollToItem(if (hasPending) turns.size else turns.lastIndex)
+    }
+    fun changeDraft(value: TextFieldValue) {
+        if (value.text != session.draft.text) {
+            mentionIndex = 0
+            mentionDismissed = false
+        }
+        val limited = recoveryAiPrefix(value.text, AiQuestionLimit)
+        session.draft = if (limited == value.text) value else TextFieldValue(limited, TextRange(limited.length))
+    }
+    fun insert(value: String, from: Int = draft.selection.min, to: Int = draft.selection.max) {
+        changeDraft(insertChatText(session.draft, value, from, to))
+        inputFocus.requestFocus()
+        keyboard?.show()
+    }
+    fun attachSource(source: RecoveryAiContext) {
+        session.attachment = RecoveryChatAttachment.Source(source.copy(text = recoveryAiPrefix(source.text, AiSourceLimit + 1)))
+        feedback = null
+    }
+    fun pickMention(index: Int) {
+        val entry = mentionOptions[index]
+        mention?.let {
+            changeDraft(insertChatText(session.draft, "", it.start, it.end))
+        }
+        attachSource(RecoveryAiContext(entry.readerTitle, entry.url, entry.readerBody))
+        mentionDismissed = true
+    }
+    fun prepareSend() {
+        if (busy || reading || session.draft.text.isBlank()) return
+        focus.clearFocus()
+        keyboard?.hide()
+        if (needsSetup) { settings = true; return }
+        val attached = session.attachment
+        if (attached is RecoveryChatAttachment.Photo && !config.supportsAiCenterVision) {
+            feedback = "Для отправки фото выберите OpenAI или свой сервер с моделью для изображений."
+            return
+        }
+        feedback = null
+        consent = RecoveryChatRequest(config, session.draft.text.trim(), attached, aiChatHistory(turns))
+    }
+
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !reading && !busy) {
+            reading = true
+            feedback = null
+            scope.launch {
+                try { session.attachment = readRecoveryChatAttachment(app, uri) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (problem: IllegalArgumentException) { feedback = problem.message ?: "Файл недоступен" }
+                catch (problem: IllegalStateException) { feedback = problem.message ?: "Файл недоступен" }
+                catch (_: Exception) { feedback = "Не удалось прочитать файл. Выберите другой." }
+                finally { reading = false }
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp).testTag("ai-chat")) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+            onBack?.let { HubIcon("back", "К AI-центру", it) }
+            Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
+                Text("AI-помощник", Modifier.semantics { heading() }, style = HubType.Section, color = HubPalette.Ink)
+                Text(when { busy -> "Ожидаем ответ"; needsSetup -> "Нужно подключить модель"; else -> "Модель настроена" },
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = HubType.Metadata, color = HubPalette.Muted)
+            }
+            if (turns.isNotEmpty()) HubIcon("add", "Новый диалог", { clear = true }, enabled = !busy)
+            HubIcon("settings", "Настройки AI", { settings = true }, enabled = !busy)
+        }
+
+        if (turns.isEmpty() && !busy && !session.stopped) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(4.dp, 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Чем помочь с материалами?", style = HubType.Section)
+                if (needsSetup) TextButton(onClick = { settings = true }) { Text("Настроить провайдера") }
+                else Text("Можно задать вопрос или выбрать материал через @.", style = HubType.Body, color = HubPalette.Muted)
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = chatScroll,
+                contentPadding = PaddingValues(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(turns) { turn ->
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChatQuestion(turn.question, turn.source?.displayTitle ?: turn.photoTitle,
+                            turn.photoTitle != null, Modifier.align(Alignment.End))
+                        Surface(color = HubPalette.Surface,
+                            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 5.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, HubPalette.Border.copy(alpha = .55f)),
+                            modifier = Modifier.fillMaxWidth(.96f)) {
+                            Column(Modifier.padding(start = 12.dp, end = 6.dp, bottom = 10.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Ответ AI", Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Accent)
+                                    HubIcon("copy", "Копировать ответ", {
+                                        app.getSystemService(ClipboardManager::class.java)
+                                            ?.setPrimaryClip(ClipData.newPlainText("Ответ AI", turn.answer))
+                                    }, glyphSize = 17.dp)
+                                }
+                                SelectionContainer { Text(turn.answer, style = HubType.Body, color = HubPalette.Ink) }
+                            }
+                        }
+                    }
+                }
+                session.pending?.let { request ->
+                    item {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChatQuestion(request.question, request.attachment?.title,
+                                request.attachment is RecoveryChatAttachment.Photo, Modifier.align(Alignment.End))
+                            Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text("Ждём ответ…", style = HubType.Metadata, color = HubPalette.Muted)
+                            }
+                        }
+                    }
+                }
+                if (session.stopped && !busy) item {
+                    Text("Ответ остановлен. Вопрос сохранён в поле ввода.", Modifier.padding(8.dp),
+                        style = HubType.Metadata, color = HubPalette.Muted)
+                }
+            }
+        }
+
+        val error = feedback ?: session.error
+        if (reading || error != null) Text(if (reading) "Читаем файл…" else error.orEmpty(),
+            Modifier.padding(start = 4.dp, bottom = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            style = HubType.Metadata, color = if (reading) HubPalette.Muted else HubPalette.Danger)
+
+        Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(20.dp),
+            color = HubPalette.Surface, shadowElevation = 1.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, if (inputFocused) HubPalette.Accent else HubPalette.Border)) {
+            Column(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)) {
+                AnimatedVisibility(mentionOpen, enter = fadeIn(tween(SelectionMotionMs)), exit = fadeOut(tween(SelectionMotionMs))) {
+                    Column(Modifier.fillMaxWidth().heightIn(max = 144.dp).verticalScroll(rememberScrollState())
+                        .testTag("ai-chat-mention-results")) {
+                        mentionOptions.forEachIndexed { index, entry ->
+                            Surface(onClick = { pickMention(index) }, shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                color = if (index == activeMention) HubPalette.Selected else HubPalette.Surface) {
+                                Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Glyph("article", HubPalette.Accent, 17.dp)
+                                    Text(entry.readerTitle, style = HubType.Body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+                AnimatedVisibility(session.attachment != null, enter = fadeIn(), exit = fadeOut()) {
+                    session.attachment?.let { attachment ->
+                        Surface(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp).testTag("ai-chat-attachment"),
+                            shape = RoundedCornerShape(12.dp), color = HubPalette.Soft) {
+                            Row(Modifier.padding(start = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Glyph(if (attachment is RecoveryChatAttachment.Photo) "image" else "article", HubPalette.Accent, 17.dp)
+                                Text(attachment.title, Modifier.weight(1f), style = HubType.Metadata,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                HubIcon("close", "Удалить вложение", {
+                                    session.attachment = null
+                                    feedback = null
+                                }, enabled = !busy && !reading, glyphSize = 15.dp)
+                            }
+                        }
+                    }
+                }
+                BasicTextField(draft, ::changeDraft, modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                    .padding(horizontal = 7.dp, vertical = 5.dp).focusRequester(inputFocus)
+                    .onFocusChanged { inputFocused = it.isFocused }
+                    .onPreviewKeyEvent { key ->
+                        if (key.type != KeyEventType.KeyDown || session.draft.composition != null) false
+                        else when {
+                            mentionOpen && key.key == Key.DirectionDown -> { mentionIndex = (activeMention + 1) % mentionOptions.size; true }
+                            mentionOpen && key.key == Key.DirectionUp -> { mentionIndex = (activeMention + mentionOptions.lastIndex) % mentionOptions.size; true }
+                            mentionOpen && key.key == Key.Escape -> { mentionDismissed = true; true }
+                            mentionOpen && (key.key == Key.Tab || key.key == Key.Enter && !key.isShiftPressed) -> { pickMention(activeMention); true }
+                            key.key == Key.Enter && !key.isShiftPressed -> { prepareSend(); true }
+                            else -> false
+                        }
+                    }.testTag("ai-chat-input").semantics { contentDescription = "Сообщение" },
+                    enabled = !busy, maxLines = 4, textStyle = HubType.Body.copy(color = HubPalette.Ink),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(HubPalette.Accent),
+                    decorationBox = { inner ->
+                        Box {
+                            if (draft.text.isEmpty()) Text("Спросить AI…", style = HubType.Body, color = HubPalette.Muted)
+                            inner()
+                        }
+                    })
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        HubIcon("attach", "Добавить вложение", { attachMenu = true }, enabled = !busy && !reading, glyphSize = 19.dp)
+                        DropdownMenu(attachMenu, { attachMenu = false }) {
+                            if (context?.available == true) DropdownMenuItem(text = { Text("Открытый материал") }, onClick = {
+                                attachMenu = false; attachSource(context)
+                            })
+                            DropdownMenuItem(text = { Text("Из библиотеки") }, enabled = entriesWithText.isNotEmpty(), onClick = {
+                                attachMenu = false; focus.clearFocus(); sourcePicker = true
+                            })
+                            DropdownMenuItem(text = { Text("Текстовый файл") }, onClick = {
+                                attachMenu = false; pickFile.launch(arrayOf("text/plain", "text/markdown"))
+                            })
+                            DropdownMenuItem(text = { Text("Изображение") }, onClick = {
+                                attachMenu = false
+                                if (config.supportsAiCenterVision) pickFile.launch(arrayOf("image/*"))
+                                else feedback = "Выберите OpenAI или свой сервер с моделью для изображений."
+                            })
+                        }
+                    }
+                    Box {
+                        HubIcon("emoji", "Вставить эмодзи", { emojiMenu = true }, enabled = !busy, glyphSize = 19.dp)
+                        DropdownMenu(emojiMenu, { emojiMenu = false }) {
+                            ComposerEmojis.chunked(4).forEach { batch ->
+                                Row { batch.forEach { emoji ->
+                                    TextButton(onClick = { emojiMenu = false; insert(emoji) },
+                                        modifier = Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)) {
+                                        Text(emoji, style = HubType.Section)
+                                    }
+                                } }
+                            }
+                        }
+                    }
+                    HubIcon("mention", "Упомянуть материал", {
+                        val before = draft.text.getOrNull(draft.selection.min - 1)
+                        mentionDismissed = false
+                        insert(if (before != null && !before.isWhitespace()) " @" else "@")
+                    }, enabled = !busy && !reading && entriesWithText.isNotEmpty(), glyphSize = 19.dp)
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.weight(4f, fill = false)) {
+                        TextButton(onClick = { focus.clearFocus(); settings = true }, enabled = !busy,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("ai-provider-settings"), contentPadding = PaddingValues(4.dp)) {
+                            Text(if (config.model.isBlank()) "Модель" else config.model,
+                                Modifier.weight(1f, fill = false), style = HubType.Metadata,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Glyph("down", HubPalette.Muted, 13.dp)
+                        }
+                    }
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        val enabled = busy || draft.text.isNotBlank() && !reading
+                        Surface(onClick = { if (busy) session.cancel() else prepareSend() }, enabled = enabled,
+                            shape = CircleShape, color = if (enabled) HubPalette.Accent else HubPalette.Soft,
+                            contentColor = if (enabled) HubPalette.Surface else HubPalette.Muted,
+                            modifier = Modifier.size(48.dp).testTag("ai-chat-send").semantics {
+                                contentDescription = if (busy) "Остановить ответ" else "Отправить сообщение"
+                            }) {
+                            Box(contentAlignment = Alignment.Center) {
+                                AnimatedContent(busy, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "Отправка") {
+                                    Glyph(if (it) "stop" else "send-up", if (enabled) HubPalette.Surface else HubPalette.Muted, 19.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (draft.text.isNotEmpty()) Text("${draft.text.length}/$AiQuestionLimit", Modifier.align(Alignment.End).padding(end = 11.dp, bottom = 4.dp),
+                    style = HubType.Metadata, color = if (draft.text.length >= AiQuestionLimit * .9f) HubPalette.Danger else HubPalette.Muted)
+            }
+        }
+    }
+    if (sourcePicker) CenterSourcePicker(entriesWithText, emptyList(), 1, { sourcePicker = false }) { selected ->
+        entriesWithText.firstOrNull { it.id == selected.firstOrNull() }?.let {
+            attachSource(RecoveryAiContext(it.readerTitle, it.url, it.readerBody))
+        }
+        sourcePicker = false
+    }
+    if (settings) RecoveryAiSettingsSheet(session) { settings = false }
+    if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Начать новый диалог?") },
+        text = { Text("Текущая переписка будет очищена.") }, confirmButton = {
+            TextButton(onClick = { session.clear(); clear = false }) { Text("Начать") }
+        }, dismissButton = { TextButton(onClick = { clear = false }) { Text("Отмена") } })
+    consent?.let { request ->
+        AlertDialog(onDismissRequest = { consent = null }, title = { Text("Отправить в ${request.config.provider.label}?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(listOfNotNull(request.config.model, request.config.endpoint?.host).joinToString(" · "), style = HubType.CardTitle)
+                    ChatConsentHistory(request.history)
+                    SelectionContainer {
+                        Text(aiChatQuestion(request.question, (request.attachment as? RecoveryChatAttachment.Source)?.context),
+                            style = HubType.Body)
+                    }
+                    when (val attachment = request.attachment) {
+                        is RecoveryChatAttachment.Source -> {
+                            val source = attachment.context
+                            Text(source.displayTitle, style = HubType.CardTitle)
+                            Text(buildString {
+                                append(if (source.text.length > AiSourceLimit) "Первые $AiSourceLimit символов текста и название." else "Текст и название.")
+                                if (source.safeUrl != null) append(" Также отправится ссылка на источник.")
+                            }, style = HubType.Body)
+                        }
+                        is RecoveryChatAttachment.Photo -> {
+                            Text("${attachment.title}\nИзображение в JPEG без исходных метаданных.", style = HubType.Body)
+                            val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, attachment) {
+                                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    BitmapFactory.decodeByteArray(attachment.jpeg, 0, attachment.jpeg.size,
+                                        BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap()
+                                }
+                            }
+                            preview?.let { Image(it, "Предпросмотр вложенного изображения",
+                                Modifier.fillMaxWidth().height(100.dp), contentScale = ContentScale.Fit) }
+                        }
+                        null -> Unit
+                    }
+                    Text(request.config.provider.tariffFor(request.config.model), style = HubType.Metadata, color = HubPalette.Muted)
+                }
+            }, confirmButton = { TextButton(onClick = {
+                consent = null
+                if (request.config == session.config) session.send(request)
+                else feedback = "Настройки модели изменились. Подтвердите отправку заново."
+            }, modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
+            dismissButton = { TextButton(onClick = { consent = null }) { Text("Отмена") } })
+    }
+}
+
+@Composable
+private fun ChatConsentHistory(history: List<RecoveryAiTurn>) {
+    if (history.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
+        Text(if (expanded) "Свернуть историю" else "Посмотреть переписку · ${history.size * 2} сообщений")
+    }
+    if (expanded) history.forEach { turn ->
+        SelectionContainer { Text("Вы · ${turn.question}\n\nAI · ${turn.answer}", style = HubType.Body) }
+    }
+}
+
+@Composable
+private fun ChatQuestion(question: String, attachment: String?, photo: Boolean, modifier: Modifier) {
+    Surface(modifier.widthIn(max = 420.dp).fillMaxWidth(.88f), color = HubPalette.Selected,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 5.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (attachment != null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Glyph(if (photo) "image" else "article", HubPalette.Accent, 15.dp)
+                Text(attachment, style = HubType.Metadata, color = HubPalette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            SelectionContainer { Text(question, style = HubType.Body, color = HubPalette.Ink) }
+        }
+    }
+}
+
+internal data class ChatMentionQuery(val start: Int, val end: Int, val query: String)
+
+internal fun chatMentionAtCursor(value: TextFieldValue): ChatMentionQuery? {
+    if (!value.selection.collapsed) return null
+    val before = value.text.substring(0, value.selection.end)
+    val trigger = before.lastIndexOf('@')
+    if (trigger < 0 || trigger > 0 && !before[trigger - 1].isWhitespace()) return null
+    val query = before.substring(trigger + 1)
+    if (query.any { !it.isLetterOrDigit() && it !in "_- " }) return null
+    val suffix = value.text.substring(value.selection.end).takeWhile { it.isLetterOrDigit() || it in "_-" }
+    return ChatMentionQuery(trigger, value.selection.end + suffix.length, query.trim())
+}
+
+internal fun insertChatText(value: TextFieldValue, insert: String, from: Int, to: Int): TextFieldValue {
+    val available = AiQuestionLimit - value.text.length + to - from
+    val prefix = if (available > 0) recoveryAiPrefix(insert, available) else ""
+    return TextFieldValue(value.text.replaceRange(from, to, prefix), TextRange(from + prefix.length))
+}

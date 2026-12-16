@@ -26,6 +26,7 @@ internal fun Glyph(kind: String, color: Color = HubPalette.Ink, size: Dp = 20.dp
 @DrawableRes
 internal fun glyphResource(kind: String, active: Boolean = false): Int = when (kind) {
     "add" -> R.drawable.ic_fluent_add_24_regular
+    "attach" -> R.drawable.ic_chat_attach
     "article" -> if (active) R.drawable.ic_fluent_document_one_page_24_filled else R.drawable.ic_fluent_document_one_page_24_regular
     "back" -> R.drawable.ic_fluent_chevron_left_24_regular
     "bookmark" -> if (active) R.drawable.ic_fluent_bookmark_24_filled else R.drawable.ic_fluent_bookmark_24_regular
@@ -42,6 +43,7 @@ internal fun glyphResource(kind: String, active: Boolean = false): Int = when (k
     "down" -> R.drawable.ic_fluent_chevron_down_24_regular
     "download" -> R.drawable.ic_fluent_arrow_download_24_regular
     "edit" -> R.drawable.ic_fluent_edit_24_regular
+    "emoji" -> R.drawable.ic_chat_emoji
     "erase" -> R.drawable.ic_fluent_eraser_24_regular
     "favorite" -> if (active) R.drawable.ic_fluent_star_24_filled else R.drawable.ic_fluent_star_24_regular
     "feed" -> if (active) R.drawable.ic_fluent_news_24_filled else R.drawable.ic_fluent_news_24_regular
@@ -60,6 +62,7 @@ internal fun glyphResource(kind: String, active: Boolean = false): Int = when (k
     "list" -> if (active) R.drawable.ic_fluent_apps_list_detail_24_filled else R.drawable.ic_fluent_apps_list_detail_24_regular
     "loop" -> R.drawable.ic_fluent_arrow_repeat_all_24_regular
     "menu" -> R.drawable.ic_fluent_navigation_24_regular
+    "mention" -> R.drawable.ic_chat_mention
     "mirror" -> R.drawable.ic_fluent_flip_horizontal_24_regular
     "more" -> R.drawable.ic_fluent_more_vertical_24_regular
     "mute" -> R.drawable.ic_fluent_speaker_mute_24_regular
@@ -77,12 +80,14 @@ internal fun glyphResource(kind: String, active: Boolean = false): Int = when (k
     "seek" -> R.drawable.ic_fluent_clock_24_regular
     "seek-back" -> R.drawable.ic_fluent_skip_back_10_24_regular
     "seek-forward" -> R.drawable.ic_fluent_skip_forward_10_24_regular
+    "send-up" -> R.drawable.ic_chat_send
     "settings" -> R.drawable.ic_fluent_settings_24_regular
     "share" -> R.drawable.ic_fluent_share_android_24_regular
     "sort" -> R.drawable.ic_fluent_arrow_sort_24_regular
     "speed" -> R.drawable.ic_fluent_top_speed_24_regular
     "stack" -> if (active) R.drawable.ic_fluent_stack_24_filled else R.drawable.ic_fluent_stack_24_regular
     "star" -> if (active) R.drawable.ic_fluent_sparkle_24_filled else R.drawable.ic_fluent_sparkle_24_regular
+    "stop" -> R.drawable.ic_chat_stop
     "tag" -> R.drawable.ic_fluent_tag_24_regular
     "text" -> if (active) R.drawable.ic_fluent_text_t_24_filled else R.drawable.ic_fluent_text_t_24_regular
     "trash" -> R.drawable.ic_fluent_delete_24_regular
