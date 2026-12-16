@@ -106,6 +106,50 @@ class ReaderOverridesTest {
         assertThrows(Exception::class.java){store.editMediaOcr(id,current,"stalereplacement")}
     }
 
+    @Test fun rescanningKeepsTheCorrectedTextActiveAndBothVersionsSurviveZip() {
+        val id = store.saveUrl("https://example.org/scan-regions")
+        val asset = photo("ocr-source", "same image pixels")
+        store.attachFiles(id, listOf(asset))
+        assertTrue(store.saveMediaOcr(id, asset, "firstscanword", editedText = "correctedscanword"))
+        val before = store.find(id)!!.ocrVersions(asset).single().ocrRevision()
+        assertFalse(store.saveMediaOcr(id, asset, "secondscanword", ImageEdit(left = .25f), editedText = "secondscanword"))
+        assertFalse(store.saveMediaOcr(id, asset, "secondscanword", ImageEdit(left = .25f)))
+        assertEquals(2, store.find(id)!!.ocrVersions(asset).size)
+        assertTrue(id in store.search("correctedscanword"))
+        assertFalse(id in store.search("secondscanword"))
+
+        val zip = java.io.ByteArrayOutputStream().also(store::exportArchive).toByteArray()
+        store.close()
+        app.deleteDatabase("recovery-library.db")
+        store = LibraryStore(app)
+        store.importPortableArchive(zip.inputStream())
+        val versions = store.find(id)!!.ocrVersions(asset)
+        assertEquals(listOf("firstscanword", "secondscanword"), versions.map { it.text("text") })
+        store.activateOcrVersion(id, asset, versions.last().ocrRevision())
+        assertTrue(id in store.search("secondscanword"))
+        assertThrows(IllegalStateException::class.java) { store.editMediaOcr(id, asset, "obsolete", before) }
+        store.activateOcrVersion(id, asset, before)
+        assertTrue(id in store.search("correctedscanword"))
+    }
+
+    @Test fun repeatedRawScanReusesItsRevisionAndAnOversizedHistoryDoesNotReplaceIt() {
+        val id = store.saveUrl("https://example.org/repeated-scan")
+        val asset = photo("ocr-source", "same image pixels")
+        store.attachFiles(id, listOf(asset))
+        store.saveMediaOcr(id, asset, "scanfirst")
+        val original = store.find(id)!!.ocrVersions(asset).single().ocrRevision()
+        store.saveMediaOcr(id, asset, "scansecond")
+        store.saveMediaOcr(id, asset, "scanfirst")
+        assertEquals(2, store.find(id)!!.ocrVersions(asset).size)
+        assertEquals(original, store.find(id)!!.ocrVersions(asset).first().ocrRevision())
+        val raw = "абвгд".repeat(19_999)
+        store.saveMediaOcr(id, asset, raw + "1", editedText = raw + "2")
+        store.saveMediaOcr(id, asset, raw + "3", editedText = raw + "4")
+        val before = store.find(id)!!.ocrVersions(asset).map { it.ocrRevision() }
+        assertThrows(IllegalArgumentException::class.java) { store.saveMediaOcr(id, asset, raw + "5", editedText = raw + "6") }
+        assertEquals(before, store.find(id)!!.ocrVersions(asset).map { it.ocrRevision() })
+    }
+
     @Test fun renderedReplacementCanBeReeditedAndSavedAsImageOrOcrCollectionPart() {
         val id=store.saveUrl("https://example.org/rendered-parts");val original=photo("source-part","source pixels");store.attachFiles(id,listOf(original))
         val variant=photo("variant-part","variant pixels").put("role","EDITED").put("sourceAttachmentId","source-part").put("sourceSha256",original.text("sha256"))

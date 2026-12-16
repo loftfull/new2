@@ -31,9 +31,10 @@ class SearchScreenRuntimeTest {
             val history = SearchHistory(context.getSharedPreferences("search-screen-test", 0))
             history.clear()
             var opened = emptyList<String>()
+            val entries = store.entries.value
             compose.setContent {
                 RecoveryTheme {
-                    LibrarySearchSheet("курс фотографии", true, store.entries.value, store, {}, {},
+                    LibrarySearchSheet("курс фотографии", true, entries, store, {}, {},
                         { entry, ordered -> opened = listOf(entry.id) + ordered.map(LibraryEntry::id) },
                         currentScope = SearchScope("В этой коллекции", setOf(mention, other)), history = history)
                 }

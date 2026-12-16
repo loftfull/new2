@@ -1,6 +1,8 @@
 package com.inspira.app.recovery
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -66,6 +68,36 @@ class AiCenterRuntimeTest {
         }
     }
 
+    @Test fun leavingWorkspaceAndReturningKeepsTheUnsavedAnswer() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val id = store.saveUrl("https://www.youtube.com/watch?v=12345678901")
+            val source = checkNotNull(store.find(id))
+            assertTrue(store.saveVideoTranscript(id, null, null,
+                parseAiTranscript("[00:03] Список инструментов\n[01:15] Настройка оборудования"), source.url))
+            val entry = checkNotNull(store.find(id))
+            val active = mutableStateOf(true)
+            compose.setContent {
+                val holder = rememberSaveableStateHolder()
+                val session = rememberRecoveryAiChatSession()
+                if (active.value) holder.SaveableStateProvider("ai-center") {
+                    RecoveryTheme { RecoveryAiCenter(listOf(entry), store, session, entry, onOpenSaved = {}) }
+                }
+            }
+            compose.onNodeWithTag("ai-mode-Video").performClick()
+            compose.onNodeWithText("Список таймкодов").performScrollTo().performClick()
+            compose.onNodeWithTag("ai-center-result").performScrollTo().performTextReplacement("Мои правки")
+            compose.runOnIdle { active.value = false }
+            compose.waitForIdle()
+            compose.runOnIdle { active.value = true }
+            compose.onNodeWithTag("ai-center-result").performScrollTo().assertTextContains("Мои правки")
+            compose.onNodeWithText("Список таймкодов").performScrollTo().assertIsNotEnabled()
+            compose.onNodeWithText("Сбросить правки результата").performScrollTo().performClick()
+            compose.onNodeWithText("Отмена").performClick()
+            compose.onNodeWithTag("ai-center-result").assertTextContains("Мои правки")
+        }
+    }
+
     @Test fun connectionProbeRequiresApprovalAndIsDisabledForUnsavedModel() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val settings = RecoveryAiSettings(app)
@@ -94,7 +126,7 @@ class AiCenterRuntimeTest {
         val previous = settings.config()
         val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "sample-model", "https://fixture.example.org/v1/chat/completions")
         settings.save(custom, "", false)
-        val a = store.saveSharedContent("Первый источник\nТезис один", JSONArray())
+        val a = store.saveSharedContent("Первый источник\n" + "Тезис один. ".repeat(22) + "Конец первого источника", JSONArray())
         val b = store.saveSharedContent("Второй источник\nДругой тезис", JSONArray())
         try {
             compose.setContent {
@@ -110,6 +142,9 @@ class AiCenterRuntimeTest {
             compose.onNodeWithText("Готово").performClick()
             compose.onNodeWithTag("ai-center-run").performClick()
             compose.onNodeWithText("Отправить в Свой сервер?").assertIsDisplayed()
+            compose.onNodeWithText("Конец первого источника", substring = true).assertDoesNotExist()
+            compose.onNodeWithTag("ai-confirm-source-0").performScrollTo().performClick()
+            compose.onNodeWithText("Конец первого источника", substring = true).assertExists()
             compose.onNodeWithText("Отмена").performClick()
             compose.onNodeWithTag("ai-center-result").assertDoesNotExist()
         } finally {

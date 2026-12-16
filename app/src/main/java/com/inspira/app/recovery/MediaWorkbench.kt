@@ -15,6 +15,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -558,6 +559,9 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     onSave: (String?) -> Unit,
     fresh: Boolean = false,
     sourceImage: File? = null,
+    versions: List<JSONObject> = emptyList(),
+    stale: Boolean = false,
+    onActivateVersion: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val displayed = saved.ifBlank { original }
@@ -569,6 +573,8 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     var beforeCheck by rememberSaveable { mutableStateOf<String?>(null) }
     var showOriginal by rememberSaveable(displayed, original) { mutableStateOf(false) }
     var compareWithPhoto by rememberSaveable { mutableStateOf(false) }
+    var reviewRevision by rememberSaveable { mutableStateOf<String?>(null) }
+    val review = versions.drop(1).firstOrNull { it.ocrRevision() == reviewRevision }
     val current = if (editing) draft else if (showOriginal) original else displayed
     val uncertainUnits = remember(current) { ambiguousOcrUnits(current) }
     val locked = saving || checking
@@ -607,6 +613,8 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding().imePadding()) {
             RecoverySheetHeader(if (editing) "Редактировать текст" else "Распознанный текст",
                 "Закрыть распознанный текст", onClose, locked)
+            if (stale) Text("Активная версия изменилась. Можно скопировать этот черновик и открыть актуальную версию заново.",
+                color = HubPalette.Danger, fontSize = 13.sp)
             val hasTextVersions = !editing && saved.isNotBlank() && original.isNotBlank() && saved != original
             if (sourceImage != null || hasTextVersions) Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -618,6 +626,24 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                 if (hasTextVersions) {
                     CompactChip("Сохранённый текст", selected = !showOriginal) { showOriginal = false }
                     CompactChip("Исходный OCR", selected = showOriginal) { showOriginal = true }
+                }
+            }
+            if (!editing && versions.size > 1) {
+                var open by remember { mutableStateOf(false) }
+                Box {
+                    TextButton(onClick = { open = true }, enabled = !locked) { Text("Версии OCR · ${versions.size}") }
+                    DropdownMenu(open, { open = false }) {
+                        versions.drop(1).asReversed().forEachIndexed { index, version ->
+                            DropdownMenuItem(text = {
+                                Column {
+                                    val label = if (version.text("editedText").isNotBlank()) "Выверенный текст" else "Исходный OCR"
+                                    Text("$label · ${index + 1}")
+                                    Text(version.text("editedText").ifBlank { version.text("text") }, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = HubPalette.Muted)
+                                }
+                            }, onClick = { open = false; reviewRevision = version.ocrRevision() })
+                        }
+                    }
                 }
             }
             if (compareWithPhoto && sourceImage != null) {
@@ -668,8 +694,8 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                     HubIcon("edit", "Изменить", { draft = current; editing = true }, enabled = !locked)
                 }
                 HubIcon("download", "Сохранить", { onSave(current.trim()) },
-                    enabled = !locked && current.isNotBlank() && (!showOriginal || editing))
-                if (saved.isNotBlank() && !fresh) {
+                    enabled = !locked && !stale && current.isNotBlank() && (!showOriginal || editing))
+                if (saved.isNotBlank() && !fresh && !stale) {
                     var menu by remember { mutableStateOf(false) }
                     Box {
                         HubIcon("more", "Другие действия с текстом", { menu = true }, enabled = !locked)
@@ -681,6 +707,14 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             }
         }
     }
+    if (review != null) AlertDialog(onDismissRequest = { reviewRevision = null }, title = { Text("Версия распознавания") },
+        text = { SelectionContainer { Text(review.text("editedText").ifBlank { review.text("text") },
+            Modifier.verticalScroll(rememberScrollState())) } },
+        confirmButton = { TextButton(onClick = {
+            reviewRevision = null
+            onActivateVersion(review.ocrRevision())
+        }, enabled = !locked) { Text("Сделать активной") } },
+        dismissButton = { TextButton(onClick = { reviewRevision = null }) { Text("Закрыть") } })
 }
 
 /** Preserved source attribution for combined-carousels; navigation requires an explicit tap. */

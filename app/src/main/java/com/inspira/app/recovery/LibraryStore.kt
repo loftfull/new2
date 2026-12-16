@@ -37,6 +37,8 @@ internal fun copyBounded(input: InputStream, out: OutputStream, limit: Long): Lo
         require(total <= limit) { "Файл превышает допустимый размер" }; out.write(buffer, 0, n) }
     return total
 }
+internal const val LIBRARY_ARCHIVE_LIMIT = 2L * 1024 * 1024 * 1024
+private const val ARCHIVE_DISK_RESERVE = 16L * 1024 * 1024
 internal fun canonicalUrl(raw: String): String {
     val u = URI(raw.trim()); val host = u.host?.lowercase() ?: error("Нужна полная ссылка")
     require(u.scheme?.lowercase() in setOf("https", "http") && u.userInfo == null) { "Поддерживаются HTTP/HTTPS ссылки без пароля" }
@@ -686,6 +688,25 @@ internal class LibraryStore(
         record.put("recoveryMediaOcrHistory",history)
     }
 
+    private fun rememberOcrVersion(record: JSONObject, attachmentId: String, scan: JSONObject) {
+        val groups = record.optJSONObject(OCR_VERSIONS_KEY) ?: JSONObject()
+        val key = "$attachmentId:${scan.text("sha256")}"
+        val versions = groups.optJSONArray(key) ?: JSONArray()
+        val equivalent = versions.objects().any { it.sameOcrVersion(scan) }
+        if (equivalent) return
+        require(versions.length() < 12 && groups.keys().asSequence().sumOf { groups.optJSONArray(it)?.length() ?: 0 } < 64) {
+            "Достигнут предел сохранённых версий распознавания"
+        }
+        versions.put(JSONObject(scan.toString()).put("scanId", scan.ocrRevision()))
+        record.put(OCR_VERSIONS_KEY, groups.put(key, versions))
+    }
+
+    private fun validateOcrPayload(record: JSONObject) {
+        require(record.toString().toByteArray(Charsets.UTF_8).size <= 1_500_000) {
+            "Результат не помещается в материал. Сохраните распознанный текст отдельной заметкой или файлом."
+        }
+    }
+
     private fun switchOcr(record: JSONObject, attachmentId: String, previousSha: String, nextSha: String,
         nextVersionId: String = attachmentId) {
         val scans = record.optJSONObject("recoveryMediaOcr") ?: JSONObject()
@@ -760,40 +781,90 @@ internal class LibraryStore(
     }
 
     @Synchronized fun saveMediaOcr(id: String, asset: JSONObject, text: String, region: ImageEdit = ImageEdit(),
-        model: String = "tessdata_best", engine: String = "Tesseract 5.5.1", editedText: String? = null) {
+        model: String = "tessdata_best", engine: String = "Tesseract 5.5.1", editedText: String? = null): Boolean {
         val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
         val active = activeOcrAsset(entry,asset)
         require(active.text("mimeType").startsWith("image/")) { "Для распознавания нужно изображение" }
         require(text.length <= 100_000) { "Текст распознавания слишком большой" }
+        val versions = entry.ocrVersions(active)
+        var activeChanged = true
         edit(id) { record ->
             val scans = record.optJSONObject("recoveryMediaOcr") ?: JSONObject()
+            val previous = scans.optJSONObject(active.text("id"))?.takeIf { it.text("sha256") == asset.text("sha256") }
             val result = JSONObject().put("text", text).put("sha256", asset.text("sha256"))
                 .put("language", "rus+eng").put("engine", engine).put("at", System.currentTimeMillis())
-                .put("model", model)
+                .put("model", model).put("scanId", UUID.randomUUID().toString())
             if (region.changed) result.put("region", region.editMetadata())
             if (editedText != null) {
                 require(editedText.isNotBlank() && editedText.length <= 100_000) { "Проверьте длину текста" }
                 if (editedText != text) result.put("editedText", editedText)
-            } else {
-                scans.optJSONObject(active.text("id"))?.takeIf { it.text("sha256") == asset.text("sha256") }
-                    ?.text("editedText")?.takeIf(String::isNotBlank)?.let { result.put("editedText", it) }
+            }
+            if (previous != null) {
+                val sameScan = previous.sameOcrVersion(result, includeEdits = false)
+                if (sameScan && (result.text("editedText").isBlank() || previous.text("editedText") == result.text("editedText"))) {
+                    activeChanged = true
+                    return@edit
+                }
+                if (previous.text("editedText").isNotBlank()) {
+                    rememberOcrVersion(record, active.text("id"), result)
+                    validateOcrPayload(record)
+                    activeChanged = false
+                    return@edit
+                }
+                versions.drop(1).firstOrNull { it.sameOcrVersion(result) }?.let { existing ->
+                    selectOcrVersion(record, active, existing)
+                    validateOcrPayload(record)
+                    return@edit
+                }
+                rememberOcrVersion(record, active.text("id"), previous)
             }
             scans.put(active.text("id"), result)
             retainOcr(record,active.text("id"),result)
             record.put("recoveryMediaOcr", scans)
+            validateOcrPayload(record)
+        }
+        return activeChanged
+    }
+
+    @Synchronized fun activateOcrVersion(id: String, asset: JSONObject, revision: String) {
+        val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
+        val active = activeOcrAsset(entry, asset)
+        val current = entry.ocrVersions(active)
+        val selected = checkNotNull(current.firstOrNull { it.ocrRevision() == revision }) { "Версия распознавания недоступна" }
+        if (current.firstOrNull()?.ocrRevision() == revision) return
+        edit(id) { record ->
+            selectOcrVersion(record, active, selected)
+            validateOcrPayload(record)
         }
     }
 
-    @Synchronized fun editMediaOcr(id: String, asset: JSONObject, text: String?) {
+    private fun selectOcrVersion(record: JSONObject, asset: JSONObject, selected: JSONObject) {
+        val id = asset.text("id")
+        val groups = record.optJSONObject(OCR_VERSIONS_KEY) ?: JSONObject()
+        val group = "$id:${asset.text("sha256")}"
+        val others = groups.optJSONArray(group)?.objects().orEmpty().filter { it.ocrRevision() != selected.ocrRevision() }
+        record.put(OCR_VERSIONS_KEY, groups.put(group, JSONArray(others)))
+        val scans = record.optJSONObject("recoveryMediaOcr") ?: JSONObject()
+        scans.optJSONObject(id)?.let { rememberOcrVersion(record, id, it) }
+        record.put("recoveryMediaOcr", scans.put(id, JSONObject(selected.toString())))
+        retainOcr(record, id, selected)
+    }
+
+    @Synchronized fun editMediaOcr(id: String, asset: JSONObject, text: String?, expectedRevision: String? = null) {
         val entry = checkNotNull(find(id)) { "Материал недоступен" }
         val active = activeOcrAsset(entry,asset)
         val scan = checkNotNull(entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(active.text("id"))
             ?.takeIf { it.text("sha256") == asset.text("sha256") }) { "Результат распознавания недоступен" }
+        check(expectedRevision == null || scan.ocrRevision() == expectedRevision) { "Версия распознавания изменилась" }
         require(text == null || text.isNotBlank() && text.length <= 100_000) { "Проверьте длину текста" }
+        val previous = JSONObject(scan.toString())
         if (text == null) scan.remove("editedText") else scan.put("editedText", text)
+        if (previous.text("editedText") == scan.text("editedText")) return
+        scan.put("scanId", UUID.randomUUID().toString())
         edit(id) { record ->
             retainOcr(record,active.text("id"),scan)
             record.getJSONObject("recoveryMediaOcr").put(active.text("id"), scan)
+            validateOcrPayload(record)
         }
     }
     @Synchronized fun setDeleted(id: String, deleted: Boolean) {
@@ -1209,7 +1280,8 @@ internal class LibraryStore(
         importArchiveInternal(input, portable = true, keepLocalTagRules = keepLocalTagRules)
 
     private fun importArchiveInternal(input: InputStream, portable: Boolean, keepLocalTagRules: Boolean = false): ArchiveImportReport {
-        val stage = File(app.cacheDir, "restore-${UUID.randomUUID()}").apply { mkdirs() }
+        val stage = File(app.cacheDir, "restore-${UUID.randomUUID()}")
+        check(stage.mkdirs()) { "Не удалось подготовить папку восстановления" }
         try {
             var total = 0L; var count = 0
             val stagedFiles = mutableMapOf<String, File>()
@@ -1227,8 +1299,18 @@ internal class LibraryStore(
                     // ZIP names are archive identifiers and may exceed the filesystem's filename limit.
                     val f = File(stage, count.toString())
                     require(stagedFiles.putIfAbsent(name, f) == null) { "Повтор пути в архиве" }
-                    f.outputStream().use { total+=copyBounded(zip,it,if(name=="library.json") 16L*1024*1024 else 64L*1024*1024) }
-                    require(total<=512L*1024*1024) { "Архив слишком велик" }
+                    val entryLimit = if (name == "library.json") 16L * 1024 * 1024 else 64L * 1024 * 1024
+                    val archiveRemaining = LIBRARY_ARCHIVE_LIMIT - total
+                    val available = (stage.usableSpace - ARCHIVE_DISK_RESERVE).coerceAtLeast(0L)
+                    val limit = minOf(entryLimit, archiveRemaining, available)
+                    f.outputStream().use { output ->
+                        try { total += copyBounded(zip, output, limit) }
+                        catch (failure: IllegalArgumentException) {
+                            if (limit == archiveRemaining) error("Распакованный архив превышает 2 ГиБ")
+                            if (limit == available) error("Недостаточно места для распаковки архива")
+                            throw failure
+                        }
+                    }
                 }
             }
             val manifest = requireNotNull(stagedFiles["library.json"]) { "В архиве отсутствует описание библиотеки" }
@@ -1328,7 +1410,7 @@ internal class LibraryStore(
                 }
                 val contentFields = setOf(
                     "attachments", "webPublication", "publication", "externalPublication", "originalText", "state", "error",
-                    "recoverySnapshotAttachmentId", "recoveryMediaOcr", "recoveryMediaOcrHistory", "recoveryImageReplacements",
+                    "recoverySnapshotAttachmentId", "recoveryMediaOcr", "recoveryMediaOcrHistory", OCR_VERSIONS_KEY, "recoveryImageReplacements",
                     "recoveryReadingText", "recoveryHiddenMedia", "ocr",
                     POST_PROOFREAD_KEY,
                     "recoveryImageFraming",
@@ -1488,6 +1570,10 @@ internal class LibraryStore(
                         false
                     }
                 }
+                val newBytes = missing.sumOf { it.key.length() }
+                require(newBytes == 0L || mediaRoot.usableSpace >= newBytes + ARCHIVE_DISK_RESERVE) {
+                    "Недостаточно места для восстановления новых вложений"
+                }
                 for ((src, dst) in missing) {
                     val temp = File(mediaRoot, ".incoming-${UUID.randomUUID()}")
                     try {
@@ -1640,8 +1726,8 @@ internal class LibraryStore(
             .put("recoveryMembers",JSONArray(members)).put("recoveryReceipts",JSONArray(receipts))
         exportedTagPolicy?.let { doc.put("recoveryTagAliases", it) }
         val bytes = doc.toString().toByteArray(Charsets.UTF_8)
-        require(bytes.size <= 16 * 1024 * 1024 && files.values.sumOf { it.bytes } + bytes.size <= 512L * 1024 * 1024) {
-            "Библиотека превышает лимиты восстановления этой проверочной версии (512 МБ суммарно, 64 МБ на файл). Архив не создан."
+        require(bytes.size <= 16 * 1024 * 1024 && files.values.sumOf { it.bytes } + bytes.size <= LIBRARY_ARCHIVE_LIMIT) {
+            "Библиотека превышает предел архива: 2 ГиБ суммарно, 64 МиБ на вложение, 16 МиБ на описание. Архив не создан."
         }
         return ArchiveExport(bytes,files.values.toList())
     }

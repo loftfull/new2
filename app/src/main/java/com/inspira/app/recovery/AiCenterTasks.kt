@@ -122,7 +122,8 @@ internal fun aiCenterTextPayload(
     }
 }
 
-internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: String, existingId: String? = null): String = synchronized(this) {
+internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: String, existingId: String? = null,
+    expectedBody: String? = null): String = synchronized(this) {
     val body = recoveryAiPrefix(text.trim(), AiCenterAnswerLimit)
     require(body.isNotBlank() && result.sources.isNotEmpty()) { "Добавьте текст результата" }
     if (existingId != null) {
@@ -131,6 +132,7 @@ internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: Strin
             saved.json.optJSONArray(AiCenterRefsKey)?.toString() == JSONArray(result.sources.map(AiCenterSource::reference)).toString()) {
             "Заметка изменилась или больше недоступна"
         }
+        check(expectedBody == null || !saved.hasReaderBodyOverride && saved.readerBody == expectedBody) { "Заметка изменилась. Сохраните результат как отдельную заметку." }
         edit(existingId) { it.put("originalText", body) }
         return@synchronized existingId
     }
