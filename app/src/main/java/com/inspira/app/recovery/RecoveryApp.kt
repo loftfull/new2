@@ -90,9 +90,7 @@ private fun RecoveryLibrary(
     val store = remember(context, project.id) { LibraryStore.get(context, project.id) }
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
     val tagAliases by store.tagAliases.collectAsState()
-    val prefs = remember(context, project.id) {
-        context.getSharedPreferences(if (project.id.isEmpty()) "catalog" else "catalog-${project.id}", 0)
-    }
+    val prefs = remember(context, project.id) { topicCatalogPreferences(context, project.id) }
     val aiChatSession = rememberRecoveryAiChatSession()
     var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
     var nav by rememberSaveable{mutableStateOf("Библиотека")};var selected by rememberSaveable{mutableStateOf<String?>(null)}
@@ -104,8 +102,8 @@ private fun RecoveryLibrary(
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
     var trashReload by remember { mutableIntStateOf(0) }
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
-    var initialFullscreenPlaying by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val reelsFullscreenPlayback = rememberSaveable { hashMapOf<String, VideoPlayback>() }
+    var initialFullscreenPlayback by rememberSaveable { mutableStateOf<VideoPlayback?>(null) }
+    val reelsFullscreenPlayback = rememberVideoPlaybackHistory()
     var source by rememberSaveable{mutableStateOf(ALL_CATALOG_SOURCES)};var topic by rememberSaveable{mutableStateOf<String?>(null)}
     var materialFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
     var editingSection by rememberSaveable { mutableStateOf<String?>(null) }
@@ -166,15 +164,28 @@ private fun RecoveryLibrary(
     var savingNewTopic by remember { mutableStateOf(false) }
     var newTopicError by rememberSaveable { mutableStateOf<String?>(null) }
     var topicLabels by remember(prefs) { mutableStateOf(prefs.readTopicLabels()) }
-    fun storeTopicPreset(name: String, preset: TopicCoverPreset?) {
-        topicCovers = if (preset == null) topicCovers - name else topicCovers + (name to preset)
-        prefs.writeTopicCovers(topicCovers)
-        illustratedOverrides = when {
-            preset == null -> illustratedOverrides - name
-            !illustratedTopics -> illustratedOverrides + name
-            else -> illustratedOverrides
+    val topicAppearanceRevision by store.topicAppearanceRevision.collectAsState()
+    LaunchedEffect(topicAppearanceRevision) {
+        if (topicAppearanceRevision > 0) {
+            illustratedTopics = prefs.getBoolean("illustrated-topics", true)
+            topicCovers = prefs.readTopicCovers()
+            illustratedOverrides = prefs.getStringSet("illustrated-topic-overrides", emptySet()).orEmpty().toSet()
+            topicPhotos = topicPhotoPreferences.read()
+            savedTopics = prefs.getStringSet("named-topics", emptySet()).orEmpty().toList()
+            topicLabels = prefs.readTopicLabels()
         }
-        prefs.edit().putStringSet("illustrated-topic-overrides", illustratedOverrides).apply()
+    }
+    fun storeTopicPreset(name: String, preset: TopicCoverPreset?) = synchronized(topicAppearanceLock) {
+        val savedCovers = prefs.readTopicCovers()
+        topicCovers = if (preset == null) savedCovers - name else savedCovers + (name to preset)
+        val overrides = prefs.getStringSet("illustrated-topic-overrides", emptySet()).orEmpty()
+        illustratedOverrides = when {
+            preset == null -> overrides - name
+            !prefs.getBoolean("illustrated-topics", true) -> overrides + name
+            else -> overrides.toSet()
+        }
+        prefs.edit().putString("topic-covers", JSONObject(topicCovers.mapValues { it.value.name }).toString())
+            .putStringSet("illustrated-topic-overrides", illustratedOverrides).apply()
     }
     val catalogEntries = remember(all) { all.filterNot { it.collectionOnly } }
     val availableTopics = remember(catalogEntries, savedTopics) {
@@ -251,7 +262,7 @@ private fun RecoveryLibrary(
     fun closeDetail() {
         selected?.let { stateHolder.removeState("detail:$it") }
         initialFullscreenPosition = null
-        initialFullscreenPlaying = null
+        initialFullscreenPlayback = null
         initialCollectionAttachment = null
         val previous = aiBackStack.lastOrNull()
         if (previous != null) {
@@ -283,7 +294,7 @@ private fun RecoveryLibrary(
         aiMaterialId = null
         initialCollectionAttachment = null
         initialFullscreenPosition = null
-        initialFullscreenPlaying = null
+        initialFullscreenPlayback = null
         selectedFromCatalog = false
         detailIds = listOf(id)
         selected = id
@@ -416,6 +427,8 @@ private fun RecoveryLibrary(
                     if (report.enriched > 0) add("дополнено ${report.enriched}")
                     if (report.skipped > 0) add("совпадений ${report.skipped}")
                     if (report.tagAliasesImported > 0) add("вариантов тегов ${report.tagAliasesImported}")
+                    if (report.topicAppearanceImported) add("оформление тем восстановлено")
+                    if (report.topicAppearancePending) add("оформление тем будет применено при открытии профиля")
                 }.joinToString(" · ")
             } catch (e: ArchiveMergeConflictException) {
                 stagedArchiveUri = uri
@@ -523,9 +536,9 @@ private fun RecoveryLibrary(
                 foreground = foreground,
                 fromCollection = collection != null && !returnToSearch,
                 initialFullscreenPosition = initialFullscreenPosition,
-                initialFullscreenPlaying = initialFullscreenPlaying,
-                onReturnFullscreenPlayback = if (reelsOpen && initialFullscreenPlaying != null) {
-                    { entry, asset, playback -> reelsFullscreenPlayback[videoPlaybackKey(entry.id, asset)] = playback }
+                initialFullscreenPlayback = initialFullscreenPlayback,
+                onReturnFullscreenPlayback = if (reelsOpen && initialFullscreenPlayback != null) {
+                    { entry, asset, playback -> reelsFullscreenPlayback.storePlayback(videoPlaybackKey(entry.id, asset), playback) }
                 } else null,
                 initialMediaAttachment = initialCollectionAttachment,
                 onExitInitialFullscreen = ::closeDetail,
@@ -612,10 +625,14 @@ private fun RecoveryLibrary(
                 onNewTopic = { newTopicError = null; newTopicOpen = true },
                 onTopicSettings = { topicDesignOpen = true },
                 topicLabels = topicLabels,
+                topicAppearanceRevision = topicAppearanceRevision,
                 onChooseTopicLabel = { name, label ->
-                    val default = if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name
-                    topicLabels = if (label.isBlank() || label == default) topicLabels - name else topicLabels + (name to label)
-                    prefs.writeTopicLabels(topicLabels)
+                    synchronized(topicAppearanceLock) {
+                        val default = if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name
+                        val savedLabels = prefs.readTopicLabels()
+                        topicLabels = if (label.isBlank() || label == default) savedLabels - name else savedLabels + (name to label)
+                        prefs.writeTopicLabels(topicLabels)
+                    }
                 },
                 onOpen = {
                     detailIds = visible.map(LibraryEntry::id)
@@ -740,21 +757,20 @@ private fun RecoveryLibrary(
                                         onDetails = { id -> detailIds = reelsIds; selected = id },
                                         resumedPlayback = reelsFullscreenPlayback,
                                         onPlaybackEnd = { id, asset, playback ->
-                                            reelsFullscreenPlayback[videoPlaybackKey(id, asset)] = playback
+                                            reelsFullscreenPlayback.storePlayback(videoPlaybackKey(id, asset), playback)
                                         },
                                         onFullscreen = { id, asset, playback ->
                                             detailIds = reelsIds
                                             initialCollectionAttachment = asset.text("id")
                                             initialFullscreenPosition = playback.positionMs
-                                            initialFullscreenPlaying = playback.playing
+                                            initialFullscreenPlayback = playback
                                             selected = id
                                         }, onRetry = { id -> task { store.requestImportRetry(id); null } },
                                         onOpenSource = { url ->
-                                            val uri = Uri.parse(url)
-                                            if (uri.scheme == "https" && instagramPostIdentity(url) != null) {
-                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                                                    .onFailure { message = "Не удалось открыть источник" }
-                                            }
+                                            val canonical = instagramPostIdentity(url)?.let { canonicalUrl(url) }
+                                            if (canonical == null) message = "Ссылка на источник недоступна"
+                                            else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(canonical))) }
+                                                .onFailure { message = "Не удалось открыть источник" }
                                         }, onFrame = { entry, asset, time ->
                                             task {
                                                 val file = checkNotNull(store.localFile(asset)) { "Видео недоступно" }
@@ -771,7 +787,7 @@ private fun RecoveryLibrary(
                                         detailIds = listOf(id)
                                         initialCollectionAttachment = null
                                         initialFullscreenPosition = null
-                                        initialFullscreenPlaying = null
+                                        initialFullscreenPlayback = null
                                         selected = id
                                     }, onOpenMedia = { id, attachment ->
                                         val openTopic = materialById[id]?.topic
@@ -779,7 +795,7 @@ private fun RecoveryLibrary(
                                             .ifEmpty { listOf(id) }
                                         initialCollectionAttachment = attachment
                                         initialFullscreenPosition = 0L
-                                        initialFullscreenPlaying = null
+                                        initialFullscreenPlayback = null
                                         selected = id
                                     }, onSource = { url ->
                                         val uri = Uri.parse(url)
@@ -863,7 +879,8 @@ private fun RecoveryLibrary(
         if (showBackup) PostActionSheet("Резервная копия и перенос", { showBackup = false }) {
             Text("Текущий проект · ${project.name}", color = HubPalette.Muted)
             Text("В ZIP войдут материалы, файлы, коллекции, заметки и корзина этого профиля. Ключи ИИ не включены. Архив без пароля, храните его в защищённом месте.", color = HubPalette.Muted)
-            Text("До 2 ГиБ распакованных данных. Архивы больше 512 МиБ требуют эту или более новую сборку. Оформление тем хранится на этом устройстве.", color = HubPalette.Muted)
+            Text("В архив входят созданные темы, их подписи, значки и обложки. При объединении сохранённое оформление имеет приоритет, а архив заполняет недостающие настройки.", color = HubPalette.Muted)
+            Text("До 2 ГиБ распакованных данных. Архивы больше 512 МиБ требуют эту или более новую сборку.", color = HubPalette.Muted)
             PostAction("download", "Сохранить копию проекта", ::prepareExport)
             PostAction("folder", "Восстановить или объединить из ZIP") {
                 showBackup = false
@@ -966,7 +983,7 @@ private fun RecoveryLibrary(
             onReels = { openReels() }, onSelect = ::selectCatalogLayout)
         if (topicDesignOpen) TopicDesignSheet(illustratedTopics, onClose = { topicDesignOpen = false }) { illustrated ->
             illustratedTopics = illustrated
-            prefs.edit().putBoolean("illustrated-topics", illustrated).apply()
+            synchronized(topicAppearanceLock) { prefs.edit().putBoolean("illustrated-topics", illustrated).apply() }
             topicDesignOpen = false
         }
         if (newTopicOpen) CatalogTopicNameSheet(availableTopics, onClose = { newTopicOpen = false },
@@ -976,14 +993,16 @@ private fun RecoveryLibrary(
             scope.launch {
                 try {
                     if (photo != null) {
-                        val existingTopics = savedTopics.toSet()
                         topicPhotos = withContext(Dispatchers.IO) {
-                            topicPhotoPreferences.save(name, photo, namedTopics = existingTopics)
+                            topicPhotoPreferences.save(name, photo)
                         }
                     }
                     if (cover != null) storeTopicPreset(name, cover)
-                    savedTopics = (savedTopics + name).distinct()
-                    prefs.edit().putStringSet("named-topics", savedTopics.toSet()).apply()
+                    synchronized(topicAppearanceLock) {
+                        val names = prefs.getStringSet("named-topics", emptySet()).orEmpty() + name
+                        prefs.edit().putStringSet("named-topics", names).apply()
+                        savedTopics = names.toList()
+                    }
                     topic = name
                     materialFilters = materialFilters.copy(section = null)
                     newTopicOpen = false

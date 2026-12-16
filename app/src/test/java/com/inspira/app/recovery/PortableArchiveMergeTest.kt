@@ -145,6 +145,48 @@ class PortableArchiveMergeTest {
         assertNull(target.find(archivedId))
     }
 
+    @Test fun instagramArchivePrefersActiveRouteAliasOverExactTombstone() {
+        val source = project()
+        val target = project()
+        val post = "https://www.instagram.com/p/ArchiveRouteAlias/"
+        val reel = "https://www.instagram.com/reel/ArchiveRouteAlias/"
+        fun record(url: String) = LibraryEntry(JSONObject().put("id", UUID.randomUUID().toString())
+            .put("sourceUrl", url).put("originalText", url).put("title", "Данные Instagram")
+            .put("state", "READY").put("attachments", JSONArray()))
+        val archiveEntry = record(post)
+        val tombstone = record(post)
+        val active = record(reel)
+        source.upsert(archiveEntry)
+        target.upsert(tombstone)
+        target.setDeleted(tombstone.id, true)
+        target.upsert(active)
+
+        val report = target.importPortableArchive(archive(source).inputStream())
+
+        assertEquals(1, report.skipped)
+        assertEquals(listOf(active.id), target.entries.value.map { it.id })
+        assertNull(target.find(tombstone.id))
+        assertNull(target.find(archiveEntry.id))
+    }
+
+    @Test fun differingInstagramRoutesInOneArchiveAreReportedBeforeInsertingAnything() {
+        val source = project()
+        val target = project()
+        for ((route, note) in listOf("p" to "Первая версия", "reel" to "Вторая версия")) {
+            val url = "https://www.instagram.com/$route/ArchiveDifferentNotes/"
+            source.upsert(LibraryEntry(JSONObject().put("id", UUID.randomUUID().toString())
+                .put("sourceUrl", url).put("originalText", url).put("title", "Один материал")
+                .put("note", note).put("state", "READY").put("attachments", JSONArray())))
+        }
+
+        val error = assertThrows(ArchiveMergeConflictException::class.java) {
+            target.importPortableArchive(archive(source).inputStream())
+        }
+
+        assertTrue(error.report.conflicts.any { it.kind == "archive" && it.fields == listOf("note") })
+        assertTrue(target.entries.value.isEmpty())
+    }
+
     @Test fun corruptExistingBlobAbortsBeforePublishingAnyNewFile() {
         val source = project()
         val id = source.saveUrl("https://example.org/portable-corrupt-destination")

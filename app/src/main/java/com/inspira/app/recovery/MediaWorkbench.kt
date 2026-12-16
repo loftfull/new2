@@ -84,7 +84,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     playerEligible: Boolean = active,
     playbackPositions: Map<String, Long>? = null,
     onPlaybackPosition: ((JSONObject, Long) -> Unit)? = null,
-    resumedPlayback: Map<String, Boolean> = emptyMap(),
+    resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
     onPlaybackEnd: ((JSONObject, VideoPlayback) -> Unit)? = null,
     animateCatalogCover: Boolean = false,
 ) {
@@ -98,7 +98,10 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     val settledAssetId = assets[settledIndex].text("id")
     var videoZoom by remember(settledAssetId) { mutableFloatStateOf(1f) }
     var videoPositions by rememberSaveable(entry.id) { mutableStateOf<Map<String, Long>>(emptyMap()) }
-    var videoChrome by remember(settledAssetId) { mutableStateOf(false) }
+    val settledVideoKey = videoPlaybackKey(entry.id, assets[settledIndex])
+    var videoChrome by remember(settledVideoKey, playerEligible) {
+        mutableStateOf(playerEligible && resumedPlayback[settledVideoKey]?.playing == false)
+    }
     val reel = entry.isReel()
     val (background, selectBackground) = rememberViewerBackground(reels = reel)
     val image = current.text("mimeType").startsWith("image/")
@@ -140,7 +143,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                     if (video && file != null && index == pager.settledPage && playerEligible) {
                         key(id, asset.text("sha256")) {
                             val positionKey = videoPlaybackKey(entry.id, asset)
-                            val restorePlaying = resumedPlayback[positionKey]
+                            val resume = resumedPlayback[positionKey]
                             MediaPlayer(file, Modifier.fillMaxWidth(), playingAllowed = active && !pager.isScrollInProgress,
                                 inlinePictureHeight = height,
                                 onZoom = { videoZoom = it },
@@ -152,8 +155,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                                 chromeVisible = videoChrome, onToggleChrome = { videoChrome = !videoChrome },
                                 onFull = { onFull(asset, it) }, onFrame = { onFrame(asset, it) },
                                 onTools = { onTools(asset) }, backdrop = mediaBackdrop.bottom,
-                                autoPlay = restorePlaying ?: (id == playingId), startMuted = false,
-                                restoredPlayback = restorePlaying != null,
+                                autoPlay = id == playingId, resume = resume,
                                 onPlaybackEnd = { onPlaybackEnd?.invoke(asset, it) },
                                 poster = posterFile, posterFraming = poster?.let(entry::imageFraming), description = entry.readerTitle,
                                 videoOptions = { close ->
@@ -543,7 +545,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                     label = { Text("Текст") }, minLines = 3, maxLines = 10, enabled = !saving)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onSave(value.trim()) }, enabled = !saving && value.isNotBlank()) { Text("Сохранить") }
+                Button(onClick = { onSave(value) }, enabled = !saving && value.isNotBlank()) { Text("Сохранить") }
                 if (canReset) TextButton(onClick = { onSave(null) }, enabled = !saving) { Text("Вернуть оригинал") }
                 if (initial.isNotBlank()) TextButton(onClick = onDelete, enabled = !saving) { Text("Удалить весь текст", color = HubPalette.Danger) }
             }

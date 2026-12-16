@@ -72,8 +72,10 @@ internal fun aiCenterSource(entry: LibraryEntry, kind: String, text: String, ass
 
 internal fun aiCenterMaterialText(entry: LibraryEntry): String {
     val rich = entry.readerBlocks.mapNotNull { block ->
+        if (block.text("kind") == "CODE") return@mapNotNull block.readerBlockText()
+            .takeIf(String::isNotBlank)?.let { "```\n$it\n```" }
         val body = block.optJSONArray("runs")?.objects().orEmpty().joinToString("") { run ->
-            val text = displayText(run.text("text"))
+            val text = run.editableRunText()
             if (text.isBlank()) text else {
                 var rendered = if (run.optBoolean("code")) "`$text`" else text
                 if (run.optBoolean("italic")) rendered = "*$rendered*"
@@ -85,12 +87,11 @@ internal fun aiCenterMaterialText(entry: LibraryEntry): String {
         when (block.text("kind")) {
             "HEADING" -> "${"#".repeat(block.optInt("level", 2).coerceIn(1, 6))} $body"
             "LIST_ITEM" -> "${block.text("marker").ifBlank { "-" }} $body"
-            "CODE" -> "```\n$body\n```"
             else -> body
         }
     }.joinToString("\n\n")
     // "Моя заметка" is a separate, private annotation. A blank post is not consent to send it.
-    return rich.ifBlank { displayText(entry.readerBody) }.trim()
+    return rich.ifBlank { if (entry.hasReaderBodyOverride) entry.readerBody else displayText(entry.readerBody) }.trim()
 }
 
 internal val AiCenterTask.acceptsParameter: Boolean

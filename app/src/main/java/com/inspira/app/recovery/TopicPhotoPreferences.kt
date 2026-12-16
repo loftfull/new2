@@ -12,51 +12,60 @@ import java.util.UUID
 internal const val ALL_TOPICS_COVER = "\u0000all-topics"
 internal const val ALL_TOPICS_LABEL = "Все темы"
 
+internal val topicAppearanceLock = Any()
+
+internal fun topicCatalogPreferences(context: Context, projectId: String): SharedPreferences =
+    context.getSharedPreferences(if (projectId.isEmpty()) "catalog" else "catalog-$projectId", Context.MODE_PRIVATE)
+
 internal class TopicPhotoPreferences(private val context: Context, private val preferences: SharedPreferences) {
     private val directory = File(context.filesDir, "topic-covers")
+    private val mediaDirectory = File(context.filesDir, "library-media")
     private val fileName = Regex("[0-9a-f-]{36}\\.jpg")
+    private val digest = Regex("[a-f0-9]{64}")
 
-    private fun savedNames(): JSONObject =
+    internal fun savedNames(): JSONObject =
         runCatching { JSONObject(preferences.getString("topic-photos", "{}").orEmpty()) }.getOrDefault(JSONObject())
 
     fun read(): Map<String, File> {
         val saved = savedNames()
         return saved.keys().asSequence().mapNotNull { key ->
             val name = saved.optString(key)
-            if (!fileName.matches(name)) return@mapNotNull null
-            File(directory, name).takeIf { it.isFile && it.length() > 0 }?.let { key to it }
+            val file = when {
+                fileName.matches(name) -> File(directory, name)
+                digest.matches(name) -> File(mediaDirectory, name)
+                else -> return@mapNotNull null
+            }
+            file.takeIf { it.isFile && it.length() > 0 }?.let { key to it }
         }.toMap()
     }
 
-    @Synchronized
-    fun save(topic: String, uri: Uri, namedTopics: Set<String>? = null): Map<String, File> {
+    fun save(topic: String, uri: Uri): Map<String, File> = synchronized(topicAppearanceLock) {
         val source = prepareCollectionPhoto(context, uri)
         val previous = read()[topic]
         val target = File(directory, "${UUID.randomUUID()}.jpg")
         try {
             check(directory.isDirectory || directory.mkdirs()) { "Не удалось создать папку обложек" }
             Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            val editor = preferences.edit().putString("topic-photos", savedNames().put(topic, target.name).toString())
-            if (namedTopics != null) editor.putStringSet("named-topics", namedTopics + topic)
-            check(editor.commit()) { "Не удалось сохранить обложку" }
+            check(preferences.edit().putString("topic-photos", savedNames().put(topic, target.name).toString()).commit()) {
+                "Не удалось сохранить обложку"
+            }
         } catch (failure: Exception) {
             target.delete()
             throw failure
         } finally {
             source.delete()
         }
-        previous?.delete()
-        return read()
+        previous?.takeIf { it.parentFile == directory }?.delete()
+        read()
     }
 
-    @Synchronized
-    fun clear(topic: String): Map<String, File> {
+    fun clear(topic: String): Map<String, File> = synchronized(topicAppearanceLock) {
         val previous = read()[topic]
         val saved = savedNames()
         if (saved.remove(topic) != null) {
             check(preferences.edit().putString("topic-photos", saved.toString()).commit()) { "Не удалось изменить обложку" }
         }
-        previous?.delete()
-        return read()
+        previous?.takeIf { it.parentFile == directory }?.delete()
+        read()
     }
 }

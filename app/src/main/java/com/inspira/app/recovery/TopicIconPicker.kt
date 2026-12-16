@@ -12,22 +12,35 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import org.json.JSONObject
 
 internal class TopicIconPreferences(context: Context, projectId: String = "") {
-    private val preferences = context.applicationContext.getSharedPreferences(
+    private val catalog = topicCatalogPreferences(context.applicationContext, projectId)
+    private val legacy = context.applicationContext.getSharedPreferences(
         if (projectId.isEmpty()) "topic_icons" else "topic_icons-$projectId", Context.MODE_PRIVATE,
     )
 
-    fun read(): Map<String, TopicIcon> = preferences.all.mapNotNull { (topic, value) ->
-        TopicIcon.entries.find { it.name == value }?.let { topic to it }
-    }.toMap()
+    fun read(): Map<String, TopicIcon> {
+        val persisted = runCatching { catalog.getString(TOPIC_ICON_PREFERENCES, null)?.let(::JSONObject) }.getOrNull()
+        val entries = if (persisted == null) legacy.all else {
+            persisted.keys().asSequence().associateWith { persisted.optString(it) }
+        }
+        return entries.mapNotNull { (topic, value) ->
+            TopicIcon.entries.find { it.name == value }?.let { topic to it }
+        }.toMap()
+    }
 
-    fun set(topic: String, icon: TopicIcon?) {
-        val editor = preferences.edit()
-        if (icon == null) editor.remove(topic) else editor.putString(topic, icon.name)
-        editor.apply()
+    fun set(topic: String, icon: TopicIcon?) = synchronized(topicAppearanceLock) {
+        val icons = read().toMutableMap()
+        if (icon == null) icons.remove(topic) else icons[topic] = icon
+        catalog.edit().putString(TOPIC_ICON_PREFERENCES, encodeTopicIcons(icons)).apply()
     }
 }
+
+internal const val TOPIC_ICON_PREFERENCES = "topic-manual-icons"
+
+internal fun encodeTopicIcons(icons: Map<String, TopicIcon>): String =
+    JSONObject(icons.mapValues { it.value.name }).toString()
 
 private val topicIconChoices = listOf(
     TopicIcon.AI to "Искусственный интеллект", TopicIcon.Technology to "Технологии",

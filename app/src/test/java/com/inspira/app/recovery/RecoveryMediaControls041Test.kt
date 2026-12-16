@@ -28,12 +28,19 @@ class RecoveryMediaControls041Test {
         var playback: VideoPlayback? = null
         try {
             compose.setContent {
-                MediaPlayer(file, Modifier.fillMaxWidth().height(320.dp), autoPlay = false,
+                MediaPlayer(file, Modifier.fillMaxWidth().height(320.dp), autoPlay = false, playingAllowed = false,
                     initialMs = 1250L, onFrame = {}, onFull = { playback = it })
             }
             compose.onNodeWithTag("video-controls").assertDoesNotExist()
             compose.onNodeWithTag("video-touch-surface").performTouchInput { doubleClick() }
             compose.runOnIdle { assertNull(playback) }
+            compose.onNodeWithTag("video-controls").assertIsDisplayed()
+            compose.onNodeWithTag("video-touch-surface").performTouchInput {
+                advanceEventTime(400)
+                click(androidx.compose.ui.geometry.Offset(12f, 12f))
+            }
+            compose.mainClock.advanceTimeBy(450)
+            compose.onNodeWithTag("video-controls").assertDoesNotExist()
             compose.onNodeWithTag("video-touch-surface").performTouchInput {
                 advanceEventTime(400)
                 click(androidx.compose.ui.geometry.Offset(12f, 12f))

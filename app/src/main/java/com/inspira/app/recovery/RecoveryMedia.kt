@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -102,7 +104,29 @@ import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
 
-internal data class VideoPlayback(val positionMs: Long, val playing: Boolean) : java.io.Serializable
+internal data class VideoPlayback(
+    val positionMs: Long,
+    val playing: Boolean,
+    val muted: Boolean = false,
+    val speed: Float = 1f,
+    val repeat: Boolean = false,
+) : java.io.Serializable
+
+private const val VideoPlaybackCacheLimit = 64
+
+internal fun MutableMap<String, VideoPlayback>.storePlayback(key: String, playback: VideoPlayback) {
+    remove(key)
+    put(key, playback)
+    while (size > VideoPlaybackCacheLimit) remove(keys.first())
+}
+
+@Composable
+internal fun rememberVideoPlaybackHistory(): MutableMap<String, VideoPlayback> = rememberSaveable(
+    saver = Saver<MutableMap<String, VideoPlayback>, ArrayList<Pair<String, VideoPlayback>>>(
+        save = { ArrayList(it.toList()) },
+        restore = { it.toMap(LinkedHashMap()) },
+    ),
+) { linkedMapOf() }
 
 @Composable internal fun LocalPicture(file:File?,description:String,modifier:Modifier=Modifier,fit:Boolean=false,target:Int=768,videoFile: File? = null,
     colorFilter: androidx.compose.ui.graphics.ColorFilter? = null, framing: ImageFraming? = null,
@@ -258,7 +282,6 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     onPosition: ((Long) -> Unit)? = null,
     videoOptions: (@Composable ColumnScope.(() -> Unit) -> Unit)? = null,
     autoPlay: Boolean = true,
-    startMuted: Boolean = false,
     poster: File? = null,
     description: String = "Видео",
     fullscreen: Boolean = false,
@@ -267,28 +290,32 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     posterFraming: ImageFraming? = null,
     onPlaybackReader: (((() -> VideoPlayback)?) -> Unit)? = null,
     inlinePictureHeight: Dp? = null,
-    restoredPlayback: Boolean = false,
     onPlaybackEnd: ((VideoPlayback) -> Unit)? = null,
     showCoverPlay: Boolean = false,
+    resume: VideoPlayback? = null,
 ) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var player by remember(file) { mutableStateOf<ExoPlayer?>(null) }
     var playbackState by remember(file) { mutableIntStateOf(Player.STATE_IDLE) }
     var playbackError by remember(file) { mutableStateOf(false) }
-    var speed by remember(file) { mutableFloatStateOf(1f) }
-    var muted by remember(file) { mutableStateOf(startMuted) }
-    var looping by remember(file) { mutableStateOf(loop) }
-    var wantsPlayback by remember(file) { mutableStateOf(autoPlay) }
+    var speed by rememberSaveable(file) { mutableFloatStateOf(resume?.speed ?: 1f) }
+    var muted by rememberSaveable(file) { mutableStateOf(resume?.muted ?: false) }
+    var looping by rememberSaveable(file) { mutableStateOf(resume?.repeat ?: loop) }
+    val startPlaying = resume?.playing ?: autoPlay
+    val startPosition = (resume?.positionMs ?: initialMs).coerceAtLeast(0L)
+    val isRestored = resume != null
+    var wantsPlayback by rememberSaveable(file) { mutableStateOf(startPlaying) }
     var hasFrame by remember(file) { mutableStateOf(false) }
     var hasPlayed by remember(file) { mutableStateOf(false) }
     var hasPrepared by remember(file) { mutableStateOf(false) }
     var isPlaying by remember(file) { mutableStateOf(false) }
-    var position by remember(file) { mutableLongStateOf(initialMs.coerceAtLeast(0)) }
+    var position by rememberSaveable(file) { mutableLongStateOf(startPosition) }
     var durationMs by remember(file) { mutableLongStateOf(0L) }
     var aspect by remember(file) { mutableFloatStateOf(0f) }
     var speedMenu by remember(file) { mutableStateOf(false) }
     var seeking by remember(file) { mutableStateOf(false) }
+    var leavingPlayer by remember(file) { mutableStateOf(false) }
     val allow by rememberUpdatedState(playingAllowed)
     val toggleChrome by rememberUpdatedState(onToggleChrome)
     val positionCallback by rememberUpdatedState(onPosition)
@@ -299,9 +326,10 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     val audioAttributes = remember { AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).build() }
 
     fun currentPosition() = if (hasPrepared) player?.currentPosition ?: position else position
+    fun snapshot() = VideoPlayback(currentPosition(), wantsPlayback, muted, speed, looping)
     fun publishPosition() { position = currentPosition(); positionCallback?.invoke(position) }
     fun syncPlayback(media: ExoPlayer) {
-        val active = allow && !playbackError && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val active = allow && !leavingPlayer && !playbackError && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         if (active && media.playbackState == Player.STATE_IDLE) media.prepare()
         media.playWhenReady = active && wantsPlayback
     }
@@ -324,9 +352,15 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         player?.pause()
     }
     fun enterFullscreen() {
-        val state = VideoPlayback(currentPosition(), wantsPlayback)
+        val state = snapshot()
+        leavingPlayer = true
         player?.pause()
         fullCallback?.invoke(state)
+    }
+    fun collapseFullscreen() {
+        leavingPlayer = true
+        player?.pause()
+        onCollapse?.invoke()
     }
 
     DisposableEffect(context, file, lifecycle) {
@@ -335,7 +369,8 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         media.setAudioAttributes(audioAttributes, !muted)
         media.setHandleAudioBecomingNoisy(true)
         media.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        media.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), initialMs.coerceAtLeast(0))
+        media.setPlaybackSpeed(speed)
+        media.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), position)
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 playbackState = player.playbackState
@@ -372,7 +407,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             }
         }
         player = media
-        onPlaybackReader?.invoke { VideoPlayback(currentPosition(), wantsPlayback) }
+        onPlaybackReader?.invoke(::snapshot)
         media.addListener(listener)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -386,7 +421,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         onDispose {
             lifecycle.removeObserver(observer)
             media.removeListener(listener)
-            val finalPlayback = VideoPlayback(currentPosition(), wantsPlayback)
+            val finalPlayback = snapshot()
             positionCallback?.invoke(finalPlayback.positionMs)
             endCallback?.invoke(finalPlayback)
             onPlaybackReader?.invoke(null)
@@ -402,8 +437,8 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             }
         }
     }
-    var localChrome by remember(file) { mutableStateOf(restoredPlayback) }
-    var destination by remember(file) { mutableFloatStateOf(initialMs.toFloat()) }
+    var localChrome by remember(file) { mutableStateOf(isRestored && !startPlaying) }
+    var destination by remember(file) { mutableFloatStateOf(startPosition.toFloat()) }
     var viewport by remember(file) { mutableStateOf(VideoViewport(1f, 0f, 0f)) }
     val zoomCallback by rememberUpdatedState(onZoom)
     val visibleChrome = if (onToggleChrome != null) chromeVisible else localChrome
@@ -416,6 +451,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     fun setControls(visible: Boolean) { if (visibleChrome != visible) toggleControls() }
     val setVideoControls by rememberUpdatedState(::setControls)
     val tapPlayback by rememberUpdatedState({ togglePlayback(); setControls(true) })
+    val tapControls by rememberUpdatedState(::toggleControls)
     val playbackIsActive by rememberUpdatedState(isPlaying)
     var temporarySpeed by remember(file) { mutableStateOf(false) }
     LaunchedEffect(visibleChrome, isPlaying, seeking, speedMenu) {
@@ -452,16 +488,19 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             }
             Row(Modifier.fillMaxWidth().height(48.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically) {
-                val pauseShown = isPlaying || buffering
+                val pauseShown = wantsPlayback && !playbackError
                 MediaControlIcon(if (pauseShown) "pause" else "play", when {
                     playbackError -> "Повторить воспроизведение"
                     pauseShown -> "Пауза"
                     else -> "Воспроизвести видео"
                 }, ::togglePlayback, selected = true)
                 MediaControlIcon(if (muted) "mute" else "volume", if (muted) "Включить звук" else "Выключить звук", {
-                    player?.let { media -> muted = !muted; media.volume = if (muted) 0f else 1f
-                        media.setAudioAttributes(audioAttributes, !muted) }
-                }, enabled = ready, selected = muted)
+                    muted = !muted
+                    player?.let { media ->
+                        media.volume = if (muted) 0f else 1f
+                        media.setAudioAttributes(audioAttributes, !muted)
+                    }
+                }, selected = muted)
                 onFrame?.let { action ->
                     MediaControlIcon("frame", "Сохранить кадр", {
                         val time = currentPosition()
@@ -493,13 +532,13 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 translationX = viewport.x; translationY = viewport.y
             }) {
                 PlayerSurface(player, Modifier.fillMaxSize(), SURFACE_TYPE_TEXTURE_VIEW)
-                if (!hasFrame || !hasPlayed && !autoPlay && !restoredPlayback && position == 0L) {
+                if (!hasFrame || !hasPlayed && !startPlaying && !isRestored && position == 0L) {
                     LocalPicture(poster, description, Modifier.fillMaxSize(), fit = true, target = 1440, videoFile = file,
                         framing = posterFraming, preferVideoFrame = true)
                 }
             }
             val canStartFromCover = showCoverPlay && !wantsPlayback && !hasPlayed &&
-                !restoredPlayback && !playbackError
+                !isRestored && !playbackError
             Box(Modifier.matchParentSize().testTag("video-touch-surface")
                 .semantics {
                     contentDescription = description
@@ -512,7 +551,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 }
                 .pointerInput(file, widthPx, heightPx) {
                     detectTapGestures(
-                        onTap = { tapPlayback() },
+                        onTap = { tapControls() },
                         onDoubleTap = { tapPlayback() },
                         onLongPress = { point ->
                             if (playbackIsActive && (point.x < widthPx * .23f || point.x > widthPx * .77f)) {
@@ -567,7 +606,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             }
             if (modeButtonVisible) {
                 val collapse = onCollapse != null
-                VideoModeButton(collapse, onCollapse ?: ::enterFullscreen,
+                VideoModeButton(collapse, if (collapse) ::collapseFullscreen else ::enterFullscreen,
                     Modifier.align(Alignment.BottomEnd).padding(bottom = modeButtonBottom))
             }
         }
@@ -749,8 +788,9 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
     onPreviousMaterial: (() -> Unit)? = null,
     onNextMaterial: (() -> Unit)? = null,
     onPlaybackPosition: ((JSONObject, Long) -> Unit)? = null,
-    initialPlayback: Boolean? = null,
+    initialPlayback: VideoPlayback? = null,
     onPlaybackReturn: ((JSONObject, VideoPlayback) -> Unit)? = null,
+    resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
 ) {
     val assets = remember(entry, requestedId) {
         galleryAssets(entry, requestedId).filter {
@@ -771,23 +811,33 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
     }
     val selected = assets[pager.settledPage.coerceIn(assets.indices)]
     val video = selected.text("mimeType").startsWith("video/")
-    var controls by remember(entry.id) { mutableStateOf(initialPlayback != null) }
+    val selectedKey = videoPlaybackKey(entry.id, selected)
+    val initialKey = rememberSaveable { videoPlaybackKey(entry.id, assets.firstOrNull { it.text("id") == requestedId } ?: assets.first()) }
+    val firstPlayback by rememberSaveable { mutableStateOf(initialPlayback) }
+    val firstPosition = rememberSaveable { initialMs }
+    val playbackByAsset = rememberVideoPlaybackHistory()
+    var controls by remember(entry.id, if (video) selectedKey else null) {
+        val resume = playbackByAsset[selectedKey] ?: firstPlayback.takeIf { selectedKey == initialKey } ?: resumedPlayback[selectedKey]
+        mutableStateOf(resume?.playing == false)
+    }
     var backgrounds by remember { mutableStateOf(false) }
     var zoom by remember(selected.text("id")) { mutableFloatStateOf(1f) }
     val gestureZoom by rememberUpdatedState(zoom)
-    val positionByEntry = remember { mutableMapOf<String, MutableMap<String, Long>>() }
-    val positions = positionByEntry.getOrPut(entry.id) { mutableMapOf(selected.text("id") to initialMs) }
-    val playbackByAsset = remember { mutableMapOf<String, VideoPlayback>() }
-    val initialKey = remember { videoPlaybackKey(entry.id, selected) }
-    var playbackReader by remember { mutableStateOf<(() -> VideoPlayback)?>(null) }
+    val positions = remember { mutableMapOf(initialKey to firstPosition) }
+    val playbackReaders = remember { mutableMapOf<String, () -> VideoPlayback>() }
+    val committedPlayback = remember { mutableMapOf<String, VideoPlayback>() }
+    fun recordPlayback(asset: JSONObject, assetKey: String, playback: VideoPlayback) {
+        positions[assetKey] = playback.positionMs
+        playbackByAsset.storePlayback(assetKey, playback)
+        if (committedPlayback.put(assetKey, playback) != playback) {
+            onPlaybackPosition?.invoke(asset, playback.positionMs)
+            onPlaybackReturn?.invoke(asset, playback)
+        }
+    }
     fun publishFinalPlayback() {
         if (!video) return
-        playbackReader?.invoke()?.let { playback ->
-            positions[selected.text("id")] = playback.positionMs
-            playbackByAsset[videoPlaybackKey(entry.id, selected)] = playback
-            onPlaybackPosition?.invoke(selected, playback.positionMs)
-            onPlaybackReturn?.invoke(selected, playback)
-        }
+        val playback = playbackReaders[selectedKey]?.invoke() ?: playbackByAsset[selectedKey] ?: return
+        recordPlayback(selected, selectedKey, playback)
     }
     fun closeViewer() {
         publishFinalPlayback()
@@ -912,11 +962,12 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
                     key(entry.id, assetId, file) {
                         val duration = videoTimeLabel(a, file)
                         val assetKey = videoPlaybackKey(entry.id, a)
-                        val restorePlaying = playbackByAsset[assetKey]?.playing
-                            ?: initialPlayback.takeIf { assetKey == initialKey }
+                        val resume = playbackByAsset[assetKey]
+                            ?: firstPlayback.takeIf { assetKey == initialKey }
+                            ?: resumedPlayback[assetKey]
                         MediaPlayer(file, Modifier.fillMaxSize().navigationBarsPadding(),
-                            initialMs = positions[assetId] ?: 0, fullscreen = true,
-                            autoPlay = restorePlaying ?: true, restoredPlayback = restorePlaying != null,
+                            initialMs = positions[assetKey] ?: 0, fullscreen = true,
+                            loop = entry.isReel(), resume = resume,
                             onCollapse = ::closeViewer,
                             playingAllowed = playingAllowed && !pager.isScrollInProgress,
                             chromeVisible = controls,
@@ -924,9 +975,11 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
                             inlineBadge = { CompactVideoBadge(entry.isReel(), duration) },
                             onFrame = { onFrame(a, it) }, onTools = { onTools(a) }, backdrop = mediaBackdrop.bottom,
                             poster = poster,
-                            onPlaybackReader = { playbackReader = it },
-                            onPlaybackEnd = { playbackByAsset[assetKey] = it },
-                            onPosition = { positions[assetId] = it; onPlaybackPosition?.invoke(a, it) }, onZoom = { zoom = it },
+                            onPlaybackReader = { reader ->
+                                if (reader == null) playbackReaders.remove(assetKey) else playbackReaders[assetKey] = reader
+                            },
+                            onPlaybackEnd = { recordPlayback(a, assetKey, it) },
+                            onPosition = { positions[assetKey] = it; onPlaybackPosition?.invoke(a, it) }, onZoom = { zoom = it },
                             videoOptions = { close ->
                                 Text(if (entry.isReel()) "Фон Reels" else "Фон видео",
                                     Modifier.padding(horizontal = 16.dp), color = HubPalette.Muted, fontSize = 12.sp)
