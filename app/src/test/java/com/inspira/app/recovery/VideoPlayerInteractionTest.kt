@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -34,21 +35,31 @@ import java.io.File
 @Config(sdk=[35], qualifiers="ru-rRU-w384dp-h740dp-xhdpi")
 class VideoPlayerInteractionTest {
     @get:Rule val compose = createComposeRule()
-    @Test fun chromeStartsHiddenSingleTapShowsAndDoubleTapDoesNotOpenFullscreen() {
+    @Test fun singleTapChangesOnlyControlsAndDoubleTapChangesOnlyPlaybackIntent() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val file = File.createTempFile("player-gesture", ".mp4", context.cacheDir)
         var opened = false
         try {
-            compose.setContent { MediaPlayer(file, Modifier.fillMaxWidth().height(320.dp), autoPlay=false, onFull={opened=true}) }
+            compose.setContent { MediaPlayer(file, Modifier.fillMaxWidth().height(320.dp), playingAllowed = false, autoPlay = false,
+                onFull = { opened = true }) }
+            val surface = compose.onNodeWithTag("video-touch-surface")
+            fun assertPlayback(label: String) = surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label))
             compose.onNodeWithTag("video-controls").assertDoesNotExist()
             compose.onNodeWithTag("media-play-mark").assertDoesNotExist()
-            compose.onNodeWithTag("video-touch-surface").performTouchInput { doubleClick() }
-            compose.runOnIdle { assertFalse(opened) }
-            compose.onNodeWithTag("video-touch-surface").performTouchInput {
-                advanceEventTime(400)
-                click(androidx.compose.ui.geometry.Offset(12f, 12f))
-            }
+            surface.performTouchInput { click(center) }
             compose.mainClock.advanceTimeBy(450)
+            assertPlayback("Пауза")
+            compose.onNodeWithTag("video-controls").assertIsDisplayed()
+            surface.performTouchInput { advanceEventTime(400); doubleClick(center) }
+            assertPlayback("Воспроизведение")
+            compose.runOnIdle { assertFalse(opened) }
+            surface.performTouchInput { advanceEventTime(400); click(center) }
+            compose.mainClock.advanceTimeBy(450)
+            compose.onNodeWithTag("video-controls").assertDoesNotExist()
+            assertPlayback("Воспроизведение")
+            surface.performTouchInput { advanceEventTime(400); doubleClick(center) }
+            compose.mainClock.advanceTimeBy(450)
+            assertPlayback("Пауза")
             compose.onNodeWithTag("video-controls").assertIsDisplayed()
             compose.onNodeWithTag("media-play-mark").assertDoesNotExist()
             compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
@@ -62,22 +73,22 @@ class VideoPlayerInteractionTest {
         } finally { file.delete() }
     }
 
-    @Test fun cornerButtonEntersAndReturnsWithoutChangingPlaybackIntentOrPosition() {
+    @Test fun cornerButtonPreservesPositionIntentMuteSpeedAndRepeatBothWays() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val file = File.createTempFile("player-mode", ".mp4", context.cacheDir)
         var returned: VideoPlayback? = null
         try {
             compose.setContent {
                 var expanded by remember { mutableStateOf<VideoPlayback?>(null) }
-                var inline by remember { mutableStateOf(VideoPlayback(1_250, false)) }
+                var inline by remember { mutableStateOf(VideoPlayback(1_250, false, muted = true, speed = 1.5f, repeat = true)) }
                 val full = expanded
                 if (full == null) {
                     MediaPlayer(file, Modifier.fillMaxWidth().height(280.dp), playingAllowed = false,
-                        initialMs = inline.positionMs, autoPlay = inline.playing, onFull = { expanded = it })
+                        resume = inline, onFull = { expanded = it })
                 } else {
                     var readPlayback by remember { mutableStateOf<(() -> VideoPlayback)?>(null) }
                     MediaPlayer(file, Modifier.fillMaxWidth().height(480.dp), playingAllowed = false,
-                        initialMs = full.positionMs, autoPlay = full.playing, fullscreen = true, restoredPlayback = true,
+                        resume = full, fullscreen = true,
                         onPlaybackReader = { readPlayback = it }, onCollapse = {
                             inline = checkNotNull(readPlayback).invoke()
                             returned = inline
@@ -94,15 +105,29 @@ class VideoPlayerInteractionTest {
             expand.performTouchInput { click() }
             compose.onNodeWithContentDescription("Вернуть обычный вид").assertIsDisplayed()
             compose.onNodeWithContentDescription("Развернуть видео").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Отключить повтор").assertIsDisplayed()
+            val settings = compose.onNodeWithContentDescription("Скорость и настройки видео")
+            settings.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1.5×"))
+            compose.onNodeWithContentDescription("Включить звук").performClick()
+            settings.performClick()
+            compose.onNodeWithText("0.75×").performClick()
+            compose.onNodeWithText("Отключить повтор видео").performClick()
+            compose.onNodeWithContentDescription("Закрыть настройки видео").performClick()
             compose.onNodeWithContentDescription("Вернуть обычный вид").performTouchInput { click() }
-            compose.runOnIdle { assertEquals(VideoPlayback(1_250, false), returned) }
+            compose.runOnIdle { assertEquals(VideoPlayback(1_250, false, speed = .75f), returned) }
+            compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Повторять").assertIsDisplayed()
+            settings.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "0.75×"))
             val surface = compose.onNodeWithTag("video-touch-surface")
             surface.performSemanticsAction(SemanticsActions.OnClick)
             surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Воспроизведение"))
             expand.performClick()
             surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Воспроизведение"))
+            surface.performTouchInput { click(center) }
+            compose.mainClock.advanceTimeBy(450)
             compose.onNodeWithContentDescription("Вернуть обычный вид").performClick()
-            compose.runOnIdle { assertEquals(VideoPlayback(1_250, true), returned) }
+            compose.runOnIdle { assertEquals(VideoPlayback(1_250, true, speed = .75f), returned) }
         } finally { file.delete() }
     }
 
@@ -194,6 +219,64 @@ class VideoPlayerInteractionTest {
             imageFile.delete()
             videoFile.delete()
             store.close()
+        }
+    }
+
+    @Test fun fullscreenExportsSettingsOfVideoBeforeMovingToAnotherSlide() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        LibraryStore(context).use { store ->
+            val video = JSONObject().put("id", "slider-video").put("sha256", "a5".repeat(32)).put("mimeType", "video/mp4")
+            val photo = JSONObject().put("id", "slider-photo").put("sha256", "b6".repeat(32)).put("mimeType", "image/png")
+            store.mediaRoot.resolve(video.text("sha256")).writeBytes(byteArrayOf(1))
+            val bitmap = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)
+            try {
+                store.mediaRoot.resolve(photo.text("sha256")).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } finally { bitmap.recycle() }
+            val entry = LibraryEntry(JSONObject().put("id", "handoff-carousel").put("title", "Два вложения")
+                .put("attachments", org.json.JSONArray(listOf(video, photo))))
+            var returned: VideoPlayback? = null
+            compose.setContent {
+                FullMedia(entry, store, video.text("id"), {}, {}, { _, _ -> }, playingAllowed = false,
+                    initialPlayback = VideoPlayback(2_000, false, muted = true, speed = 1.5f, repeat = true),
+                    onPlaybackReturn = { asset, state ->
+                        if (asset.text("id") == video.text("id")) returned = state
+                    })
+            }
+            compose.onNodeWithContentDescription("Включить звук").performClick()
+            compose.onNodeWithContentDescription("Отключить повтор").performClick()
+            compose.onNodeWithTag("video-touch-surface").performTouchInput { swipeLeft() }
+            compose.onNodeWithTag("fullscreen-photo").assertExists()
+            compose.runOnIdle { assertEquals(VideoPlayback(2_000, false, speed = 1.5f), returned) }
+        }
+    }
+
+    @Test fun recreatingFullscreenAfterSwipingKeepsInitialStateBoundToOriginalAttachment() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        LibraryStore(context).use { store ->
+            val assets = listOf("a7".repeat(32), "b8".repeat(32)).mapIndexed { index, digest ->
+                store.mediaRoot.resolve(digest).writeBytes(byteArrayOf(index.toByte()))
+                JSONObject().put("id", "clip-$index").put("sha256", digest).put("mimeType", "video/mp4")
+            }
+            val entry = LibraryEntry(JSONObject().put("id", "two-clips").put("title", "Два видео")
+                .put("attachments", org.json.JSONArray(assets)))
+            var returned: Pair<String, VideoPlayback>? = null
+            val tester = StateRestorationTester(compose)
+            tester.setContent {
+                FullMedia(entry, store, "clip-0", {}, {}, { _, _ -> }, playingAllowed = false,
+                    initialPlayback = VideoPlayback(2_000, false, muted = true, speed = 1.5f, repeat = true),
+                    onPlaybackReturn = { asset, state -> returned = asset.text("id") to state })
+            }
+            compose.onNodeWithTag("video-touch-surface").performTouchInput { swipeLeft() }
+            compose.onNodeWithTag("video-touch-surface").assert(
+                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Воспроизведение"),
+            )
+            tester.emulateSavedInstanceStateRestore()
+            val surface = compose.onNodeWithTag("video-touch-surface")
+            surface.performTouchInput { doubleClick(center) }
+            compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Повторять").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Вернуть обычный вид").performClick()
+            compose.runOnIdle { assertEquals("clip-1" to VideoPlayback(0, false), returned) }
         }
     }
 

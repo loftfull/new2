@@ -414,6 +414,7 @@ internal fun LibraryCatalog(
     topicCovers: Map<String, TopicCoverPreset> = emptyMap(),
     illustratedOverrides: Set<String> = emptySet(),
     topicPhotos: Map<String, java.io.File> = emptyMap(),
+    topicAppearanceRevision: Int = 0,
     onChangeTopicPhoto: suspend (String, android.net.Uri?) -> Unit = { _, _ -> },
     onChooseTopicCover: (String, TopicCoverPreset?) -> Unit = { _, _ -> },
     onNewTopic: () -> Unit = {},
@@ -438,7 +439,7 @@ internal fun LibraryCatalog(
     val grid = rememberLazyGridState()
     val androidContext = androidx.compose.ui.platform.LocalContext.current
     val topicIcons = remember(androidContext, projectId) { TopicIconPreferences(androidContext, projectId) }
-    var manualIcons by remember(topicIcons) { mutableStateOf(topicIcons.read()) }
+    var manualIcons by remember(topicIcons, topicAppearanceRevision) { mutableStateOf(topicIcons.read()) }
     var iconTopic by rememberSaveable { mutableStateOf<String?>(null) }
     var editLegacyIcon by rememberSaveable { mutableStateOf(false) }
     var labelTopic by rememberSaveable { mutableStateOf<String?>(null) }

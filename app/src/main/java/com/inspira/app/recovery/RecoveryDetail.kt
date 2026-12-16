@@ -80,7 +80,7 @@ internal fun displayText(raw: String): String =
     fromCollection: Boolean = false,
     initialFullscreenPosition: Long? = null,
     onExitInitialFullscreen: (() -> Unit)? = null,
-    initialFullscreenPlaying: Boolean? = null,
+    initialFullscreenPlayback: VideoPlayback? = null,
     onReturnFullscreenPlayback: ((LibraryEntry, JSONObject, VideoPlayback) -> Unit)? = null,
     onAnalyze: ((String) -> Unit)? = null,
     initialMediaAttachment: String? = null,
@@ -108,8 +108,8 @@ internal fun displayText(raw: String): String =
     var linkedUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var playbackStart by rememberSaveable { mutableLongStateOf(initialFullscreenPosition ?: 0) }
     val playbackPositions = rememberSaveable { mutableMapOf<String, Long>() }
-    val resumedPlayback = rememberSaveable { hashMapOf<String, Boolean>() }
-    var playbackStartPlaying by rememberSaveable { mutableStateOf(initialFullscreenPlaying) }
+    val resumedPlayback = rememberVideoPlaybackHistory()
+    var playbackStartState by rememberSaveable { mutableStateOf(initialFullscreenPlayback) }
     var tools by remember { mutableStateOf<MediaTarget?>(null) }
     var editImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var framingImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
@@ -248,7 +248,7 @@ internal fun displayText(raw: String): String =
         if (reopenFullscreen) returnToPhoto?.let { target ->
             mediaAttachment = target.attachmentId
             playbackStart = 0
-            playbackStartPlaying = null
+            playbackStartState = null
             showMedia = target.entryId
         }
         returnToPhoto = null
@@ -262,7 +262,7 @@ internal fun displayText(raw: String): String =
         returnToPhoto?.let { target ->
             mediaAttachment = target.attachmentId
             playbackStart = 0
-            playbackStartPlaying = null
+            playbackStartState = null
             showMedia = target.entryId
         }
         returnToPhoto = null
@@ -314,7 +314,7 @@ internal fun displayText(raw: String): String =
     fun switchFullMedia(next: LibraryEntry) {
         mediaAttachment = null
         playbackStart = 0
-        playbackStartPlaying = null
+        playbackStartState = null
         showMedia = next.id
         entries.indexOfFirst { it.id == next.id }.takeIf { it >= 0 }?.let { pager.requestScrollToPage(it) }
     }
@@ -405,7 +405,7 @@ internal fun displayText(raw: String): String =
             fun openMedia(id: String?, playback: VideoPlayback? = null) {
                 mediaAttachment = id
                 playbackStart = playback?.positionMs ?: 0
-                playbackStartPlaying = playback?.playing
+                playbackStartState = playback
                 showMedia = e.id
             }
             fun frameImage(asset: JSONObject, ratio: Float) {
@@ -494,7 +494,7 @@ internal fun displayText(raw: String): String =
                         playerEligible = foreground && pager.settledPage == page && showMedia == null,
                         playbackPositions = playbackPositions,
                         resumedPlayback = resumedPlayback,
-                        onPlaybackEnd = { asset, playback -> resumedPlayback[videoPlaybackKey(e.id, asset)] = playback.playing },
+                        onPlaybackEnd = { asset, playback -> resumedPlayback.storePlayback(videoPlaybackKey(e.id, asset), playback) },
                         onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
                         active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
                             tools == null && editImage == null && framingImage == null && scanImage == null && operation == null && created == null,
@@ -713,7 +713,7 @@ internal fun displayText(raw: String): String =
                             InlinePhoto(a, image, block.text("caption"), Modifier.fillMaxWidth().aspectRatio(ratio), ratio,
                                 isCover = index == inlineCoverIndex && pager.settledPage == page)
                         } else Text("Изображение недоступно офлайн",fontSize=13.sp,color=HubPalette.Muted)
-                        if (!e.hasReaderBodyOverride && block.text("caption").isNotBlank()) {
+                        if (block.text("caption").isNotBlank()) {
                             Text(displayText(block.text("caption")), fontSize = 12.sp, lineHeight = 17.sp, color = HubPalette.Muted)
                         }
                     } else if (block.text("kind") in setOf("VIDEO", "EMBED")) {
@@ -730,7 +730,7 @@ internal fun displayText(raw: String): String =
                                 playerEligible = foreground && pager.settledPage == page && showMedia == null,
                                 playbackPositions = playbackPositions,
                                 resumedPlayback = resumedPlayback,
-                                onPlaybackEnd = { asset, playback -> resumedPlayback[videoPlaybackKey(e.id, asset)] = playback.playing },
+                                onPlaybackEnd = { asset, playback -> resumedPlayback.storePlayback(videoPlaybackKey(e.id, asset), playback) },
                                 onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
                                 active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
                                     tools == null && editImage == null && framingImage == null && scanImage == null && operation == null && created == null,
@@ -750,7 +750,7 @@ internal fun displayText(raw: String): String =
                     }
                     else if (block.text("kind") == "LINK") {
                         val address = block.text("linkUrl")
-                        if (!e.hasReaderBodyOverride && linksFromText(address).singleOrNull() == address) TextButton(onClick = { linkedUrl = address }) {
+                        if (linksFromText(address).singleOrNull() == address) TextButton(onClick = { linkedUrl = address }) {
                             Text(block.text("label").ifBlank { Uri.parse(address).host.orEmpty() })
                         }
                     } else ReaderText(block, onLink = if (instagram) null else { address ->
@@ -818,10 +818,10 @@ internal fun displayText(raw: String): String =
                     if (initialFullscreenPosition != null) onExitInitialFullscreen?.invoke()
                 },
                     onTools = { openTools(entry, it) }, onFrame = { asset, time -> capture(entry, asset, time) },
-                    initialMs = playbackStart, initialPlayback = playbackStartPlaying,
+                    initialMs = playbackStart, initialPlayback = playbackStartState, resumedPlayback = resumedPlayback,
                     playingAllowed = operation == null,
                     onPlaybackReturn = { asset, playback ->
-                        resumedPlayback[videoPlaybackKey(entry.id, asset)] = playback.playing
+                        resumedPlayback.storePlayback(videoPlaybackKey(entry.id, asset), playback)
                         onReturnFullscreenPlayback?.invoke(entry, asset, playback)
                     },
                     onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(entry.id, asset)] = time.coerceAtLeast(0L) },
@@ -939,7 +939,7 @@ internal fun displayText(raw: String): String =
                 created = null
                 mediaAttachment = target.attachmentId
                 playbackStart = 0
-                playbackStartPlaying = null
+                playbackStartState = null
                 showMedia = target.entryId
             }) { Text("Открыть копию") } },
             dismissButton = { TextButton(onClick = { created = null }) { Text("Готово") } })
@@ -1103,11 +1103,7 @@ internal fun displayText(raw: String): String =
     } }
     editText?.let { id -> entries.find { it.id == id }?.let { entry ->
         val editedAlready = entry.hasReaderBodyOverride
-        val initial = if (editedAlready) entry.readerBody else {
-            val structured = entry.readerBlocks.map { it.readerBlockText() }.filter(String::isNotBlank)
-            if (structured.isNotEmpty()) structured.joinToString("\n\n")
-            else readingParagraphs(displayText(entry.readerBody), entry.source == "Instagram").joinToString("\n\n") { it.text }
-        }
+        val initial = remember(entry) { entry.editableReaderText }
         ReadingTextEditor(initial, operation != null, canReset = editedAlready, onDismiss = { editText = null },
             onDelete = { editText = null; removeText = id }) { newText ->
             perform("Сохранение текста", work = { store.setReaderBody(id, newText) }, done = { editText = null })

@@ -47,9 +47,10 @@ internal data class PostProofreadSource(val blocks: List<JSONObject>, val runs: 
 
 internal fun postProofreadSource(entry: LibraryEntry): PostProofreadSource {
     val original = entry.readerBlocks
-    val blocks = if (!entry.hasReaderBodyOverride && original.any { it.readerBlockText().isNotBlank() }) original else {
+    val blocks = if (original.any { it.readerBlockText().isNotBlank() }) original else {
         val cleanCaption = entry.source == "Instagram" && !entry.hasReaderBodyOverride
-        val body = displayText(entry.readerBody).takeUnless { sameReaderText(it, entry.readerTitle) }.orEmpty()
+        val source = if (entry.hasReaderBodyOverride) entry.readerBody else displayText(entry.readerBody)
+        val body = source.takeUnless { sameReaderText(it, entry.readerTitle) }.orEmpty()
         captionProofreadBlocks(body, cleanCaption).map { (kind, text) ->
             val display = JSONObject().put("kind", kind)
             val content = JSONArray()
@@ -74,7 +75,7 @@ internal fun postProofreadSource(entry: LibraryEntry): PostProofreadSource {
             if (kind == "CODE") return@forEachIndexed
             val parts = block.optJSONArray("runs")?.objects().orEmpty()
             parts.forEachIndexed { runIndex, run ->
-                val text = displayText(run.text("text"))
+                val text = run.editableRunText()
                 if (!run.optBoolean("code") && text.any(Char::isLetter) && text != run.text("href")) {
                     add(ProofreadRun(blockIndex, runIndex, text, parts.size == 1, kind !in setOf("HEADING", "TABLE_ROW")))
                 }

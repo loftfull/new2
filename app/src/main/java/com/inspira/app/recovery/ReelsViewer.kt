@@ -71,8 +71,7 @@ internal fun LibraryEntry.localReelVideo(store: LibraryStore): JSONObject? = con
                             val resumed = resumedPlayback[playbackKey]
                             MediaPlayer(clip, Modifier.fillMaxSize(), loop = true, playingAllowed = !pager.isScrollInProgress,
                                 fullscreen = true,
-                                initialMs = resumed?.positionMs ?: positions[playbackKey] ?: 0,
-                                autoPlay = resumed?.playing ?: true, restoredPlayback = resumed != null,
+                                initialMs = positions[playbackKey] ?: 0, resume = resumed,
                                 onPlaybackEnd = { onPlaybackEnd?.invoke(entry.id, asset, it) },
                                 onPosition = { time ->
                                     if (positions[playbackKey] != time) positions = HashMap(positions).apply { put(playbackKey, time) }

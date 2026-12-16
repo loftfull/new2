@@ -15,6 +15,8 @@ internal data class ArchiveImportReport(
     val imported:Int=0,val visibleImported:Int=0,val enriched:Int=0,val skipped:Int=0,
     val historiesMerged:Int=0,val collectionsImported:Int=0,val conflicts:List<ArchiveMergeConflict> = emptyList(),
     val tagAliasesImported: Int = 0,
+    val topicAppearanceImported: Boolean = false,
+    val topicAppearancePending: Boolean = false,
 )
 internal class ArchiveMergeConflictException(val report:ArchiveImportReport):IllegalStateException(
     if(report.conflicts.any { it.kind=="archive" })
@@ -31,6 +33,11 @@ private val PortableOperationalFields=setOf("id","savedAt","state","error","reco
 private val PortableReferenceFields=setOf("attachmentId","sourceAttachmentId","previewAttachmentId","articleCoverId",
     "recoverySnapshotAttachmentId","sourceVideoId","posterAttachmentId","instagramOriginalIds","publicationContentIds")
 
+/** An Instagram archive may store the same publication under /p, /reel or /tv. */
+internal fun archiveSourceIdentity(url: String): String = instagramPostIdentity(url)?.let { (_, code) ->
+    "https://www.instagram.com/p/$code/"
+} ?: canonicalUrl(url)
+
 /** Compare content/protected metadata; storage paths, IDs and operational timestamps are not authored edits. */
 private fun portableRecord(entry:LibraryEntry):JSONObject {
     val candidates=entry.attachments.groupBy { it.text("id") }.filterValues { it.size==1 }.mapValues { (_,assets)->
@@ -42,7 +49,7 @@ private fun portableRecord(entry:LibraryEntry):JSONObject {
     val origin=entry.json.optJSONObject("recoveryPartOrigin")
     if(origin!=null&&origin.text("sha256").isNotBlank()&&origin.text("attachmentId").isNotBlank()&&origin.text("attachmentId") !in candidates)
         aliases[origin.text("attachmentId") ]="source:${origin.text("sha256").lowercase()}"
-    fun link(value:String):String=runCatching{canonicalUrl(value)}.getOrDefault(value)
+    fun link(value:String):String=runCatching{archiveSourceIdentity(value)}.getOrDefault(value)
     fun normalized(value:Any?,key:String="",context:String=""):Any? = when(value){
         null,JSONObject.NULL->JSONObject.NULL
         is JSONArray->JSONArray().apply{for(i in 0 until value.length())put(normalized(value.opt(i),key,context))}
@@ -76,7 +83,7 @@ private fun portableRecord(entry:LibraryEntry):JSONObject {
             key in PortableReferenceFields||context=="replacement-map"->aliases[value]?:value
             key in setOf("sha256","sourceSha256")->value.lowercase()
             key in setOf("sourceUrl","url")->link(value)
-            key=="originalText"&&runCatching{canonicalUrl(value)==canonicalUrl(entry.url)}.getOrDefault(false)->link(value)
+            key=="originalText"&&runCatching{archiveSourceIdentity(value)==archiveSourceIdentity(entry.url)}.getOrDefault(false)->link(value)
             key=="originUrl"&&isInstagramMediaUrl(value)->runCatching{val u=URI(value);"${u.scheme}://${u.host}${u.rawPath}"}.getOrDefault(value)
             else->value
         }
@@ -101,7 +108,7 @@ internal fun portableArchiveConflicts(
     materialMap:Map<String,String>,isEmptyLink:(LibraryEntry)->Boolean,
 ):List<ArchiveMergeConflict>{
     val conflicts=mutableListOf<ArchiveMergeConflict>()
-    for(aliases in records.filter { it.url.isNotBlank() }.groupBy { canonicalUrl(it.url) }.values){
+    for(aliases in records.filter { it.url.isNotBlank() }.groupBy { archiveSourceIdentity(it.url) }.values){
         if(aliases.size<2)continue
         val first=aliases.first();val baseline=portableRecord(first)
         for(alias in aliases.drop(1)){
@@ -124,7 +131,8 @@ internal fun portableArchiveConflicts(
         val keys=before.keys().asSequence().toSet()+archived.keys().asSequence().toSet()
         val allowedContent=if(!local.second&&incoming.id !in deletedIds&&isEmptyLink(local.first)&&canEnrichFromArchive(incoming))setOf(
             "attachments","webPublication","publication","externalPublication","originalText","recoverySnapshotAttachmentId",
-            "recoveryMediaOcr","recoveryMediaOcrHistory",OCR_VERSIONS_KEY,"recoveryImageReplacements","recoveryReadingText","recoveryHiddenMedia",
+            "recoveryMediaOcr","recoveryMediaOcrHistory",OCR_VERSIONS_KEY,"recoveryImageReplacements","recoveryReadingText",
+            READER_LITERAL_EDIT_KEY,"recoveryHiddenMedia",
             POST_PROOFREAD_KEY,
             "ocr","recoveryImageFraming","recoveryVideoTranscripts",
         )else emptySet()

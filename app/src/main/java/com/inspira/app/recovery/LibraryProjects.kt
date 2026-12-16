@@ -24,6 +24,7 @@ import java.util.UUID
 internal data class LibraryProject(val id: String, val name: String)
 
 private val projectWriteLock = Any()
+private val restoringProjectIds = mutableSetOf<String>()
 private val homeProject = LibraryProject("", "Дом")
 private val projectIdPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -64,28 +65,33 @@ internal class LibraryProjectSettings(context: Context) {
     fun restoreNew(target: LibraryProject, input: java.io.InputStream): ArchiveImportReport {
         require(target.id.isNotEmpty() && validLibraryProjectId(target.id))
         val dbName = libraryDatabaseName(target.id)
-        val profiles = list()
-        require(profiles.none { it.id == target.id } && !app.getDatabasePath(dbName).exists())
-        require(validatedName(target.name, profiles) == target.name)
-        val report = try {
-            LibraryStore(app, projectId = target.id).use { it.importPortableArchive(input) }
-        } catch (failure: Exception) {
-            // Only this fresh, unpublished database belongs to this operation. Media are shared.
-            app.deleteDatabase(dbName)
-            throw failure
-        }
         synchronized(projectWriteLock) {
-            val current = list()
-            try {
-                validatedName(target.name, current)
-            } catch (conflict: IllegalArgumentException) {
-                app.deleteDatabase(dbName)
-                throw conflict
-            }
-            save(current + target)
+            val profiles = list()
+            require(profiles.none { it.id == target.id } && !app.getDatabasePath(dbName).exists())
+            require(validatedName(target.name, profiles) == target.name)
+            check(restoringProjectIds.add(target.id)) { "Этот профиль уже восстанавливается" }
         }
-        // Pending work is scheduled on activation, just like after an app restart.
-        return report
+        return try {
+            val report = LibraryStore(app, projectId = target.id).use { it.importPortableArchive(input) }
+            synchronized(projectWriteLock) {
+                val current = list()
+                validatedName(target.name, current)
+                save(current + target)
+            }
+            // Pending work is scheduled on activation, just like after an app restart.
+            report
+        } catch (failure: Exception) {
+            synchronized(projectWriteLock) {
+                // A failed preference commit may already have published the profile in memory.
+                if (list().none { it.id == target.id }) {
+                    app.deleteDatabase(dbName)
+                    app.deleteSharedPreferences("catalog-${target.id}")
+                }
+            }
+            throw failure
+        } finally {
+            synchronized(projectWriteLock) { restoringProjectIds.remove(target.id) }
+        }
     }
 
     fun create(name: String): LibraryProject = synchronized(projectWriteLock) {

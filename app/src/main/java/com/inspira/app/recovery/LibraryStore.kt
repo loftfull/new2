@@ -207,6 +207,9 @@ internal class LibraryStore(
     private val mutableTagAliases = MutableStateFlow(TagAliases())
     val tagAliases = mutableTagAliases.asStateFlow()
     val mediaRoot = File(app.filesDir, "library-media").apply { mkdirs() }
+    private val topicAppearanceArchive by lazy { TopicAppearanceArchive(app, projectId, mediaRoot) }
+    private val mutableTopicAppearanceRevision = MutableStateFlow(0)
+    val topicAppearanceRevision = mutableTopicAppearanceRevision.asStateFlow()
     private val mutable = MutableStateFlow<List<LibraryEntry>>(emptyList())
     val collections = MutableStateFlow<List<LibraryCollection>>(emptyList())
     val entries = mutable.asStateFlow()
@@ -251,7 +254,30 @@ internal class LibraryStore(
 
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
+        // Additive metadata lets older APKs keep opening the same schema-7 database.
+        if (!db.isReadOnly) db.execSQL("CREATE TABLE IF NOT EXISTS pending_topic_restore(id INTEGER PRIMARY KEY CHECK(id=1), appearance TEXT NOT NULL)")
         mutableTagAliases.value = readTagPolicy(db) ?: TagAliases()
+    }
+
+    private fun pendingTopicAppearance(db: SQLiteDatabase): String? =
+        db.rawQuery("SELECT appearance FROM pending_topic_restore WHERE id=1", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+
+    private fun replayTopicAppearance(db: SQLiteDatabase): Boolean {
+        if (db.isReadOnly) return false
+        val saved = pendingTopicAppearance(db) ?: return true
+        return try {
+            val committed = topicAppearanceArchive.merge(ArchivedTopicAppearance.decode(JSONObject(saved)))
+            if (committed) {
+                db.delete("pending_topic_restore", "id=1", null)
+                mutableTopicAppearanceRevision.value += 1
+            }
+            committed
+        } catch (_: Exception) {
+            android.util.Log.w("LibraryStore", "Topic appearance restore remains pending")
+            false
+        }
     }
 
     private fun createTagPolicy(db: SQLiteDatabase) {
@@ -289,7 +315,9 @@ internal class LibraryStore(
     }
 
     @Synchronized fun refresh() {
-        val rows = readableDatabase.rawQuery("SELECT rowid,payload FROM materials WHERE deleted=0", null).use { cursor ->
+        val db = readableDatabase
+        if (!db.inTransaction()) replayTopicAppearance(db)
+        val rows = db.rawQuery("SELECT rowid,payload FROM materials WHERE deleted=0", null).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) add(cursor.getLong(0) to LibraryEntry(JSONObject(cursor.getString(1))))
             }
@@ -720,7 +748,12 @@ internal class LibraryStore(
     @Synchronized fun setReaderBody(id: String, text: String?) {
         require(text == null || text.length <= 200_000) { "Текст слишком большой" }
         check(find(id) != null) { "Материал недоступен" }
-        edit(id) { if (text == null) it.remove("recoveryReadingText") else it.put("recoveryReadingText", text) }
+        edit(id) { record ->
+            if (text == null) {
+                record.remove("recoveryReadingText")
+                record.remove(READER_LITERAL_EDIT_KEY)
+            } else record.put("recoveryReadingText", text).put(READER_LITERAL_EDIT_KEY, true)
+        }
     }
 
     @Synchronized fun replaceImage(id: String, originalAttachmentId: String, prepared: PreparedImage): JSONObject {
@@ -1317,6 +1350,10 @@ internal class LibraryStore(
             val root = JSONObject(manifest.readText())
             require(root.text("format")=="inspira-library" && root.optInt("schemaVersion") in 1..6) { "Нужен поддерживаемый архив материалов Inspira (схема 1–6)" }
             val archivedTags = if (root.has("recoveryTagAliases")) TagAliases.fromJson(root.opt("recoveryTagAliases")) else null
+            val archivedTopics = if (root.has(TOPIC_APPEARANCE_ARCHIVE_KEY)) {
+                ArchivedTopicAppearance.decode(root.opt(TOPIC_APPEARANCE_ARCHIVE_KEY)).takeUnless { it.isEmpty }
+            } else null
+            val topicPlan = archivedTopics?.encode()?.toString()
             val visibleRecords=strictObjects(root.opt("entries"),"entries").map(::LibraryEntry)
             val deletedRecords=if(root.has("recoveryDeletedEntries"))strictObjects(root.opt("recoveryDeletedEntries"),"recoveryDeletedEntries")else emptyList()
             val records=visibleRecords+deletedRecords.map { LibraryEntry(it.getJSONObject("payload")) }
@@ -1358,7 +1395,21 @@ internal class LibraryStore(
                     hashes.getOrPut(file) { hash(file) } == cover.photoSha) { "Повреждена обложка коллекции" }
                 copies[file] = mediaRoot.resolve(cover.photoSha)
             }
+            val topicPhotos = archivedTopics?.entries?.values.orEmpty().mapNotNull { it.photo }
+            require(topicPhotos.distinctBy { it.sha256 }.size == topicPhotos.distinct().size) {
+                "У одной обложки темы разные размеры в архиве"
+            }
+            for (photo in topicPhotos.distinct()) {
+                val file = requireNotNull(stagedFiles[photo.archivePath]) { "Не найдена обложка темы в архиве" }
+                photo.validate(file, hashes.getOrPut(file) { hash(file) })
+                copies[file] = mediaRoot.resolve(photo.sha256)
+            }
             val db=writableDatabase;var added=0
+            val previousTopicPlan = pendingTopicAppearance(db)
+            val repeatedTopicPlan = previousTopicPlan != null && previousTopicPlan == topicPlan
+            if (previousTopicPlan != null && !repeatedTopicPlan) {
+                require(replayTopicAppearance(db)) { "Не удалось завершить восстановление тем предыдущего архива" }
+            }
             var importedCount=0
             var collectionsImported=0
             var restoredTagPolicy = false
@@ -1387,12 +1438,16 @@ internal class LibraryStore(
                     }
                 // Resolve every canonical group first; an alias may precede a safe fresh ID.
                 for (entry in records) if (entry.url.isBlank()) materialMap[entry.id] = entry.id
-                val sourceGroups = records.filter { it.url.isNotBlank() }.groupBy { canonicalUrl(it.url) }
-                for ((normalized, aliases) in sourceGroups) {
-                    val existing = db.rawQuery("SELECT id FROM materials WHERE url=?",arrayOf(normalized)).use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                val sourceGroups = records.filter { it.url.isNotBlank() }.groupBy { archiveSourceIdentity(it.url) }
+                for (aliases in sourceGroups.values) {
+                    val normalized = canonicalUrl(aliases.first().url)
+                    val exact = db.rawQuery("SELECT id,deleted FROM materials WHERE url=?", arrayOf(normalized)).use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) to (cursor.getLong(1) != 0L) else null
                     }
-                    val target = existing ?: findLegacyInstagram(normalized)?.first ?: findLegacyX(normalized)?.first
+                    val existing = if (instagramPostIdentity(normalized) != null) {
+                        exact?.takeUnless { it.second } ?: findLegacyInstagram(normalized) ?: exact
+                    } else exact ?: findLegacyX(normalized)
+                    val target = existing?.first
                         ?: aliases.firstOrNull { stored(it.id) == null }?.id ?: run {
                         if (portable) throw ArchiveMergeConflictException(ArchiveImportReport(conflicts=aliases.map {
                             ArchiveMergeConflict("material",it.id,it.id,it.title.take(120),listOf("id","sourceUrl"))
@@ -1411,7 +1466,7 @@ internal class LibraryStore(
                 val contentFields = setOf(
                     "attachments", "webPublication", "publication", "externalPublication", "originalText", "state", "error",
                     "recoverySnapshotAttachmentId", "recoveryMediaOcr", "recoveryMediaOcrHistory", OCR_VERSIONS_KEY, "recoveryImageReplacements",
-                    "recoveryReadingText", "recoveryHiddenMedia", "ocr",
+                    "recoveryReadingText", READER_LITERAL_EDIT_KEY, "recoveryHiddenMedia", "ocr",
                     POST_PROOFREAD_KEY,
                     "recoveryImageFraming",
                     "recoveryVideoTranscripts",
@@ -1458,7 +1513,7 @@ internal class LibraryStore(
                     if (entry.id in inserted || entry.url.isBlank()) continue
                     val targetId=materialMap[entry.id] ?: continue
                     val local=stored(targetId)?.first ?: continue
-                    if (!runCatching { canonicalUrl(local.url)==canonicalUrl(entry.url) }.getOrDefault(false)) continue
+                    if (!runCatching { archiveSourceIdentity(local.url)==archiveSourceIdentity(entry.url) }.getOrDefault(false)) continue
                     if (mergeDownloadHistory(local.json,entry.json)) {
                         check(db.update("materials",ContentValues().apply { put("payload",local.json.toString()) },"id=?",arrayOf(targetId)) == 1)
                         historyTargets += targetId
@@ -1478,7 +1533,7 @@ internal class LibraryStore(
                     val target = stored(targetId)?.first ?: continue
                     fun sourceUrl(entry: LibraryEntry): String = entry.url.ifBlank { entry.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() }
                     fun sameSourceUrl(first: String, second: String): Boolean = first.isNotBlank() && second.isNotBlank() &&
-                        runCatching { canonicalUrl(first) == canonicalUrl(second) }.getOrDefault(false)
+                        runCatching { archiveSourceIdentity(first) == archiveSourceIdentity(second) }.getOrDefault(false)
                     val archivedUrl = sourceUrl(archivedSource)
                     val targetUrl = sourceUrl(target)
                     if ((archivedUrl.isNotBlank() || targetUrl.isNotBlank()) && !sameSourceUrl(archivedUrl,targetUrl)) continue
@@ -1560,14 +1615,18 @@ internal class LibraryStore(
                 // Validate all pre-existing blobs before publishing any new one. The pool is shared
                 // with other projects and workers, so a transaction must never delete a digest file.
                 val canonicalMediaRoot = mediaRoot.canonicalFile
+                require(copies.all { (file, target) -> hashes[file] == target.name }) { "Несогласованный хеш вложения" }
+                val repairableTopicHashes = if (repeatedTopicPlan) topicPhotos.mapTo(hashSetOf()) { it.sha256 } else emptySet()
                 val missing = copies.entries.distinctBy { it.value }.filter { (src, dst) ->
                     require(dst.canonicalFile == File(canonicalMediaRoot, dst.name)) { "Недопустимое расположение вложения" }
                     if (!dst.exists()) true
                     else {
-                        require(dst.isFile && dst.length() == src.length() && hash(dst) == dst.name) {
+                        val correct = dst.isFile && dst.length() == src.length() &&
+                            runCatching { hash(dst) == dst.name }.getOrDefault(false)
+                        require(correct || dst.isFile && dst.name in repairableTopicHashes) {
                             "Повреждён существующий файл"
                         }
-                        false
+                        !correct
                     }
                 }
                 val newBytes = missing.sumOf { it.key.length() }
@@ -1583,21 +1642,31 @@ internal class LibraryStore(
                                 target.fd.sync()
                             }
                         }
-                        require(temp.renameTo(dst)) { "Не удалось сохранить вложение" }
+                        if (dst.name in repairableTopicHashes) {
+                            installVerifiedMediaDownload(temp, mediaRoot)
+                        } else require(temp.renameTo(dst)) { "Не удалось сохранить вложение" }
                     } finally {
                         temp.delete()
                     }
                 }
                 root.optJSONArray("recoveryReceipts")?.strings()?.filter{it in setOf("requested-library.zip","requested-library-2026-11-23.zip")}?.forEach { name->db.insertWithOnConflict("receipts",null,ContentValues().apply{put("name",name)},SQLiteDatabase.CONFLICT_IGNORE) }
+                if (topicPlan != null && !repeatedTopicPlan) {
+                    db.insertOrThrow("pending_topic_restore", null, ContentValues().apply {
+                        put("id", 1)
+                        put("appearance", topicPlan)
+                    })
+                }
                 importedCount=inserted.size
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
             if (restoredTagPolicy && archivedTags != null) mutableTagAliases.value = archivedTags
             refresh()
+            val topicsPending = archivedTopics != null && pendingTopicAppearance(db) != null
             enqueuePendingImports()
             return ArchiveImportReport(imported=importedCount,visibleImported=added,enriched=enrichedTargets.size,
                 skipped=records.size-importedCount-enrichedTargets.size,historiesMerged=historyTargets.size,
-                collectionsImported=collectionsImported, tagAliasesImported = if (restoredTagPolicy) archivedTags?.rules?.size ?: 0 else 0)
+                collectionsImported=collectionsImported, tagAliasesImported = if (restoredTagPolicy) archivedTags?.rules?.size ?: 0 else 0,
+                topicAppearanceImported = archivedTopics != null && !topicsPending, topicAppearancePending = topicsPending)
         } finally { stage.deleteRecursively() }
     }
     /** A consistent metadata snapshot; slow immutable-blob validation never holds the Store monitor. */
@@ -1626,6 +1695,8 @@ internal class LibraryStore(
     private fun captureArchiveExport(): ArchiveExport {
         val db = readableDatabase
         check(!db.inTransaction()) { "Дождитесь завершения сохранения перед экспортом" }
+        require(replayTopicAppearance(db)) { "Не удалось завершить восстановление тем предыдущего архива" }
+        val topics = topicAppearanceArchive.snapshot()
         var metadataBytes = 0L
         fun budget(value: String) {
             metadataBytes += value.toByteArray(Charsets.UTF_8).size
@@ -1696,6 +1767,14 @@ internal class LibraryStore(
         val files = linkedMapOf<String,ArchiveBlob>()
         val namesByDigest = mutableMapOf<String,String>()
         val canonicalRoot = mediaRoot.canonicalFile
+        for (photo in topics.entries.values.mapNotNull { it.photo }.distinct()) {
+            val file = mediaRoot.resolve(photo.sha256)
+            require(file.canonicalFile.parentFile == canonicalRoot) { "Недопустимое расположение обложки темы" }
+            val name = photo.archivePath.removePrefix("library-media/")
+            files[name] = ArchiveBlob(name, file, photo.sha256, photo.bytes)
+            namesByDigest[photo.sha256] = name
+            require(files.size + 1 <= 10000) { "В архиве более 10000 файлов" }
+        }
         for (row in savedCollections) {
             val cover = CollectionCover.parse(row.text("cover"))
             if (cover.photoSha.isBlank()) continue
@@ -1725,6 +1804,7 @@ internal class LibraryStore(
             .put("recoveryDeletedEntries",JSONArray(deleted)).put("recoveryCollections",JSONArray(savedCollections))
             .put("recoveryMembers",JSONArray(members)).put("recoveryReceipts",JSONArray(receipts))
         exportedTagPolicy?.let { doc.put("recoveryTagAliases", it) }
+        if (!topics.isEmpty) doc.put(TOPIC_APPEARANCE_ARCHIVE_KEY, topics.encode())
         val bytes = doc.toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= 16 * 1024 * 1024 && files.values.sumOf { it.bytes } + bytes.size <= LIBRARY_ARCHIVE_LIMIT) {
             "Библиотека превышает предел архива: 2 ГиБ суммарно, 64 МиБ на вложение, 16 МиБ на описание. Архив не создан."
