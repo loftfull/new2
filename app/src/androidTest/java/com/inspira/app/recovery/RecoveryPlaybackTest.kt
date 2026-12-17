@@ -25,6 +25,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -297,7 +298,10 @@ class RecoveryPlaybackTest {
             }
             surface.performSemanticsAction(SemanticsActions.OnClick)
             compose.mainClock.autoAdvance = true
-            compose.onNodeWithContentDescription("Воспроизвести видео").assertIsDisplayed()
+            compose.waitUntil(10_000) {
+                compose.mainClock.advanceTimeBy(300)
+                compose.onNodeWithContentDescription("Воспроизвести видео").isDisplayed()
+            }
             compose.onNodeWithTag("video-touch-surface").performTouchInput {
                 val step = width / 8f
                 val offset = androidx.compose.ui.geometry.Offset(step, 0f)

@@ -344,6 +344,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     val fullCallback by rememberUpdatedState(onFull)
     val endCallback by rememberUpdatedState(onPlaybackEnd)
     val ready = !playbackError && (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)
+    val canSeek = !playbackError && hasPrepared && durationMs > 0 && player?.isCurrentMediaItemSeekable == true
     val buffering = playbackState == Player.STATE_BUFFERING && wantsPlayback
     val audioAttributes = remember { AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).build() }
 
@@ -480,8 +481,8 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     val setVideoControls by rememberUpdatedState(::setControls)
     val tapPlayback by rememberUpdatedState({ togglePlayback(); setControls(true); interaction++ })
     val tapControls by rememberUpdatedState({ setControls(!visibleChrome) })
-    LaunchedEffect(wantsPlayback, hasPlayed, playbackError) {
-        if (!wantsPlayback && (hasPlayed || playbackError)) setVideoControls(true)
+    LaunchedEffect(wantsPlayback, hasPlayed) {
+        if (!wantsPlayback && hasPlayed) setVideoControls(true)
     }
     val playbackIsActive by rememberUpdatedState(isPlaying)
     var temporarySpeed by remember(file) { mutableStateOf(false) }
@@ -554,7 +555,6 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
 
     @Composable fun Transport(modifier: Modifier) {
         Row(modifier, horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            val canSeek = ready && durationMs > 0
             val interval = seekSeconds * 1_000L
             val intervalLabel = if (seekSeconds == 1) "1 секунду" else "$seekSeconds секунд"
             VideoAction("seek-back", "Назад на $intervalLabel", tint, accent, enabled = canSeek, seekSeconds = seekSeconds) {
@@ -676,7 +676,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
                     MediaSlider(value = current.coerceIn(0f, durationMs.coerceAtLeast(1).toFloat()),
                         onValueChange = { seeking = true; destination = it }, onValueChangeFinished = ::commitSeek,
-                        valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(), enabled = ready && durationMs > 0,
+                        valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(), enabled = canSeek,
                         playbackScrubber = true,
                         colors = if (darkControls) MediaSliderColors(accent, Color(0xFF525D70), panel) else MediaSliderColors(),
                         modifier = Modifier.weight(1f).padding(horizontal = 9.dp).testTag("video-progress").semantics {
