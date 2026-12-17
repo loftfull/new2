@@ -108,7 +108,9 @@ internal data class LibraryEntry(val json: JSONObject) {
     }
     val attachments get() = json.optJSONArray("attachments")?.objects().orEmpty()
     val web get() = json.optJSONObject("webPublication")
-    val description get() = if (hasReaderBodyOverride) readerBody else web?.text("description").orEmpty().ifBlank { web?.text("readableText").orEmpty() }.ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }.ifBlank { json.optJSONObject("recoveryPreviewMetadata")?.text("description").orEmpty() }.ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
+    val description get() = if (hasReaderBodyOverride) readerBody else web?.text("description").orEmpty().ifBlank { web?.text("readableText").orEmpty() }.ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }.ifBlank {
+        json.optJSONObject("recoveryPreviewMetadata")?.let { it.text("description").ifBlank { it.text("readerExcerpt") } }.orEmpty()
+    }.ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
     val state get() = json.text("state")
     val importRevision get() = json.optLong("recoveryImportRevision")
     val needsImport get() = url.isNotBlank() && state in setOf("QUEUED", "PROCESSING")

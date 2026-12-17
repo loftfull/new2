@@ -123,6 +123,113 @@ class ImportDraftTest {
             additionalEvidence = listOf("Камера и субтитры: практическая инструкция")))
     }
 
+    @Test fun instagramLoginPageDoesNotProduceAReelPreview() {
+        val url = "https://www.instagram.com/reel/ExampleVideo/"
+        val login = """<html><head><title>Instagram</title>
+            <link rel="canonical" href="https://www.instagram.com/accounts/login/"></head>
+            <body>Log in to Instagram</body></html>"""
+        val page = extractImportPreviewPage(login.toByteArray(), "text/html; charset=utf-8", url, url)
+        assertNull(buildImportPreview(url, page))
+        val genericHeading = login.replace("https://www.instagram.com/accounts/login/", url)
+            .replace("<title>Instagram</title>", """<meta property="og:title" content="Instagram">""")
+        val genericPage = extractImportPreviewPage(genericHeading.toByteArray(), "text/html; charset=utf-8", url, url)
+        assertNull(buildImportPreview(url, genericPage))
+        assertNull(buildImportPreview(url, page, InstagramPublicMedia("", "", "", 0, emptyList(), restricted = true)))
+    }
+
+    @Test fun instagramPreviewUsesVerifiedCarouselOverReelRouteAndKeepsAuthorCaption() {
+        val url = "https://www.instagram.com/reel/ExampleCarousel/"
+        val page = ExtractedPage("", "", JSONArray(), "", null, url, instagramKind = "VIDEO")
+        val caption = "Описание эксперимента.\n#Физика"
+        val embed = InstagramPublicMedia("Автор", caption, "CAROUSEL", 2, listOf(
+            InstagramAsset("IMAGE", "https://example.com/photo.jpg"),
+            InstagramAsset("VIDEO", "https://example.com/clip.mp4"),
+        ))
+        val preview = requireNotNull(buildImportPreview(url, page, embed))
+        assertEquals("Карусель", preview.kind)
+        assertEquals("Автор", preview.author)
+        assertEquals(caption, preview.originalCaption)
+        assertEquals(listOf("#Физика"), preview.hashtags)
+        assertEquals(1, preview.imageCount)
+        assertEquals(1, preview.videoCount)
+    }
+
+    @Test fun instagramTitleSeparatesAuthorFromCaptionWithoutAnEmbed() {
+        val url = "https://www.instagram.com/p/ExampleCaption/"
+        val html = """<html><head><meta property="og:url" content="$url">
+            <meta property="og:title" content="Лаборатория on Instagram: &quot;Практический эксперимент #Физика&quot;">
+            </head></html>"""
+        val page = extractImportPreviewPage(html.toByteArray(), "text/html; charset=utf-8", url, url)
+        val preview = requireNotNull(buildImportPreview(url, page))
+        assertEquals("Лаборатория", preview.author)
+        assertEquals("Практический эксперимент #Физика", preview.title)
+        assertEquals(listOf("#Физика"), preview.hashtags)
+    }
+
+    @Test fun aPosterAloneDoesNotChangeTheReelToAPhoto() {
+        val url = "https://www.instagram.com/reel/ExamplePoster/"
+        val poster = InstagramAsset("IMAGE", "https://example.com/thumbnail.jpg")
+        val reel = InstagramPublicMedia("Автор", "Описание ролика", "PHOTO", 1, listOf(poster), "reel")
+        val photo = reel.copy(permalinkRoute = "p")
+        assertEquals("Reels", buildImportPreview(url, null, reel)?.kind)
+        assertEquals("Фото", buildImportPreview(url, null, photo)?.kind)
+    }
+
+    @Test fun aRejectedInstagramPageCannotSupplyTheDateOfAnEmbed() {
+        val url = "https://www.instagram.com/reel/ExampleCurrent/"
+        val html = """<html><head><meta property="og:url" content="https://www.instagram.com/p/A_DifferentPost/">
+            <meta property="og:title" content="Автор другого поста">
+            <meta property="article:published_time" content="2026-12-01">
+            <meta property="og:video:duration" content="123"></head></html>"""
+        val foreign = extractImportPreviewPage(html.toByteArray(), "text/html; charset=utf-8", url, url)
+        val embed = InstagramPublicMedia("Автор", "Описание настоящего ролика.", "VIDEO", 1, emptyList())
+        val preview = requireNotNull(buildImportPreview(url, foreign, embed))
+        assertEquals("", preview.publishedAt)
+        assertNull(preview.durationMs)
+        assertEquals("Автор", preview.author)
+    }
+
+    @Test fun currentPublicResponsesProduceArticleContentAndRejectInstagramLoginShell() {
+        val folder = System.getenv("KH_CURRENT_PUBLIC_RESPONSES")
+        org.junit.Assume.assumeTrue("Optional response fixtures from the live source check", folder != null)
+        val fixtures = java.io.File(requireNotNull(folder))
+        val instagram = "https://www.instagram.com/p/Df_7Qn1KBJe/"
+        val reelsAlias = "https://www.instagram.com/reel/Df_7Qn1KBJe/"
+        val instagramResponse = fixtures.resolve("instagram-user-post.response").readBytes()
+        for (url in listOf(instagram, reelsAlias)) {
+            val page = extractImportPreviewPage(instagramResponse, "text/html; charset=utf-8", instagram, url)
+            val embed = instagramEmbedMedia(fixtures.resolve("instagram-user-embed.response").readText(),
+                instagram + "embed/captioned/", url)
+            assertNull(buildImportPreview(url, page, embed))
+        }
+
+        val article = "https://practicum.yandex.ru/blog/prompty-dlya-deepseek/"
+        val body = fixtures.resolve("practicum.response").readBytes()
+        val preview = requireNotNull(buildImportPreview(article, extractImportPreviewPage(body, "text/html; charset=utf-8", article, article)))
+        assertTrue(preview.title.contains("DeepSeek"))
+        assertTrue(preview.description.isNotBlank())
+        assertEquals("Статья", preview.kind)
+    }
+
+    @Test fun articlePreviewUsesReadableTextWhenPublisherDidNotSupplyDescription() {
+        val url = "https://example.com/article"
+        val text = "Подробный текст статьи о разработке Android."
+        val page = ExtractedPage("Инструкция", "", JSONArray(), text, null, url, author = "Автор")
+        val preview = requireNotNull(buildImportPreview(url, page))
+        assertEquals("Статья", preview.kind)
+        assertEquals(text, preview.description)
+        assertEquals("", preview.originalCaption)
+        LibraryStore(context).use { store ->
+            val id = store.saveLinks(listOf(url), importEdits = ImportEdits(sourcePreview = preview)).single()
+            val entry = requireNotNull(store.find(id))
+            assertEquals(text, entry.readerBody)
+            val reopened = entry.asImportPreview(store)
+            assertEquals(text, reopened.description)
+            assertEquals("", reopened.originalCaption)
+            assertTrue(reopened.hashtags.isEmpty())
+        }
+    }
+
     @Test fun duplicateOnlyAndTrashedImportsKeepExistingMaterialsAndMembership() {
         LibraryStore(context).use { store ->
             val first = "https://example.invalid/already-here"

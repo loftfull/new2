@@ -1040,7 +1040,7 @@ class LibraryRecoveryTest {
             val result = store.find(id)!!
             println("source=${saved.sourceLabel()} index=$index text=${page.readable.length} caption=${page.description.length} cover=${page.cover != null} topic=${result.topic} tags=${result.tags.size} state=${result.state}")
             assertEquals(links[index], result.url)
-            assertTrue(result.tags.isNotEmpty())
+            assertTrue("Unexpected auto tags for ${saved.url}", result.tags.isEmpty())
             if (index >= 5) assertTrue(page.readable.isNotBlank())
             if (index < 5) assertEquals("PARTIAL", result.state)
         }

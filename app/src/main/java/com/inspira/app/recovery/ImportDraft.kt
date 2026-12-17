@@ -39,8 +39,8 @@ internal data class ImportEdits(
             val snapshot = JSONObject()
             if (preview.originalTitle.isNotBlank()) snapshot.put("title", preview.originalTitle)
             if (preview.author.isNotBlank()) snapshot.put("author", preview.author)
-            val originalDescription = preview.originalCaption.ifBlank { preview.description }
-            if (originalDescription.isNotBlank()) snapshot.put("description", originalDescription)
+            if (preview.originalCaption.isNotBlank()) snapshot.put("description", preview.originalCaption)
+            else if (preview.description.isNotBlank()) snapshot.put("readerExcerpt", preview.description.take(32_000))
             if (preview.publishedAt.isNotBlank()) snapshot.put("publishedAt", preview.publishedAt)
             preview.durationMs?.let { snapshot.put("durationMs", it) }
             if (snapshot.length() > 0) record.put("recoveryPreviewMetadata", snapshot)
@@ -70,7 +70,7 @@ internal data class ImportPreview(
     val publishedAt: String = "",
     val imageCount: Int? = null,
     val videoCount: Int? = null,
-    val originalCaption: String = "",
+    val originalCaption: String = description,
     val originalTitle: String = title,
 )
 
@@ -112,64 +112,92 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
             author, image = image, imageCount = 0, videoCount = 1, originalTitle = data.text("title"))
     }
     if (unsupportedInstagramLink(url)) return null
+    val identity = instagramPostIdentity(url)
     val current = xPostId(url)?.let { fetchXPost(it) {}?.page } ?: runCatching {
-        val (bytes, mime, resolved) = PublicHttp.fetch(url, 1_500_000)
+        val (bytes, mime, resolved) = PublicHttp.fetch(url, 1_500_000) { candidate ->
+            identity == null || instagramPostIdentity(candidate)?.second == identity.second
+        }
         if (mime.startsWith("text/html", ignoreCase = true) || mime.startsWith("application/xhtml", ignoreCase = true)) {
-            val document = bytes.inputStream().use { org.jsoup.Jsoup.parse(it, null, resolved) }
-            val duration = document.selectFirst("meta[property=og:video:duration],meta[property=video:duration],meta[itemprop=duration]")
-                    ?.attr("content")?.let(::importDurationMillis)
-            val page = extractPageBytes(bytes, mime, resolved, url)
-            val date = page.publishedAt.ifBlank {
-                document.selectFirst("meta[property=article:published_time],meta[itemprop=datePublished]")
-                    ?.attr("content").orEmpty()
-            }
-            page.copy(durationMs = duration, publishedAt = date)
+            extractImportPreviewPage(bytes, mime, resolved, url)
         } else null
     }.getOrNull()
-    val instagram = instagramPostIdentity(url) != null
-    val sparse = current == null || current.title.isBlank() || current.title.equals("Instagram", true) ||
-        current.description.isBlank() && current.author.isBlank()
-    val embed = if (instagram && sparse) runCatching {
+    val sparse = current == null || current.author.isBlank() || current.description.isBlank() ||
+        current.instagramKind.isBlank() || current.blocks.length() < current.instagramExpectedAssets
+    val embed = if (identity != null && sparse) runCatching {
         fetchInstagramEmbed(canonicalUrl(url), "embed/captioned/")
-    }.getOrNull()?.takeUnless(InstagramPublicMedia::restricted) else null
-    if (current == null && embed == null) return null
+    }.getOrNull() else null
+    return buildImportPreview(url, current, embed)?.let { preview ->
+        val pageUrl = current?.resolved ?: url
+        val sourceHost = URI(pageUrl).host
+        val image = current?.cover ?: embed?.assets?.firstOrNull { it.kind == "IMAGE" }?.url
+            ?: current?.blocks?.objects()?.firstOrNull { it.text("kind") == "IMAGE" }
+                ?.text("imageOriginUrl")?.takeIf(::isInstagramMediaUrl)
+        preview.copy(image = image?.let { cover ->
+            importPreviewImage(context, cover) {
+                val candidate = URI(it)
+                candidate.host == sourceHost || when (sourceName(url)) {
+                    "Instagram" -> isInstagramMediaUrl(it)
+                    "X" -> xPhotoUrl(it)
+                    else -> false
+                }
+            }
+        })
+    }
+}
+
+internal fun extractImportPreviewPage(bytes: ByteArray, mime: String, resolved: String, requestedUrl: String): ExtractedPage {
+    val page = extractPageBytes(bytes, mime, resolved, requestedUrl)
+    if (instagramPostIdentity(requestedUrl) != null && !page.hasPreviewContent()) return page
+    val document = bytes.inputStream().use { org.jsoup.Jsoup.parse(it, null, resolved) }
+    val duration = document.selectFirst("meta[property=og:video:duration],meta[property=video:duration],meta[itemprop=duration]")
+        ?.attr("content")?.let(::importDurationMillis)
+    val date = page.publishedAt.ifBlank {
+        document.selectFirst("meta[property=article:published_time],meta[itemprop=datePublished]")
+            ?.attr("content").orEmpty()
+    }
+    return page.copy(durationMs = duration, publishedAt = date)
+}
+
+internal fun buildImportPreview(url: String, current: ExtractedPage?, embed: InstagramPublicMedia? = null): ImportPreview? {
+    if (embed?.restricted == true || current == null && embed == null) return null
+    val route = instagramPostIdentity(url)?.first
+    val instagram = route != null
+    val verifiedPhotoAlias = current?.let {
+        it.instagramKind == "PHOTO" && it.instagramPermalinkRoute == "p" && it.blocks.length() == 1
+    } == true || embed?.let { it.kind == "PHOTO" && it.permalinkRoute == "p" && it.assets.size == 1 } == true
     val base = current ?: ExtractedPage("", "", JSONArray(), "", null, url)
     val page = if (embed == null) base else base.copy(
         description = embed.caption.ifBlank { base.description },
         author = embed.author.ifBlank { base.author },
-        instagramKind = base.instagramKind.ifBlank { embed.kind },
+        instagramKind = when {
+            "CAROUSEL" in listOf(base.instagramKind, embed.kind) -> "CAROUSEL"
+            else -> embed.kind.ifBlank { base.instagramKind }
+        },
         instagramExpectedAssets = maxOf(base.instagramExpectedAssets, embed.count),
         cover = base.cover ?: embed.assets.firstOrNull { it.kind == "IMAGE" }?.url,
     )
-    val resolved = page.resolved
-    val route = instagramPostIdentity(url)?.first
+    val blockKinds = page.blocks.objects().map { it.text("kind") }
     val slides = maxOf(page.instagramExpectedAssets, page.pinterestExpectedAssets, page.xExpectedAssets)
+    if (!page.hasPreviewContent() && embed?.assets.isNullOrEmpty()) return null
     val kind = when {
-        route == "reel" -> "Reels"
-        slides > 1 -> "Карусель"
-        youtubeVideoId(url) != null || page.instagramKind == "VIDEO" -> "Видео"
-        page.instagramKind == "PHOTO" || page.xExpectedAssets == 1 && page.blocks.objects().any { it.text("kind") == "IMAGE" } -> "Фото"
-        page.xExpectedAssets == 1 && page.blocks.objects().any { it.text("kind") == "VIDEO" } -> "Видео"
+        slides > 1 || page.instagramKind == "CAROUSEL" -> "Карусель"
+        route == "reel" && !verifiedPhotoAlias -> "Reels"
+        page.instagramKind == "PHOTO" || page.xExpectedAssets == 1 && "IMAGE" in blockKinds -> "Фото"
+        page.instagramKind == "VIDEO" || page.xExpectedAssets == 1 && "VIDEO" in blockKinds -> "Видео"
         !instagram && xPostId(url) == null && page.readable.isNotBlank() -> "Статья"
         else -> ""
     }
-    if (page.title.isBlank() && page.description.isBlank() && page.author.isBlank() && kind.isBlank() && page.cover == null) return null
-    val source = importSource(resolved)
-    val (imageCount, videoCount) = importExpectedMedia(kind, slides, page.blocks.objects().map { it.text("kind") }, embed)
-    return ImportPreview(source, kind, importPreviewTitle(page.title, page.author, page.description, source, kind),
-        page.author, page.description, slides, durationMs = page.durationMs, hashtags = importSourceHashtags(page.description),
+    val source = if (instagram) "Instagram" else importSource(page.resolved)
+    val (imageCount, videoCount) = importExpectedMedia(kind, slides, blockKinds, embed)
+    val description = page.description.ifBlank { page.readable }
+    return ImportPreview(source, kind, importPreviewTitle(page.title, page.author, description, source, kind),
+        page.author, description, slides, durationMs = page.durationMs, hashtags = importSourceHashtags(page.description),
         publishedAt = importPublicationDate(page.publishedAt), imageCount = imageCount, videoCount = videoCount,
-        originalCaption = page.description, originalTitle = page.title, image = page.cover?.let { cover ->
-        val host = URI(resolved).host
-        importPreviewImage(context, cover) {
-            URI(it).host == host || when (sourceName(resolved)) {
-                "Instagram" -> isInstagramMediaUrl(it)
-                "X" -> xPhotoUrl(it)
-                else -> false
-            }
-        }
-    })
+        originalCaption = page.description, originalTitle = page.title)
 }
+
+private fun ExtractedPage.hasPreviewContent() = title.isNotBlank() || description.isNotBlank() ||
+    author.isNotBlank() || readable.isNotBlank() || cover != null || blocks.length() > 0
 
 private val sourceHashtag = Regex("(?<![\\p{L}\\p{N}_])#[\\p{L}\\p{N}_]{1,60}")
 
@@ -220,6 +248,7 @@ internal fun importDurationMillis(raw: String): Long? {
 
 private fun importPreviewImage(context: Context, url: String, allow: (String) -> Boolean): File? {
     return try {
+        if (!allow(url)) return null
         val directory = File(context.cacheDir, "import-previews").apply { mkdirs() }
         val file = File(directory, java.security.MessageDigest.getInstance("SHA-256")
             .digest(url.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) })
@@ -250,7 +279,9 @@ internal fun LibraryEntry.asImportPreview(store: LibraryStore): ImportPreview {
     val caption = web?.text("description").orEmpty()
         .ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }
         .ifBlank { snapshot?.text("description").orEmpty() }
-        .ifBlank { json.text("originalText").takeUnless { it == url }.orEmpty() }
+        .ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
+    val description = caption.ifBlank { web?.text("readableText").orEmpty() }
+        .ifBlank { snapshot?.text("readerExcerpt").orEmpty() }
     val author = web?.text("author").orEmpty().ifBlank { json.optJSONObject("publication")?.text("author").orEmpty() }
         .ifBlank { snapshot?.text("author").orEmpty() }
     val savedOrder = orderedSocialMedia
@@ -265,7 +296,7 @@ internal fun LibraryEntry.asImportPreview(store: LibraryStore): ImportPreview {
         title = if (json.text("recoveryTitleOrigin") == "user") readerTitle
             else importPreviewTitle(readerTitle, author, caption, sourceLabel, kind),
         author = author,
-        description = caption,
+        description = description,
         kind = kind,
         slides = slides,
         durationMs = content.firstOrNull { it.text("mimeType").startsWith("video/") }?.optLong("durationMs")?.takeIf { it > 0 }

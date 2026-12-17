@@ -109,19 +109,20 @@ private fun ExtractedPage.withInstagramEmbed(media: InstagramPublicMedia?): Extr
     if (media == null ||
         (instagramKind == "CAROUSEL" && media.kind != "CAROUSEL")) return this
     if (media.assets.isEmpty()) return copy(
-        title = title.ifBlank { media.author }, description = description.ifBlank { media.caption },
+        title = title.ifBlank { media.author }, description = description.ifBlank { media.caption }, author = author.ifBlank { media.author },
         instagramKind = instagramKind.ifBlank { media.kind },
         instagramExpectedAssets = maxOf(instagramExpectedAssets, media.count),
     )
     if (blocks.length() >= media.assets.size &&
         !(media.kind == "VIDEO" && blocks.objects().none { it.text("kind") == "VIDEO" })) {
-        return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption })
+        return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption },
+            author = author.ifBlank { media.author })
     }
     val originals = JSONArray(media.assets.map { asset ->
         if (asset.kind == "VIDEO") videoBlock("VIDEO", asset.url).put("alternateVideoUrls", JSONArray(asset.alternates))
         else imageBlock(asset.url, asset.alternates)
     })
-    return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption },
+    return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption }, author = author.ifBlank { media.author },
         blocks = originals, instagramKind = media.kind,
         instagramExpectedAssets = maxOf(instagramExpectedAssets, media.count))
 }
@@ -156,7 +157,8 @@ internal fun extractPage(html:String,url:String,requestedUrl: String = url):Extr
         val originals = instagramPublicMedia(doc, identity.second)
         if (publicPost.isBlank() && originals == null) return ExtractedPage("", "", JSONArray(), "", null, url)
         val (title, titleCaption) = splitInstagramHeading(
-            openGraphTitle.ifBlank { meta("meta[name=twitter:title]", "meta[property=twitter:title]") },
+            openGraphTitle.ifBlank { meta("meta[name=twitter:title]", "meta[property=twitter:title]") }
+                .takeUnless { it.lowercase() in setOf("instagram", "log in", "log in to instagram", "вход в instagram") }.orEmpty(),
         )
         val publicVideo = meta("meta[property=og:video:secure_url]", "meta[property=og:video:url]", "meta[property=og:video]")
         val blocks = JSONArray()
@@ -175,9 +177,10 @@ internal fun extractPage(html:String,url:String,requestedUrl: String = url):Extr
             openGraphType == "video" || openGraphType.startsWith("video.") ||
             meta("meta[name=medium]").equals("video", ignoreCase = true)
         val instagramKind = originals?.kind.orEmpty().ifBlank { if (videoHint) "VIDEO" else "" }
-        return ExtractedPage(originals?.author.orEmpty().ifBlank { title }, caption, blocks, "",
+        val author = originals?.author.orEmpty().ifBlank { title }
+        return ExtractedPage(title.ifBlank { author }, caption, blocks, "",
             instagramCovers.firstOrNull(), url,
-            instagramKind = instagramKind,
+            instagramKind = instagramKind, author = author,
             instagramExpectedAssets = originals?.count ?: if (instagramKind == "VIDEO") 1 else blocks.length(),
             coverAlternates = instagramCovers.drop(1),
             instagramPermalinkRoute = instagramPostIdentity(publicPost)?.first.orEmpty())
