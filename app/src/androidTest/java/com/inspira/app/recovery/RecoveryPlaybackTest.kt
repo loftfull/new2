@@ -141,11 +141,16 @@ class RecoveryPlaybackTest {
             }
             compose.waitUntil(10_000) { position.get() in 15_000L..19_000L }
             val start = position.get()
+            fun awaitPlaybackState(state: String) {
+                compose.waitUntil(10_000) {
+                    surface.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription) == state
+                }
+            }
             surface.performTouchInput { click(center) }
-            surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Воспроизведение"))
+            awaitPlaybackState("Воспроизведение")
             compose.waitUntil(15_000) { position.get() > start + 700L }
             surface.performTouchInput { click(center) }
-            surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Пауза"))
+            awaitPlaybackState("Пауза")
             compose.runOnIdle { reelsMode.value = true }
             assertPanelFits()
             compose.onNodeWithContentDescription("Шаг перемотки").assert(
