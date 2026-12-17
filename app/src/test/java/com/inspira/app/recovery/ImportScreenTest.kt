@@ -142,7 +142,7 @@ class ImportScreenTest {
             open(store)
             compose.onNodeWithTag("paste-link").performClick()
             compose.onNodeWithText("Сохранить").assertIsNotEnabled()
-            capture("ADD-02-link")
+            capture("ADD-02-empty")
             compose.onNodeWithText("Вставить").performClick()
             compose.onNodeWithText("В буфере обмена нет ссылки").assertExists()
             compose.onNodeWithTag("import-url").performTextInput("сырой текст")
@@ -384,7 +384,8 @@ class ImportScreenTest {
         val file = File.createTempFile(name, ".png", context.cacheDir)
         val bitmap = android.graphics.Bitmap.createBitmap(60, 80, android.graphics.Bitmap.Config.ARGB_8888)
         try {
-            bitmap.eraseColor(0xFF112233.toInt() xor name.hashCode() and 0x00FFFFFF)
+            val color = 0xFF000000.toInt() or ((0x112233 xor name.hashCode()) and 0x00FFFFFF)
+            bitmap.eraseColor(color)
             file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             return file
         } finally { bitmap.recycle() }

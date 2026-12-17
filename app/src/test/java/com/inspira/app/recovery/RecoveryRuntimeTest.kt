@@ -282,6 +282,9 @@ class RecoveryRuntimeTest {
         compose.waitUntil(10_000) { store.entries.value.any { it.readerBody == body && it.topic == "Импорт из буфера" } }
         val saved = store.entries.value.single { it.readerBody == body }
         assertTrue(store.collectionsFor(saved.id).isEmpty())
+        System.getProperty("kh.import.captureDir")?.let { dir ->
+            compose.onRoot().captureRoboImage(java.io.File(dir, "ADD-saved.png").absolutePath)
+        }
         compose.onNodeWithText("Открыть").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("import-form").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("Тема", substring = false).performClick()
@@ -1293,6 +1296,9 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("inline-tag-Пример").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Управление тегами").performScrollTo().performClick()
         compose.onNodeWithTag("tag-manager").assertExists()
+        System.getProperty("kh.import.captureDir")?.let { dir ->
+            compose.onRoot().captureRoboImage(java.io.File(dir, "Tags-manager.png").absolutePath)
+        }
         compose.onNodeWithContentDescription("Закрыть управление тегами").performClick()
         compose.onNodeWithTag("inline-tag-Пример").assertIsSelected()
         compose.onNodeWithTag("filter-more-tags").performScrollTo().performClick()

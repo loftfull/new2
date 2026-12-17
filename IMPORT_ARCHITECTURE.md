@@ -31,6 +31,8 @@
 
 Точки реализации — [AddMaterialSheet.kt](app/src/main/java/com/inspira/app/recovery/AddMaterialSheet.kt) с формой, `LinkInput`, предпросмотром и пикерами, [ImportDraft.kt](app/src/main/java/com/inspira/app/recovery/ImportDraft.kt) с преобразованиями и метаданными, [LibraryStore.kt](app/src/main/java/com/inspira/app/recovery/LibraryStore.kt) с транзакциями и [ImportBackgroundAi.kt](app/src/main/java/com/inspira/app/recovery/ImportBackgroundAi.kt) с подтверждением отложенного анализа.
 
+При сохранении ссылки доступные исходные заголовок, автор, описание, дата и длительность записываются в снимок предпросмотра. После фоновой обработки снимок остаётся источником данных, если публикация больше недоступна. Адрес переадресации при наличии хранится отдельно от фактического URL публикации.
+
 ## Срез 0.88.0-recovery
 
 ## Предварительный аудит
