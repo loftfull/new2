@@ -84,6 +84,7 @@ class ImportScreenTest {
             compose.onNodeWithText("Готово").assertIsDisplayed().performClick()
             compose.onNodeWithText("Теги").performScrollTo().performClick()
             compose.onNodeWithTag("tag-picker-input").performScrollTo().performTextInput("Полевой дневник наблюдений")
+            compose.onNodeWithTag("tag-picker-input").assertTextContains("Полевой дневник наблюдений")
             capture("ADD-05-tags-320dp")
             compose.onNodeWithText("Готово").assertIsDisplayed().performClick()
             compose.onNodeWithText("Сохранить").assertIsDisplayed().performClick()
@@ -117,6 +118,10 @@ class ImportScreenTest {
                 compose.waitUntil(12_000) { compose.onAllNodesWithText("Сохранить").fetchSemanticsNodes().any {
                     !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
                 } }
+                compose.waitUntil(12_000) {
+                    compose.onAllNodesWithContentDescription("Предпросмотр ${photo.name}").fetchSemanticsNodes().isNotEmpty() ||
+                        compose.onAllNodesWithText("Предпросмотр недоступен").fetchSemanticsNodes().isNotEmpty()
+                }
                 capture("ADD-06-files")
                 compose.onNodeWithText("Сохранить").performClick()
                 compose.waitUntil(12_000) { saved.isNotEmpty() }
@@ -149,6 +154,8 @@ class ImportScreenTest {
                 compose.onNodeWithText("Порядок слайдов").performClick()
                 compose.onNodeWithContentDescription("Переместить слайд 2 выше").performClick()
                 compose.onAllNodesWithText("На обложку")[1].performClick()
+                compose.onNodeWithText("Обложка").assertExists()
+                compose.waitForIdle()
                 capture("ADD-07-carousel")
                 compose.onNodeWithText("Создать пост").performClick()
                 compose.runOnIdle {

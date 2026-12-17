@@ -382,12 +382,21 @@ internal fun AddMaterialSheet(
                                 Text("Файлы · ${uris.size}", style = HubType.CardTitle)
                                 if (files == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 files.orEmpty().firstOrNull { it.readable && it.mime.startsWith("image/") }?.let { file ->
-                                    androidx.compose.foundation.Image(
-                                        painter = coil3.compose.rememberAsyncImagePainter(file.uri),
-                                        contentDescription = "Предпросмотр ${file.name}",
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                                        modifier = Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(10.dp)),
-                                    )
+                                    val request = remember(context, file.uri) {
+                                        coil3.request.ImageRequest.Builder(context).data(file.uri).size(400, 400).build()
+                                    }
+                                    val painter = coil3.compose.rememberAsyncImagePainter(request)
+                                    val state by painter.state.collectAsState()
+                                    if (state is coil3.compose.AsyncImagePainter.State.Success) {
+                                        androidx.compose.foundation.Image(
+                                            painter = painter, contentDescription = "Предпросмотр ${file.name}",
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                            modifier = Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(10.dp)),
+                                        )
+                                    } else {
+                                        ImportStatus("image", if (state is coil3.compose.AsyncImagePainter.State.Error)
+                                            "Предпросмотр недоступен" else "Загружается предпросмотр файла")
+                                    }
                                 }
                                 files.orEmpty().forEach { file ->
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -486,6 +495,7 @@ internal fun AddMaterialSheet(
                     feedback?.let { Text(it, style = HubType.Body, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 }
             }
+            if (panel == ImportPanel.Review) Spacer(Modifier.height(4.dp))
             when {
                 inPicker -> {
                     Button(onClick = {

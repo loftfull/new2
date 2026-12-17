@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -22,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,7 +72,7 @@ internal fun PhotoCarouselSheet(
     val destinations = remember(collections) { collections.filter { it.settings.rule == null } }
     val collectionById = remember(collections) { collections.associateBy(LibraryCollection::id) }
     val topics = remember(availableTopics) { availableTopics.sorted() }
-    val rowHeight = with(LocalDensity.current) { 56.dp.toPx() }
+    val orderListState = rememberLazyListState()
     val candidates by produceState<List<CarouselPhotoCandidate>?>(null, store, entries) {
         value = withContext(Dispatchers.IO) {
             carouselPhotoCandidates(entries.sortedByDescending { it.savedAt }, store)
@@ -97,7 +97,7 @@ internal fun PhotoCarouselSheet(
             TextButton(onClick = { settings = !settings; destinationOpen = false }, enabled = !busy) {
                 Text(if (settings) "К фотографиям" else "Теги и коллекции")
             }
-            OrganizationRail("folder", "Куда сохранить", listOfNotNull(destination, destinationSection).joinToString(" · ").ifBlank { "Без темы" },
+            OrganizationRail("folder", "Куда сохранить", listOfNotNull(destination, destinationSection).joinToString(" · ").ifBlank { "Входящие" },
                 destinationOpen, !busy, { destinationOpen = !destinationOpen; settings = false })
             if (destinationOpen) {
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
@@ -145,7 +145,7 @@ internal fun PhotoCarouselSheet(
                 when {
                     candidates == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     sorting -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).weight(1f, fill = false)
-                        .testTag("carousel-photo-order"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        .testTag("carousel-photo-order"), state = orderListState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         items(selected, key = { it }) { selection ->
                             val index = orderedSelection.getValue(selection) - 1
                             fun move(offset: Int) {
@@ -156,13 +156,18 @@ internal fun PhotoCarouselSheet(
                                     add(target, removeAt(current))
                                 }
                             }
-                            val drag = if (busy) Modifier else Modifier.pointerInput(selection, rowHeight) {
+                            val drag = if (busy) Modifier else Modifier.pointerInput(selection, orderListState) {
                                 var movement = 0f
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = { movement = 0f },
                                     onDragEnd = {
-                                        val rows = (movement / rowHeight).toInt()
-                                        if (rows != 0) move(rows)
+                                        val visible = orderListState.layoutInfo.visibleItemsInfo
+                                        val source = visible.firstOrNull { it.key == selection }
+                                        if (source != null) {
+                                            val center = source.offset + source.size / 2f + movement
+                                            val next = visible.minByOrNull { kotlin.math.abs(it.offset + it.size / 2f - center) }
+                                            if (next != null) move(next.index - source.index)
+                                        }
                                     },
                                 ) { change, amount ->
                                     change.consume()
@@ -201,7 +206,7 @@ internal fun PhotoCarouselSheet(
                     chosenCollections.toSet(),
                 ))
             }, enabled = !busy && selected.size >= 2 && tagInputCanSave(tagInput),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                 Text(if (busy) "Сохраняется…" else "Создать пост")
             }
         }
