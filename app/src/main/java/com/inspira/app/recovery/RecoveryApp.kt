@@ -119,6 +119,8 @@ private fun RecoveryLibrary(
     var collectionAnalysis by rememberSaveable { mutableStateOf<String?>(null) }
     var analysisIncludesChildren by rememberSaveable { mutableStateOf(true) }
     var searchOpen by rememberSaveable{mutableStateOf(false)};var addOpen by rememberSaveable{mutableStateOf(false)}
+    var showingSharedDraft by rememberSaveable { mutableStateOf(false) }
+    val activeShare = pendingShare.takeIf { showingSharedDraft }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var profiles by remember(projects) { mutableStateOf(projects.list()) }
     var editingProfile by rememberSaveable { mutableStateOf<String?>(null) }
@@ -343,14 +345,6 @@ private fun RecoveryLibrary(
             message = "Восстановление материалов: ${e.message}"
         } finally {
             loading = false
-        }
-    }
-    LaunchedEffect(pendingShare) {
-        if (pendingShare != null) {
-            editingProfile = null
-            addingProfile = false
-            if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) drawerState.close()
-            addOpen = true
         }
     }
     val filterScope = remember(catalogEntries, selectedSources, topic, normalizedQuery, matches, favoritesOnly) {
@@ -660,9 +654,18 @@ private fun RecoveryLibrary(
     val drawerVisible = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
     val overlayOpen = searchOpen || addOpen || sheet != null || layoutOpen || sourceAppearanceOpen || topicDesignOpen || newTopicOpen ||
         aiConnectionsOpen || addingProfile || editingProfile != null || showBackup || chooseImportProject ||
-        importConflict != null || buildingCarousel ||
+        importConflict != null || importingArchive || preparingArchive || buildingCarousel ||
         editId != null || quickEditId != null || collectionItem != null || createCollection || editCollectionRule != null ||
         moveCollectionParent != null || coverActions != null || coverEditor != null || message != null
+    LaunchedEffect(pendingShare, overlayOpen, drawerVisible) {
+        if (pendingShare != null && !overlayOpen) {
+            if (drawerVisible) drawerState.close()
+            else {
+                showingSharedDraft = true
+                addOpen = true
+            }
+        }
+    }
     val settingsSwipeEnabled = !drawerVisible && !loading && selected == null && aiMaterialId == null &&
         !reelsOpen && management == null && !overlayOpen &&
         (inCatalog || (nav == "Коллекции" && collection == null))
@@ -1022,32 +1025,39 @@ private fun RecoveryLibrary(
             }
         }
         if (addOpen) AddMaterialSheet(
-            share = pendingShare,
+            share = activeShare,
             linkedArticle = linkedArticle,
             store = store,
             collections = collections,
-            initialCollection = currentCollection?.takeIf { it.settings.rule == null }?.id,
-            initialTopic = topic.takeIf { inCatalog && pendingShare == null && linkedArticle == null },
-            initialSection = activeSection?.takeIf { inCatalog && it.isNotBlank() && pendingShare == null && linkedArticle == null },
+            initialCollection = currentCollection?.takeIf { it.settings.rule == null && !showingSharedDraft }?.id,
+            initialTopic = topic.takeIf { inCatalog && !showingSharedDraft && linkedArticle == null },
+            initialSection = activeSection?.takeIf { inCatalog && it.isNotBlank() && !showingSharedDraft && linkedArticle == null },
             pickedFiles = pendingFiles,
             availableTopics = assignableTopics,
             availableTags = remember(catalogEntries, tagAliases) { alphabeticalTags(tagAliases.display(catalogEntries.flatMap { it.tags })) },
             tagAliases = tagAliases,
             onDismiss = {
-                addOpen = false; linkedArticle = null; clearPickedFiles(); onShareHandled()
+                addOpen = false
+                linkedArticle = null
+                clearPickedFiles()
+                if (showingSharedDraft) onShareHandled()
+                showingSharedDraft = false
             },
             onFiles = { pickFiles.launch(arrayOf("image/*", "video/*", "application/pdf")) },
             onBuildCarousel = {
                 addOpen = false
+                linkedArticle = null
+                clearPickedFiles()
                 organizationError = null
                 buildingCarousel = true
             },
-            onSaved = { ids, attachmentError, destination ->
+            onSaved = { ids, attachmentError, destination, collectionId ->
                 addOpen = false
                 linkedArticle = null
                 clearPickedFiles()
-                onShareHandled()
-                if (destination == SaveDestination.Collections) openCollection(null)
+                if (showingSharedDraft) onShareHandled()
+                showingSharedDraft = false
+                if (destination == SaveDestination.Collections) openCollection(collectionId)
                 else {
                     resetCatalog()
                     nav = "Библиотека"
@@ -1337,7 +1347,7 @@ internal fun sharedPayloadText(intent: Intent?): String {
     onDismiss: () -> Unit,
     onFiles: () -> Unit,
     onBuildCarousel: () -> Unit,
-    onSaved: (List<String>, String?, SaveDestination) -> Unit,
+    onSaved: (List<String>, String?, SaveDestination, String?) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1346,7 +1356,9 @@ internal fun sharedPayloadText(intent: Intent?): String {
     var value by rememberSaveable(share, linkedArticle) { mutableStateOf(linkedArticle ?: sharedLinks.joinToString("\n")) }
     var linkFormOpen by rememberSaveable(share, linkedArticle) { mutableStateOf(share != null || linkedArticle != null) }
     val formOpen = linkFormOpen || pickedFiles.isNotEmpty()
-    var destination by rememberSaveable(share) { mutableStateOf(SaveDestination.Topics) }
+    var destination by rememberSaveable(share, initialCollection) {
+        mutableStateOf(if (initialCollection == null) SaveDestination.Topics else SaveDestination.Collections)
+    }
     var collectionIds by rememberSaveable(initialCollection, share) { mutableStateOf(listOfNotNull(initialCollection)) }
     var collectionName by rememberSaveable(share) { mutableStateOf("") }
     var newCollection by rememberSaveable(share) { mutableStateOf(false) }
@@ -1532,7 +1544,12 @@ internal fun sharedPayloadText(intent: Intent?): String {
                         } finally {
                             saving = false
                         }
-                        onSaved(ids, attachmentError, organization.destination)
+                        val singleTarget = when {
+                            organization.generalCollection -> generalTarget.second?.id
+                            organization.newCollection != null -> null
+                            else -> organization.collections.singleOrNull()
+                        }
+                        onSaved(ids, attachmentError, organization.destination, singleTarget)
                     }
                 }) {
                 if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)

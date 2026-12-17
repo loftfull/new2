@@ -1,5 +1,7 @@
 package com.inspira.app.recovery
 
+import android.content.Intent
+
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.*
 import androidx.test.core.app.ApplicationProvider
@@ -1026,6 +1028,33 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("Скачать фото или видео").assertDoesNotExist()
         compose.onNodeWithText("Прикрепить скачанные файлы").performClick()
         compose.runOnIdle { assertEquals(id, attachmentTarget) }
+    }
+
+    @Test fun incomingShareWaitsForManualDraftAndOnlyConsumesTheSharedForm() {
+        val manual = "https://example.invalid/local-draft"
+        val shared = "https://example.invalid/queued-draft"
+        var pending by mutableStateOf<Intent?>(null)
+        var completed = 0
+        compose.setContent {
+            RecoveryApp(pending) {
+                completed++
+                pending = null
+            }
+        }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Добавить").performClick()
+        compose.onNodeWithTag("paste-link").performClick()
+        compose.onNodeWithText("Ссылка").performTextReplacement(manual)
+        compose.runOnIdle {
+            pending = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, shared)
+        }
+        compose.onNodeWithText("Ссылка").assertTextContains(manual)
+        compose.onNodeWithContentDescription("Закрыть добавление").performClick()
+        compose.onNodeWithText("Ссылка").assertTextContains(shared)
+        compose.runOnIdle { assertEquals(0, completed) }
+        compose.onNodeWithContentDescription("Закрыть добавление").performClick()
+        compose.onNodeWithContentDescription("Закрыть добавление").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, completed) }
     }
 
     @Test fun addLinkPasteSavesEveryUrlEvenWithAnActiveSourceFilter() {

@@ -174,22 +174,25 @@ internal fun ProfileNameSheet(
     var name by rememberSaveable(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
     var error by rememberSaveable(editing?.id) { mutableStateOf<String?>(null) }
     RecoverySheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp),
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             RecoverySheetHeader(if (editing == null) "Новый профиль" else "Изменить профиль", "Закрыть редактор профиля", onDismiss)
-            if (editing == null) {
-                Text("У каждого профиля своя библиотека.", color = HubPalette.Muted)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("Дом", "Работа", "Проект").filter { suggestion ->
-                        profiles.none { it.name.equals(suggestion, ignoreCase = true) }
-                    }.forEach { suggestion ->
-                        CompactChip(suggestion, name == suggestion) { name = suggestion; error = null }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (editing == null) {
+                    Text("У каждого профиля своя библиотека.", color = HubPalette.Muted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("Дом", "Работа", "Проект").filter { suggestion ->
+                            profiles.none { it.name.equals(suggestion, ignoreCase = true) }
+                        }.forEach { suggestion ->
+                            CompactChip(suggestion, name == suggestion) { name = suggestion; error = null }
+                        }
                     }
                 }
+                OutlinedTextField(name, { name = it.take(60); error = null }, Modifier.fillMaxWidth(),
+                    label = { Text("Название профиля") }, singleLine = true, isError = error != null,
+                    supportingText = error?.let { detail -> { Text(detail) } })
             }
-            OutlinedTextField(name, { name = it.take(60); error = null }, Modifier.fillMaxWidth(),
-                label = { Text("Название профиля") }, singleLine = true, isError = error != null,
-                supportingText = error?.let { detail -> { Text(detail) } })
             Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 enabled = name.isNotBlank() && name.trim() != editing?.name, onClick = {
                     runCatching { onSave(name) }.onFailure { error = it.message ?: "Не удалось сохранить профиль" }

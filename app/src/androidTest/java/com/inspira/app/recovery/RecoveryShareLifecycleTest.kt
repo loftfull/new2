@@ -21,6 +21,43 @@ import org.json.JSONObject
 @RunWith(AndroidJUnit4::class)
 class RecoveryShareLifecycleTest {
     @get:Rule val compose=createAndroidComposeRule<MainActivity>()
+
+    @Test fun inboundShareWaitsForManualDraftAndSurvivesRecreation() {
+        val manual = "https://example.invalid/manual-draft"
+        val shared = "https://example.invalid/queued-share"
+        compose.onNodeWithContentDescription("Добавить").performClick()
+        compose.onNodeWithTag("paste-link").performClick()
+        compose.onNodeWithText("Ссылка").performTextReplacement(manual)
+        compose.activityRule.scenario.onActivity {
+            it.startActivity(Intent(it, MainActivity::class.java).setAction(Intent.ACTION_SEND)
+                .setType("text/plain").putExtra(Intent.EXTRA_TEXT, shared))
+        }
+        compose.activityRule.scenario.recreate()
+        compose.onNodeWithText("Ссылка").assertTextContains(manual)
+        compose.onNodeWithContentDescription("Закрыть добавление").performClick()
+        compose.waitUntil(15_000) { compose.onAllNodesWithText(shared).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Ссылка").assertTextContains(shared)
+        compose.onNodeWithContentDescription("Закрыть добавление").performClick()
+        compose.onNodeWithContentDescription("Закрыть добавление").assertDoesNotExist()
+    }
+
+    @Test fun addingFromManualCollectionKeepsDestinationAndReturnsToIt() {
+        val store = LibraryStore.get(InstrumentationRegistry.getInstrumentation().targetContext)
+        val id = store.createCollection("Маршруты ${UUID.randomUUID().toString().take(6)}")
+        val url = "https://example.invalid/collection-${UUID.randomUUID()}"
+        compose.onNodeWithContentDescription("Коллекции").performClick()
+        compose.onNodeWithTag("collection-card-$id").performClick()
+        compose.onNodeWithContentDescription("Добавить").performClick()
+        compose.onNodeWithTag("paste-link").performClick()
+        compose.onNodeWithText("Ссылка").performTextReplacement(url)
+        compose.onNodeWithText("Выбрать коллекцию").assertExists()
+        compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+        compose.waitUntil(20_000) {
+            store.entries.value.firstOrNull { it.url == url }?.id?.let { id in store.collectionsFor(it) } == true
+        }
+        compose.onNodeWithTag("collection-gallery").assertIsDisplayed()
+    }
+
     @Test fun handledShareIsNotReopenedAfterActivityRecreation() {
         compose.waitUntil(15000){compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty()}
         compose.activityRule.scenario.onActivity { it.startActivity(Intent(it,MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,"https://example.invalid/recovery-lifecycle")) }

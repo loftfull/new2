@@ -202,7 +202,7 @@ class CollectionGalleryTest {
         assertTrue(tall.bottom - tall.top > wide.bottom - wide.top)
         assertTrue(tall.top >= filters.getUnclippedBoundsInRoot().bottom)
         compose.onNodeWithText("Мастерская керамики").assertDoesNotExist()
-        compose.onNodeWithTag("material-${note.id}").assertDoesNotExist()
+        compose.onNodeWithTag("material-${note.id}").assertExists()
         compose.onRoot().captureRoboImage("recovery-collection-flat.png")
         media("gallery-ui-second").performTouchInput { longClick() }
         compose.onNodeWithText("Ракурс изображения").assertIsDisplayed()
@@ -210,7 +210,7 @@ class CollectionGalleryTest {
         media("gallery-ui-second").performTouchInput { click() }
         compose.runOnIdle {
             assertEquals(carousel.id to "gallery-ui-second", opened)
-            assertEquals(listOf(carousel.id, clip.id), scope)
+            assertEquals(listOf(carousel.id, clip.id, note.id), scope)
         }
 
         compose.onNodeWithText("Видео").performClick()
