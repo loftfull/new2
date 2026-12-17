@@ -68,6 +68,7 @@ def test_stage_plan_matches_ci_order_and_never_installs_dependencies() -> None:
         "roborazzi-record",
         "lint-debug",
         "assemble-debug",
+        "verify-apk",
     ]
     assert stages[0].argv == (
         "PY",
@@ -87,6 +88,13 @@ def test_stage_plan_matches_ci_order_and_never_installs_dependencies() -> None:
     )
     assert stages[5].argv == ("gradlew.bat", "--no-daemon", ":app:lintDebug")
     assert stages[6].argv == ("gradlew.bat", "--no-daemon", ":app:assembleDebug")
+    # The APK is checked the same way as in CI: the product media is in it,
+    # the reference media of the harness is not.
+    assert stages[7].argv == (
+        "PY",
+        "tools/verify_recovery_apk.py",
+        "app/build/outputs/apk/debug/app-debug.apk",
+    )
     rendered = " ".join(token for stage in stages for token in stage.argv)
     assert "pip install" not in rendered
     assert "sdkmanager" not in rendered

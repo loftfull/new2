@@ -78,6 +78,14 @@ python -m tools.audit.app_audit --repo-root . \
 Adding a feature therefore means adding it to the inventory as well, and the
 same run is wired into `.github/workflows/recovery-android.yml`.
 
+## APK contract
+`tools/verify_recovery_apk.py` guards the artefact the user receives: the
+OCR models are in it, the private delivery archives are not, and the media
+of the historical fidelity harness did not ride along. The harness media is
+recognised by its bytes, because an optimized APK renames its resource
+files. The check runs in CI after `:app:assembleDebug` and is the last
+stage of the local runner.
+
 ## Static symbol contract
 `tools/audit/kt_symbols.py` checks that every package-local name the
 sources use really exists - the production sources and the test sources,

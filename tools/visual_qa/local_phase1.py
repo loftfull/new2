@@ -143,6 +143,14 @@ def build_stage_plan(
         ),
         StageSpec("lint-debug", (gradle, "--no-daemon", ":app:lintDebug")),
         StageSpec("assemble-debug", (gradle, "--no-daemon", ":app:assembleDebug")),
+        StageSpec(
+            "verify-apk",
+            (
+                py,
+                "tools/verify_recovery_apk.py",
+                "app/build/outputs/apk/debug/app-debug.apk",
+            ),
+        ),
     )
 
 

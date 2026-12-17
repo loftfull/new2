@@ -14,6 +14,11 @@ python3 tools/verify_recovery_apk.py app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:testHarnessUnitTest --tests 'com.inspira.app.recovery.*'
 ```
 
+Проверка APK сверяет и содержимое: OCR-модели на месте, приватные архивы
+передачи не попали в сборку, а эталонные срезы харнесса (17 файлов,
+1,6 МБ) в дистрибутив не уехали — сверяются байты, а не имена, потому что
+оптимизированный APK переименовывает ресурсы.
+
 Проверки, которые не требуют Android SDK:
 
 ```sh
