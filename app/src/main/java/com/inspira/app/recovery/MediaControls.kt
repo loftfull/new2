@@ -54,6 +54,7 @@ internal fun MediaSlider(
     modifier: Modifier = Modifier,
     neutral: Float = valueRange.start,
     colors: MediaSliderColors = MediaSliderColors(),
+    playbackScrubber: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val dragging by interaction.collectIsDraggedAsState()
@@ -63,13 +64,19 @@ internal fun MediaSlider(
     fun fraction(current: Float) = ((current - valueRange.start) / range).coerceIn(0f, 1f).let { if (rtl) 1f - it else it }
     val neutralFraction = fraction(neutral)
     val active = if (enabled) colors.active else colors.track
-    Slider(value = value, onValueChange = onValueChange, modifier = modifier.heightIn(min = 48.dp),
+    val handle = if (playbackScrubber) 26.dp else 14.dp
+    val trackWidth = if (playbackScrubber) 5.dp else 3.dp
+    Slider(value = value, onValueChange = onValueChange, modifier = modifier.heightIn(min = if (playbackScrubber) 56.dp else 48.dp),
         enabled = enabled, valueRange = valueRange, onValueChangeFinished = onValueChangeFinished,
         interactionSource = interaction,
         thumb = {
-            Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(if (dragging || pressed) 14.dp else 10.dp)
-                    .background(colors.thumb, CircleShape).border(2.dp, active, CircleShape))
+            Box(Modifier.size(handle), contentAlignment = Alignment.Center) {
+                if (playbackScrubber && (dragging || pressed)) {
+                    Box(Modifier.size(handle).background(active.copy(alpha = .17f), CircleShape))
+                }
+                val diameter = if (playbackScrubber) 20.dp else if (dragging || pressed) 14.dp else 10.dp
+                Box(Modifier.size(diameter).background(colors.thumb, CircleShape)
+                    .border(if (playbackScrubber) 3.dp else 2.dp, active, CircleShape))
             }
         },
         track = { state ->
@@ -77,8 +84,8 @@ internal fun MediaSlider(
                 val y = center.y
                 val pivot = size.width * neutralFraction
                 val knob = size.width * fraction(state.value)
-                drawLine(colors.track, Offset(0f, y), Offset(size.width, y), 3.dp.toPx(), StrokeCap.Round)
-                if (pivot != knob) drawLine(active, Offset(pivot, y), Offset(knob, y), 3.dp.toPx(), StrokeCap.Round)
+                drawLine(colors.track, Offset(0f, y), Offset(size.width, y), trackWidth.toPx(), StrokeCap.Round)
+                if (pivot != knob) drawLine(active, Offset(pivot, y), Offset(knob, y), trackWidth.toPx(), StrokeCap.Round)
                 if (neutralFraction in .01f.. .99f) {
                     drawLine(HubPalette.Muted, Offset(pivot, y - 3.dp.toPx()), Offset(pivot, y + 3.dp.toPx()), 1.dp.toPx())
                 }
@@ -98,6 +105,7 @@ internal fun VideoAction(
     enabled: Boolean = true,
     value: String? = null,
     tag: String? = null,
+    seekSeconds: Int? = null,
     onClick: () -> Unit,
 ) {
     val color = (if (active || primary) accent else tint).let { if (enabled) it else it.copy(alpha = .42f) }
@@ -114,7 +122,11 @@ internal fun VideoAction(
         Box(Modifier.widthIn(min = if (primary) 40.dp else 32.dp).height(34.dp)
             .background(if (active || primary) accent.copy(alpha = .15f) else Color.Transparent, CircleShape)
             .padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-            if (icon != null) Glyph(icon, color, if (primary) 25.dp else 22.dp)
+            if (icon != null) {
+                Glyph(icon, color, if (primary) 25.dp else 22.dp)
+                if (seekSeconds != null) Text(seekSeconds.toString(), Modifier.align(Alignment.BottomCenter),
+                    color = color, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
             else if (value != null) Text(value, color = color, style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold, maxLines = 1)
         }

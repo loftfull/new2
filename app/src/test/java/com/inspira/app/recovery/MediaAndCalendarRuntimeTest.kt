@@ -404,8 +404,8 @@ class MediaAndCalendarRuntimeTest {
             compose.mainClock.advanceTimeBy(450)
             val videoPicture = compose.onNodeWithTag("video-picture")
             assertEquals(height, videoPicture.fetchSemanticsNode().boundsInRoot.height)
-            compose.onNodeWithContentDescription("Фон просмотра").performScrollTo().performClick()
-            compose.onNodeWithText("Светлый").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Другие действия с видео").performScrollTo().performClick()
+            compose.onNodeWithText("Фон · Светлый").performClick()
             compose.runOnIdle {
                 assertEquals("Light", context.getSharedPreferences("fullscreen", 0).getString("reelsBackground", null))
             }

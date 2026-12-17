@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clipToBounds
@@ -30,9 +29,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -68,8 +72,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -295,10 +297,12 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     posterFraming: ImageFraming? = null,
     onPlaybackReader: (((() -> VideoPlayback)?) -> Unit)? = null,
     inlinePictureHeight: Dp? = null,
+    inlineViewportHeight: Dp? = null,
     onPlaybackEnd: ((VideoPlayback) -> Unit)? = null,
     showCoverPlay: Boolean = false,
     resume: VideoPlayback? = null,
     expectedAspect: Float? = null,
+    onTouchBounds: ((Rect) -> Unit)? = null,
 ) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -321,6 +325,17 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     var aspect by remember(file) { mutableFloatStateOf(0f) }
     var speedMenu by rememberSaveable(file) { mutableStateOf(false) }
     var backgroundMenu by rememberSaveable(file) { mutableStateOf(false) }
+    var seekMenu by rememberSaveable(file) { mutableStateOf(false) }
+    var moreMenu by rememberSaveable(file) { mutableStateOf(false) }
+    val playerPreferences = remember(context) { context.getSharedPreferences("video_player", Context.MODE_PRIVATE) }
+    var seekSeconds by remember(playerPreferences) { mutableIntStateOf(videoSeekInterval(playerPreferences.getInt("seek_seconds", 10))) }
+    DisposableEffect(playerPreferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { preferences, key ->
+            if (key == "seek_seconds") seekSeconds = videoSeekInterval(preferences.getInt(key, 10))
+        }
+        playerPreferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { playerPreferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var seeking by remember(file) { mutableStateOf(false) }
     var leavingPlayer by remember(file) { mutableStateOf(false) }
     val allow by rememberUpdatedState(playingAllowed)
@@ -450,33 +465,40 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     var fillFrame by rememberSaveable(file) { mutableStateOf(false) }
     val zoomCallback by rememberUpdatedState(onZoom)
     val visibleChrome = if (onToggleChrome != null) chromeVisible else localChrome
-    val modeButtonVisible = !fullscreen && onFull != null && (visibleChrome || !wantsPlayback) &&
-        !(reelPreview && visibleChrome)
+    val modeButtonVisible = !fullscreen && onFull != null && (visibleChrome || !wantsPlayback)
     fun toggleControls() { if (onToggleChrome != null) toggleChrome?.invoke() else localChrome = !localChrome }
     fun setControls(visible: Boolean) {
         if (!visible) {
             speedMenu = false
             backgroundMenu = false
+            seekMenu = false
+            moreMenu = false
         }
         if (visibleChrome != visible) toggleControls()
     }
+    var interaction by remember { mutableIntStateOf(0) }
     val setVideoControls by rememberUpdatedState(::setControls)
-    val tapPlayback by rememberUpdatedState({ togglePlayback(); setControls(true) })
+    val tapPlayback by rememberUpdatedState({ togglePlayback(); setControls(true); interaction++ })
     val tapControls by rememberUpdatedState({ setControls(!visibleChrome) })
+    LaunchedEffect(wantsPlayback, hasPlayed, playbackError) {
+        if (!wantsPlayback && (hasPlayed || playbackError)) setVideoControls(true)
+    }
     val playbackIsActive by rememberUpdatedState(isPlaying)
     var temporarySpeed by remember(file) { mutableStateOf(false) }
     val chromeTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
         4_500L, containsIcons = true, containsText = true, containsControls = true,
     ) ?: 4_500L
-    var interaction by remember { mutableIntStateOf(0) }
     LaunchedEffect(visibleChrome) {
         if (!visibleChrome) {
             speedMenu = false
             backgroundMenu = false
+            seekMenu = false
+            moreMenu = false
         }
     }
-    LaunchedEffect(visibleChrome, isPlaying, seeking, speedMenu, backgroundMenu, chromeTimeout, interaction) {
-        if (visibleChrome && isPlaying && !seeking && !speedMenu && !backgroundMenu) {
+    val menuOpen = speedMenu || backgroundMenu || seekMenu || moreMenu
+    LaunchedEffect(visibleChrome, isPlaying, seeking, menuOpen, chromeTimeout, interaction) {
+        if (visibleChrome && isPlaying && !seeking && !menuOpen) {
             kotlinx.coroutines.delay(chromeTimeout)
             setVideoControls(false)
         }
@@ -506,48 +528,156 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     val secondary = if (darkControls) Color(0xFFAEB9CD) else HubPalette.Muted
     val accent = if (darkControls) Color(0xFFA5CBFF) else HubPalette.Accent
 
-    @Composable fun BackgroundChoices() {
+    @Composable fun BackgroundButton() {
         val selected = videoBackground ?: return
         val select = onBackground ?: return
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val options = if (fullscreen) ViewerBackground.entries else {
-                ViewerBackground.entries.filterNot { it == ViewerBackground.Cinema }
-            }
-            for (option in options) {
-                VideoChoice(option.label, option == selected, tint, accent, swatch = option.bottom) {
-                    select(option)
-                    backgroundMenu = false
-                    interaction++
+        Box {
+            VideoAction("wallpaper", "Фон просмотра", tint, accent, active = backgroundMenu) { backgroundMenu = true }
+            DropdownMenu(backgroundMenu, { backgroundMenu = false }, containerColor = panel) {
+                val options = ViewerBackground.entries.filter { fullscreen || it != ViewerBackground.Cinema }
+                for (option in options) {
+                    DropdownMenuItem(text = { Text(option.label, color = tint) },
+                        modifier = Modifier.semantics { this.selected = option == selected },
+                        leadingIcon = {
+                            Box(Modifier.size(16.dp).background(option.bottom, RoundedCornerShape(4.dp)))
+                        },
+                        trailingIcon = if (option == selected) ({ Glyph("check", accent, 18.dp) }) else null,
+                        onClick = {
+                            select(option)
+                            backgroundMenu = false
+                            interaction++
+                        })
                 }
             }
         }
     }
 
-    @Composable fun Controls(shortWindow: Boolean = false) {
+    @Composable fun Transport(modifier: Modifier) {
+        Row(modifier, horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            val canSeek = ready && durationMs > 0
+            val interval = seekSeconds * 1_000L
+            val intervalLabel = if (seekSeconds == 1) "1 секунду" else "$seekSeconds секунд"
+            VideoAction("seek-back", "Назад на $intervalLabel", tint, accent, enabled = canSeek, seekSeconds = seekSeconds) {
+                skip(-interval)
+            }
+            val pauseShown = wantsPlayback && !playbackError
+            VideoAction(if (pauseShown) "pause" else "play", when {
+                playbackError -> "Повторить воспроизведение"
+                pauseShown -> "Пауза"
+                else -> "Воспроизвести видео"
+            }, tint, accent, primary = true) { tapPlayback() }
+            VideoAction("seek-forward", "Вперёд на $intervalLabel", tint, accent, enabled = canSeek, seekSeconds = seekSeconds) {
+                skip(interval)
+            }
+            VideoAction(if (muted) "mute" else "volume", if (muted) "Включить звук" else "Выключить звук",
+                tint, accent, active = muted) {
+                muted = !muted
+                player?.let { media ->
+                    media.volume = if (muted) 0f else 1f
+                    media.setAudioAttributes(audioAttributes, !muted)
+                }
+                interaction++
+            }
+            Box {
+                VideoAction("seek", "Шаг перемотки", tint, accent, active = seekMenu, value = "$seekSeconds с") { seekMenu = true }
+                DropdownMenu(seekMenu, { seekMenu = false }, containerColor = panel) {
+                    for (seconds in VideoSeekIntervals) {
+                        val selected = seekSeconds == seconds
+                        DropdownMenuItem(text = { Text("$seconds с", color = tint) },
+                            modifier = Modifier.semantics { this.selected = selected },
+                            trailingIcon = if (selected) ({ Glyph("check", accent, 18.dp) }) else null,
+                            onClick = {
+                                seekSeconds = seconds
+                                playerPreferences.edit().putInt("seek_seconds", seconds).apply()
+                                seekMenu = false
+                                interaction++
+                            })
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable fun Tools(modifier: Modifier) {
+        FlowRow(modifier, horizontalArrangement = Arrangement.SpaceEvenly, itemVerticalAlignment = Alignment.CenterVertically) {
+            Box {
+                VideoAction(null, "Скорость воспроизведения", tint, accent, active = speedMenu,
+                    value = playbackSpeedLabel(speed)) { speedMenu = true }
+                DropdownMenu(speedMenu, { speedMenu = false }, containerColor = panel) {
+                    for (value in listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)) {
+                        val selected = speed == value
+                        DropdownMenuItem(text = { Text(playbackSpeedLabel(value), color = tint) },
+                            modifier = Modifier.semantics { this.selected = selected },
+                            trailingIcon = if (selected) ({ Glyph("check", accent, 18.dp) }) else null,
+                            onClick = { setSpeed(value) })
+                    }
+                }
+            }
+            VideoAction("loop", if (looping) "Отключить повтор" else "Повторять", tint, accent, active = looping) {
+                looping = !looping
+                player?.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                interaction++
+            }
+            onFrame?.let { action ->
+                VideoAction("frame", "Сохранить кадр", tint, accent, enabled = ready) {
+                    val time = currentPosition()
+                    pause()
+                    action(time)
+                }
+            }
+            onSaveVideo?.let { VideoAction("download", "Скачать видео", tint, accent, onClick = it) }
+            onShareVideo?.let { VideoAction("share", "Поделиться видео", tint, accent, onClick = it) }
+            val canFrameCover = onAdjustCover != null && !wantsPlayback
+            if (canFrameCover) {
+                VideoAction("crop", "Настроить ракурс обложки", tint, accent, onClick = requireNotNull(onAdjustCover))
+            }
+            val resetZoom = viewport.scale > 1.01f
+            if (onCollectVideo != null || onRemove != null || resetZoom ||
+                (!fullscreen && onBackground != null)) {
+                Box {
+                    VideoAction("more", "Другие действия с видео", tint, accent, active = moreMenu) { moreMenu = true }
+                    DropdownMenu(moreMenu, { moreMenu = false }, containerColor = panel) {
+                        @Composable fun Action(icon: String, label: String, color: Color = tint, run: () -> Unit) {
+                            DropdownMenuItem(
+                                text = { Text(label, color = color) },
+                                leadingIcon = { Glyph(icon, color, 20.dp) },
+                                onClick = { moreMenu = false; interaction++; run() },
+                            )
+                        }
+                        onCollectVideo?.let { Action("folder", "Это видео в коллекцию", run = it) }
+                        if (!fullscreen && videoBackground != null && onBackground != null) {
+                            for (option in ViewerBackground.entries.filterNot { it == ViewerBackground.Cinema }) {
+                                if (option == videoBackground) continue
+                                Action("wallpaper", "Фон · ${option.label}") { onBackground(option) }
+                            }
+                        }
+                        if (resetZoom) Action("reset", "Сбросить масштаб") {
+                            viewport = VideoViewport(1f, 0f, 0f)
+                            zoomCallback(1f)
+                        }
+                        onRemove?.let { Action("trash", "Убрать видео из карусели", HubPalette.Danger, it) }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable fun Controls(shortWindow: Boolean, maxPanelHeight: Dp) {
         val current = if (seeking) destination else position.toFloat()
-        Surface(Modifier.fillMaxWidth().testTag("video-controls"),
+        Surface(Modifier.fillMaxWidth().heightIn(max = maxPanelHeight).testTag("video-controls"),
             shape = if (fullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
             color = panel, contentColor = tint) {
             Column(Modifier.windowInsetsPadding(
                 if (fullscreen) WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
                 else WindowInsets(0, 0, 0, 0)
-            ).padding(horizontal = 8.dp)) {
-                if (!fullscreen && backgroundMenu) BackgroundChoices()
-                if (speedMenu) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (value in listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)) {
-                            VideoChoice(playbackSpeedLabel(value), speed == value, tint, accent) { setSpeed(value) }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            ).verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(playbackTime(current.toLong()), color = secondary, fontSize = 12.sp, maxLines = 1,
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
                     MediaSlider(value = current.coerceIn(0f, durationMs.coerceAtLeast(1).toFloat()),
                         onValueChange = { seeking = true; destination = it }, onValueChangeFinished = ::commitSeek,
                         valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(), enabled = ready && durationMs > 0,
+                        playbackScrubber = true,
                         colors = if (darkControls) MediaSliderColors(accent, Color(0xFF525D70), panel) else MediaSliderColors(),
                         modifier = Modifier.weight(1f).padding(horizontal = 9.dp).testTag("video-progress").semantics {
                             contentDescription = "Перемотка видео"
@@ -556,81 +686,9 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                     Text(playbackTime(durationMs), color = secondary, fontSize = 12.sp, maxLines = 1,
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
                 }
-                @Composable fun Transport(width: Modifier) {
-                    Row(width, horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically) {
-                        VideoAction("seek-back", "Назад на 10 секунд", tint, accent, enabled = ready && durationMs > 0) { skip(-10_000L) }
-                        val pauseShown = wantsPlayback && !playbackError
-                        VideoAction(if (pauseShown) "pause" else "play", when {
-                            playbackError -> "Повторить воспроизведение"
-                            pauseShown -> "Пауза"
-                            else -> "Воспроизвести видео"
-                        }, tint, accent, primary = true) { togglePlayback(); interaction++ }
-                        VideoAction("seek-forward", "Вперёд на 10 секунд", tint, accent, enabled = ready && durationMs > 0) { skip(10_000L) }
-                        VideoAction(if (muted) "mute" else "volume", if (muted) "Включить звук" else "Выключить звук",
-                            tint, accent, active = muted) {
-                            muted = !muted
-                            player?.let { media ->
-                                media.volume = if (muted) 0f else 1f
-                                media.setAudioAttributes(audioAttributes, !muted)
-                            }
-                            interaction++
-                        }
-                    }
-                }
-                @Composable fun Tools(width: Modifier) {
-                    Row(width.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        VideoAction(null, "Скорость воспроизведения", tint, accent, active = speedMenu,
-                            value = playbackSpeedLabel(speed)) {
-                            speedMenu = !speedMenu
-                            if (speedMenu) backgroundMenu = false
-                        }
-                        VideoAction("loop", if (looping) "Отключить повтор" else "Повторять", tint, accent, active = looping) {
-                            looping = !looping
-                            player?.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                            interaction++
-                        }
-                        onFrame?.let { action ->
-                            VideoAction("frame", "Сохранить кадр", tint, accent, enabled = ready) {
-                                val time = currentPosition()
-                                pause()
-                                action(time)
-                            }
-                        }
-                        onSaveVideo?.let { action ->
-                            VideoAction("download", "Скачать видео", tint, accent, onClick = action)
-                        }
-                        onShareVideo?.let { action ->
-                            VideoAction("share", "Поделиться видео", tint, accent, onClick = action)
-                        }
-                        if (!fullscreen && onBackground != null) {
-                            VideoAction("wallpaper", "Фон просмотра", tint, accent, active = backgroundMenu) {
-                                backgroundMenu = !backgroundMenu
-                                if (backgroundMenu) speedMenu = false
-                            }
-                        }
-                        onCollectVideo?.let { action ->
-                            VideoAction("folder", "Только это видео в коллекцию", tint, accent, onClick = action)
-                        }
-                        if (onAdjustCover != null) {
-                            VideoAction("crop", "Настроить ракурс обложки", tint, accent, onClick = onAdjustCover)
-                        }
-                        if (onRemove != null) {
-                            VideoAction("trash", "Убрать видео из карусели", tint, accent, onClick = onRemove)
-                        }
-                        if (viewport.scale > 1.01f) {
-                            VideoAction("reset", "Сбросить масштаб", tint, accent) {
-                                viewport = VideoViewport(1f, 0f, 0f)
-                                zoomCallback(1f)
-                                interaction++
-                            }
-                        }
-                    }
-                }
                 if (shortWindow) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Transport(Modifier.width(208.dp))
+                        Transport(Modifier.width(248.dp))
                         Tools(Modifier.weight(1f))
                     }
                 } else {
@@ -643,31 +701,24 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     }
 
     @Composable fun TopControls() {
-        val exit = onCollapse
         Surface(color = panel, contentColor = tint, modifier = Modifier.fillMaxWidth().testTag("video-top-controls")) {
-            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (exit != null) {
-                        VideoAction("close", "Вернуть обычный вид", tint, accent,
-                            tag = "video-screen-mode", onClick = ::collapseFullscreen)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    VideoAction("crop", if (fillFrame) "Показать видео целиком" else "Заполнить экран видео",
-                        tint, accent, active = fillFrame) {
-                        fillFrame = !fillFrame
-                        viewport = VideoViewport(1f, 0f, 0f)
-                        zoomCallback(1f)
-                        interaction++
-                    }
-                    if (onBackground != null) {
-                        if (videoBackground == ViewerBackground.Cinema) Text("Кинотеатр", color = secondary, fontSize = 13.sp)
-                        VideoAction("wallpaper", "Фон просмотра", tint, accent, active = backgroundMenu) {
-                            backgroundMenu = !backgroundMenu
-                            if (backgroundMenu) speedMenu = false
-                        }
-                    }
+            Row(Modifier.fillMaxWidth().windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
+            ).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onCollapse != null) {
+                    VideoAction("fullscreen-exit", "Вернуть обычный вид", tint, accent,
+                        tag = "video-screen-mode", onClick = ::collapseFullscreen)
                 }
-                if (backgroundMenu) BackgroundChoices()
+                Spacer(Modifier.weight(1f))
+                if (videoBackground == ViewerBackground.Cinema) Text("Кинотеатр", color = secondary, fontSize = 13.sp)
+                VideoAction("crop", if (fillFrame) "Показать видео целиком" else "Заполнить экран видео",
+                    tint, accent, active = fillFrame) {
+                    fillFrame = !fillFrame
+                    viewport = VideoViewport(1f, 0f, 0f)
+                    zoomCallback(1f)
+                    interaction++
+                }
+                BackgroundButton()
             }
         }
     }
@@ -699,10 +750,13 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             val canStartFromCover = showCoverPlay && !wantsPlayback && !hasPlayed &&
                 !isRestored && !playbackError
             Box(Modifier.matchParentSize().testTag("video-touch-surface")
+                .then(if (onTouchBounds == null) Modifier else Modifier.onGloballyPositioned {
+                    onTouchBounds(it.boundsInRoot())
+                })
                 .semantics {
                     contentDescription = description
                     stateDescription = if (wantsPlayback) "Воспроизведение" else "Пауза"
-                    if (!canStartFromCover) onClick(label = "Пауза или воспроизведение") {
+                    onClick(label = if (wantsPlayback) "Приостановить" else "Воспроизвести") {
                         tapPlayback()
                         true
                     }
@@ -711,9 +765,8 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 .pointerInput(file, widthPx, heightPx, videoWidth, videoHeight, fitScale) {
                     fun videoTouchBounds() = videoGestureBounds(viewport, fitScale, videoWidth, videoHeight, widthPx, heightPx)
                     detectTapGestures(
-                        onTap = { tapControls() },
-                        onDoubleTap = { point ->
-                            if (!fullscreen || videoTouchBounds().contains(point)) tapPlayback() else tapControls()
+                        onTap = { point ->
+                            if (videoTouchBounds().contains(point)) tapPlayback() else tapControls()
                         },
                         onLongPress = { point ->
                             val bounds = videoTouchBounds()
@@ -775,43 +828,31 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     }
     val enter = fadeIn(tween(SelectionMotionMs))
     val exit = fadeOut(tween(SelectionMotionMs))
-    if (fullscreen) BoxWithConstraints(modifier) {
-        val shortWindow = maxHeight < 420.dp && maxWidth >= 512.dp
-        Column(Modifier.fillMaxSize()) {
-            AnimatedVisibility(visibleChrome, enter = enter + expandVertically(expandFrom = Alignment.Top),
+    val heightLimit = inlineViewportHeight ?: Dp.Infinity
+    BoxWithConstraints(modifier.heightIn(max = heightLimit)) {
+        val bounded = constraints.hasBoundedHeight
+        val shortWindow = bounded && maxHeight < 420.dp && maxWidth >= 560.dp
+        // On very short windows the tools can scroll, leaving a usable part of the frame on screen.
+        val maxPanelHeight = if (bounded) {
+            val reserved = minOf(maxHeight / 2, if (fullscreen) 120.dp else 72.dp)
+            maxHeight - reserved
+        } else Dp.Infinity
+        Column(if (fullscreen || reelPreview || inlinePictureHeight == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+            if (fullscreen) AnimatedVisibility(visibleChrome, enter = enter + expandVertically(expandFrom = Alignment.Top),
                 exit = exit + shrinkVertically(shrinkTowards = Alignment.Top)) {
                 TopControls()
             }
-            VideoSurface(Modifier.fillMaxWidth().weight(1f))
-            AnimatedVisibility(visibleChrome, enter = enter + expandVertically(expandFrom = Alignment.Bottom),
-                exit = exit + shrinkVertically(shrinkTowards = Alignment.Bottom)) {
-                Controls(shortWindow)
+            val picture = Modifier.fillMaxWidth()
+            VideoSurface(when {
+                inlinePictureHeight == null -> picture.weight(1f)
+                bounded -> picture.weight(1f, fill = false).heightIn(max = inlinePictureHeight).height(inlinePictureHeight)
+                else -> picture.height(inlinePictureHeight)
+            })
+            AnimatedVisibility(visibleChrome, enter = enter + expandVertically(expandFrom = Alignment.Top),
+                exit = exit + shrinkVertically(shrinkTowards = Alignment.Top)) {
+                Controls(shortWindow, maxPanelHeight)
             }
         }
-    } else if (reelPreview) BoxWithConstraints(modifier) {
-        val shortWindow = maxHeight < 420.dp && maxWidth >= 512.dp
-        VideoSurface(Modifier.fillMaxSize())
-        AnimatedVisibility(visibleChrome, Modifier.align(Alignment.BottomCenter),
-            enter = enter + slideInVertically { it }, exit = exit + slideOutVertically { it }) {
-            // Reserve the panel's measured height for the fullscreen affordance without reflowing the Reel.
-            Column(horizontalAlignment = Alignment.End) {
-                if (onFull != null) VideoModeButton(expanded = false, onClick = ::enterFullscreen)
-                Controls(shortWindow)
-            }
-        }
-    } else Column(modifier) {
-        if (inlinePictureHeight != null) {
-            VideoSurface(Modifier.fillMaxWidth().height(inlinePictureHeight))
-        } else {
-            VideoSurface(Modifier.fillMaxWidth().weight(1f))
-        }
-        AnimatedVisibility(
-            visibleChrome,
-            enter = if (inlinePictureHeight == null) enter
-                else enter + expandVertically(tween(SelectionMotionMs), expandFrom = Alignment.Top),
-            exit = if (inlinePictureHeight == null) exit
-                else exit + shrinkVertically(tween(SelectionMotionMs), shrinkTowards = Alignment.Top),
-        ) { Controls() }
     }
 }
 
@@ -847,6 +888,9 @@ internal fun videoGestureBounds(
         right = (centerX + halfWidth).coerceAtMost(viewportWidth), bottom = (centerY + halfHeight).coerceAtMost(viewportHeight),
     )
 }
+
+private val VideoSeekIntervals = listOf(1, 5, 10)
+internal fun videoSeekInterval(seconds: Int): Int = seconds.takeIf { it in VideoSeekIntervals } ?: 10
 
 internal fun boundedVideoSeek(value: Float, duration: Long): Long =
     if (!value.isFinite() || duration <= 0) 0L else value.toLong().coerceIn(0, duration)
@@ -1052,6 +1096,8 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
         controls = !controls
     }
     val selectedFile = store.localFile(selected)
+    var dialogOrigin by remember { mutableStateOf(Offset.Zero) }
+    var videoTouchBounds by remember(selectedKey) { mutableStateOf(Rect.Zero) }
     val poster = entry.cover?.takeIf { video && assets.size == 1 }?.let(store::localFile)
     val mediaBackdrop = rememberMediaBackdrop(background, image = if (video) poster else selectedFile,
         video = selectedFile.takeIf { video })
@@ -1076,6 +1122,7 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
         }
         val canNavigate = onPreviousMaterial != null || onNextMaterial != null
         Box(Modifier.fillMaxSize().background(mediaBackdrop.brush()).testTag("fullscreen-media")
+            .onGloballyPositioned { dialogOrigin = it.positionInRoot() }
             .semantics {
                 customActions = buildList {
                     add(CustomAccessibilityAction(
@@ -1089,9 +1136,10 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
                     }
                 }
             }
-            .pointerInput(pager, canNavigate) {
+            .pointerInput(pager, canNavigate, selectedKey, video) {
                 if (canNavigate) awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (video && !videoTouchBounds.contains(dialogOrigin + down.position)) return@awaitEachGesture
                     var horizontal = 0f
                     var vertical = 0f
                     var dragging = false
@@ -1166,7 +1214,8 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
                             onPlaybackEnd = { recordPlayback(a, assetKey, it) },
                             onPosition = { positions[assetKey] = it; onPlaybackPosition?.invoke(a, it) }, onZoom = { zoom = it },
                             description = entry.readerTitle, expectedAspect = assetAspectRatio(a),
-                            videoBackground = background, onBackground = selectBackground)
+                            videoBackground = background, onBackground = selectBackground,
+                            onTouchBounds = { videoTouchBounds = it })
                     }
                 } else if (!isVideo && file != null) {
                     Box(Modifier.fillMaxSize().padding(vertical = 48.dp)) {

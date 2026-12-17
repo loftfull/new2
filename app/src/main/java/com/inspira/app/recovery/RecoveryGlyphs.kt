@@ -78,8 +78,8 @@ internal fun glyphResource(kind: String, active: Boolean = false): Int = when (k
     "scan" -> if (active) R.drawable.ic_fluent_scan_text_24_filled else R.drawable.ic_fluent_scan_text_24_regular
     "search" -> if (active) R.drawable.ic_fluent_search_24_filled else R.drawable.ic_fluent_search_24_regular
     "seek" -> R.drawable.ic_fluent_clock_24_regular
-    "seek-back" -> R.drawable.ic_fluent_skip_back_10_24_regular
-    "seek-forward" -> R.drawable.ic_fluent_skip_forward_10_24_regular
+    "seek-back" -> R.drawable.ic_video_seek_back
+    "seek-forward" -> R.drawable.ic_video_seek_forward
     "send-up" -> R.drawable.ic_chat_send
     "settings" -> R.drawable.ic_fluent_settings_24_regular
     "share" -> R.drawable.ic_fluent_share_android_24_regular

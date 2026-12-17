@@ -512,7 +512,7 @@ private fun RecoveryLibrary(
         saveAsset = asset.toString()
         saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") })
     }
-    fun send(a:JSONObject) {runCatching { val file=store.localFile(a)?:error("Файл не найден");val uri=FileProvider.getUriForFile(context,context.packageName+".files",file);context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(a.text("mimeType")).putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"Отправить файл")) }.onFailure{message="Не удалось открыть отправку файла"}}
+    fun send(a:JSONObject) {runCatching { val file=store.localFile(a)?:error("Файл не найден");val uri=FileProvider.getUriForFile(context,context.packageName+".files",file);context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(a.text("mimeType")).putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"Поделиться файлом")) }.onFailure{message="Не удалось открыть меню «Поделиться»"}}
     BackHandler(aiMaterialId == null && (selected != null || reelsOpen)) {
         if (selected != null) closeDetail() else reelsOpen = false
     }

@@ -1,13 +1,19 @@
 package com.inspira.app.recovery
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.pinch
@@ -16,6 +22,8 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -51,6 +59,120 @@ import org.json.JSONObject
 @RunWith(AndroidJUnit4::class)
 class RecoveryPlaybackTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun portraitReaderFitsControlsAndCanSeekByEachConfiguredInterval() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val fixture = InstrumentationRegistry.getArguments().getString("portrait_fixture")
+        assumeTrue("Requires a local 24-second portrait H.264 video", fixture != null)
+        val context = instrumentation.targetContext
+        val source = File(context.cacheDir, requireNotNull(fixture))
+        val digest = hash(source)
+        val preferences = context.getSharedPreferences("video_player", 0)
+        val previousStep = preferences.getInt("seek_seconds", 10)
+        preferences.edit().putInt("seek_seconds", 10).commit()
+        val store = LibraryStore.get(context)
+        val mediaFile = store.mediaRoot.resolve(digest)
+        val ownsFile = !mediaFile.exists()
+        if (ownsFile) source.copyTo(mediaFile)
+        val asset = JSONObject().put("id", "qa-portrait").put("sha256", digest)
+            .put("mimeType", "video/mp4").put("role", "CONTENT").put("byteSize", mediaFile.length())
+            .put("width", 180).put("height", 320)
+        val entry = LibraryEntry(JSONObject().put("id", "qa-portrait-material").put("title", "Вертикальный ролик")
+            .put("sourceUrl", "https://www.instagram.com/reel/ExampleQa/")
+            .put("attachments", JSONArray().put(asset)))
+        val position = java.util.concurrent.atomic.AtomicLong()
+        val resumed = mapOf(videoPlaybackKey(entry.id, asset) to VideoPlayback(8_000, false))
+        val reelsMode = mutableStateOf(false)
+        try {
+            compose.setContent {
+                RecoveryTheme {
+                    Box(Modifier.width(320.dp).height(480.dp).testTag("portrait-reader-viewport")) {
+                        if (reelsMode.value) ReelsViewer(listOf(entry), store, {}, {}, resumedPlayback = resumed)
+                        else LazyColumn {
+                            item {
+                                DetailMedia(entry, store, listOf(asset), true, null, {}, 720,
+                                    onFull = { _, _ -> }, onEdit = {}, onScan = {}, onFrame = { _, _ -> },
+                                    onSave = {}, onShare = {}, onCollect = {}, onRemove = {},
+                                    resumedPlayback = resumed, viewportHeight = 480.dp,
+                                    onPlaybackPosition = { _, ms -> position.set(ms) })
+                            }
+                        }
+                    }
+                }
+            }
+            val surface = compose.onNodeWithTag("video-touch-surface")
+            val viewport = compose.onNodeWithTag("portrait-reader-viewport")
+            val controls = compose.onNodeWithTag("video-controls").assertIsDisplayed()
+            compose.waitUntil(45_000) {
+                compose.onAllNodesWithContentDescription("Назад на 10 секунд").fetchSemanticsNodes()
+                    .any { !it.config.contains(SemanticsProperties.Disabled) }
+            }
+            fun assertPanelFits() {
+                val panel = controls.getUnclippedBoundsInRoot()
+                assertTrue(panel.bottom <= viewport.getUnclippedBoundsInRoot().bottom)
+                assertTrue(panel.top >= compose.onNodeWithTag("video-picture").getUnclippedBoundsInRoot().bottom)
+            }
+            assertPanelFits()
+            listOf("Скачать видео", "Поделиться видео", "Сохранить кадр", "Шаг перемотки").forEach {
+                compose.onNodeWithContentDescription(it).assertIsDisplayed()
+            }
+            compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
+            compose.onNodeWithText("1.5×").assertIsDisplayed().performClick()
+            assertPanelFits()
+            fun seek(button: String, expected: Long) {
+                compose.onNodeWithContentDescription(button).assertIsEnabled().performClick()
+                compose.waitUntil(10_000) { kotlin.math.abs(position.get() - expected) < 400L }
+            }
+            seek("Назад на 10 секунд", 0)
+            seek("Вперёд на 10 секунд", 10_000)
+            for ((seconds, step) in listOf("5 секунд" to 5, "1 секунду" to 1)) {
+                compose.onNodeWithContentDescription("Шаг перемотки").performClick()
+                compose.onNodeWithText("$step с").performClick()
+                seek("Вперёд на $seconds", 10_000 + step * 1_000L)
+                seek("Назад на $seconds", 10_000)
+            }
+            compose.onNodeWithTag("video-progress").performTouchInput {
+                swipe(androidx.compose.ui.geometry.Offset(width * .36f, centerY + height * .30f),
+                    androidx.compose.ui.geometry.Offset(width * .70f, centerY + height * .30f))
+            }
+            compose.waitUntil(10_000) { position.get() in 15_000L..19_000L }
+            surface.performTouchInput { click(center) }
+            surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Воспроизведение"))
+            surface.performTouchInput { click(center) }
+            surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Пауза"))
+            compose.runOnIdle { reelsMode.value = true }
+            assertPanelFits()
+            compose.onNodeWithContentDescription("Шаг перемотки").assert(
+                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1 с"))
+        } finally {
+            preferences.edit().putInt("seek_seconds", previousStep).commit()
+            if (ownsFile) mediaFile.delete()
+        }
+    }
+
+    @Test fun noteOffersPasteWhenEmptyAndCopiesTheCurrentMultilineDraft() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+        val original = "Первый абзац\n\nВторой абзац"
+        var saved: String? = null
+        compose.setContent {
+            RecoveryTheme {
+                MaterialNoteSheet(LibraryEntry(JSONObject().put("id", "qa-note")), false, {}) { saved = it }
+            }
+        }
+        compose.onNodeWithText("Вставить").assertIsDisplayed()
+        compose.onNodeWithText("Копировать").assertDoesNotExist()
+        compose.runOnIdle { clipboard.setPrimaryClip(ClipData.newPlainText("Тест", original)) }
+        compose.onNodeWithText("Вставить").performClick()
+        compose.onNodeWithTag("material-note").assertTextContains(original)
+        compose.onNodeWithText("Вставить").assertDoesNotExist()
+        compose.onNodeWithText("Поделиться").assertIsDisplayed()
+        compose.runOnIdle { clipboard.setPrimaryClip(ClipData.newPlainText("Тест", "другой текст")) }
+        compose.onNodeWithText("Копировать").performClick()
+        compose.runOnIdle { assertEquals(original, clipboard.primaryClip?.getItemAt(0)?.text?.toString()) }
+        compose.onNodeWithText("Сохранить").performClick()
+        compose.runOnIdle { assertEquals(original, saved) }
+    }
 
     @Test fun localImageWithoutExtensionIsDecodedAndReusedFromMemory() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

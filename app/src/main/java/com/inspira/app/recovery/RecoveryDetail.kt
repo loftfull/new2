@@ -128,6 +128,7 @@ internal fun displayText(raw: String): String =
     var operation by remember { mutableStateOf<String?>(null) }
     var created by remember { mutableStateOf<MediaTarget?>(null) }
     var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }
+    var noteFor by rememberSaveable { mutableStateOf<String?>(null) }
     var tagsFor by rememberSaveable { mutableStateOf<String?>(null) }
     var topicFor by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceActions by rememberSaveable { mutableStateOf<String?>(null) }
@@ -335,7 +336,8 @@ internal fun displayText(raw: String): String =
                 accessibilityState = if (memberships.isEmpty()) "Без коллекции" else "В коллекциях: ${memberships.size}")
             HubIcon("more","Действия с материалом",{menu=true})
         }
-        Box(Modifier.weight(1f)) {
+        BoxWithConstraints(Modifier.weight(1f)) {
+        val playerViewportHeight = (maxHeight - 8.dp).coerceAtLeast(1.dp)
         HorizontalPager(pager, modifier = Modifier.fillMaxSize().testTag("detail-material-pages"),
             beyondViewportPageCount = 1,
             flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = tween(SelectionMotionMs), snapPositionalThreshold = .18f),
@@ -431,7 +433,7 @@ internal fun displayText(raw: String): String =
             @Composable
             fun DetailActions() {
                 val actions = buildList<Triple<String, String, () -> Unit>> {
-                    add(Triple("edit", "Заметка") { onEdit(e.id) })
+                    add(Triple("edit", "Заметка") { noteFor = e.id })
                     add(Triple("folder", "Коллекция") {
                         if (e.textPart == null && e.collectionPhotos.isEmpty()) onCollection(e.id) else collectEntry = e.id
                     })
@@ -484,7 +486,7 @@ internal fun displayText(raw: String): String =
                         onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
                         active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
                             editImage == null && framingImage == null && scanImage == null &&
-                            operation == null && created == null && frameRequest == null,
+                            operation == null && created == null && frameRequest == null && noteFor == null,
                         playingId = playingId, onPlay = { playingId = it },
                         maxHeight = if (article) 240 else 720,
                         onFull = { asset, position -> openMedia(asset.text("id"), position) },
@@ -493,7 +495,7 @@ internal fun displayText(raw: String): String =
                         onFrame = { asset, position -> capture(e, asset, position) },
                         onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
                         onRemove = { confirmMediaRemoval(e, it) }, initialAssetId = requested, onFrameImage = ::frameImage,
-                        animateCatalogCover = pager.settledPage == page)
+                        animateCatalogCover = pager.settledPage == page, viewportHeight = playerViewportHeight)
                     return
                 }
                 val corners = RoundedCornerShape(12.dp)
@@ -611,13 +613,21 @@ internal fun displayText(raw: String): String =
                         context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,file.text("mimeType")).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                     }.onFailure{warning="Для просмотра нужен подходящий просмотрщик. Файл можно сохранить или отправить."}})
                         HubIcon("download", "Сохранить файл", { onSave(file) })
-                        HubIcon("share", "Отправить файл", { onSend(file) })
+                        HubIcon("share", "Поделиться файлом", { onSend(file) })
                     }
                 }}
                 if (!e.hasReaderBodyOverride && e.json.optJSONArray("webPublicationVersions")?.length()?.let { it > 0 } == true) {
                     item { TextButton(onClick = { versionEntry = e }) { Text("Версии текста · ${e.json.getJSONArray("webPublicationVersions").length()}") } }
                 }
-                if(e.note.isNotBlank())item {Surface(color=HubPalette.Soft,shape=RoundedCornerShape(12.dp)){Column(Modifier.padding(12.dp)){Text("Моя заметка",fontWeight=FontWeight.SemiBold);Text(e.note,Modifier.padding(top=4.dp),fontSize=15.sp,lineHeight=22.sp)}}}
+                if (e.note.isNotBlank()) item {
+                    Surface(color = HubPalette.Soft, shape = RoundedCornerShape(12.dp),
+                        onClick = { noteFor = e.id }) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text("Моя заметка", fontWeight = FontWeight.SemiBold)
+                            Text(e.note, Modifier.padding(top = 4.dp), fontSize = 15.sp, lineHeight = 22.sp)
+                        }
+                    }
+                }
                 val scanAssets = e.visualAttachments.filter { asset ->
                     e.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))?.let {
                         it.text("sha256") == asset.text("sha256") && it.text("text").isNotBlank() && store.localFile(asset) != null
@@ -720,7 +730,7 @@ internal fun displayText(raw: String): String =
                                 onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
                                 active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
                                     editImage == null && framingImage == null && scanImage == null &&
-                                    operation == null && created == null && frameRequest == null,
+                                    operation == null && created == null && frameRequest == null && noteFor == null,
                                 playingId = playingId, onPlay = { playingId = it },
                                 maxHeight = 360,
                                 onFull = { asset, position -> openMedia(asset.text("id"), position) },
@@ -728,7 +738,7 @@ internal fun displayText(raw: String): String =
                                 onScan = { asset -> openImage(e, asset, scan = true) },
                                 onFrame = { asset, position -> capture(e, asset, position) },
                                 onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
-                                onRemove = { confirmMediaRemoval(e, it) })
+                                onRemove = { confirmMediaRemoval(e, it) }, viewportHeight = playerViewportHeight)
                         } else if (!redundantEmbed) TextButton(onClick = {
                             if (local != null) openMedia(local.text("id"))
                             else openSource(block.text("embedOriginUrl").ifBlank { block.text("videoOriginUrl") }.ifBlank { e.url })
@@ -818,6 +828,14 @@ internal fun displayText(raw: String): String =
                     }, onRemove = { confirmMediaRemoval(entry, it) },
                     onPreviousMaterial = previous?.let { { switchFullMedia(it) } },
                     onNextMaterial = next?.let { { switchFullMedia(it) } })
+        }
+    }
+    noteFor?.let { id ->
+        entries.find { it.id == id }?.let { entry ->
+            MaterialNoteSheet(entry, operation != null, onDismiss = { noteFor = null }) { note ->
+                if (note == entry.note) noteFor = null
+                else perform("Сохранение заметки", { store.edit(id) { it.put("note", note) } }) { noteFor = null }
+            }
         }
     }
     tagsFor?.let { id ->
@@ -1245,7 +1263,11 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
     val finalTags = applyTagInput(tags, tagInput, editingTag, suggestions, aliases)
     AlertDialog(onDismissRequest=onDismiss,title={Text("Редактирование")},text={LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item{OutlinedTextField(title,{title=it},label={Text("Название")},modifier=Modifier.fillMaxWidth())}
-        item{OutlinedTextField(note,{note=it},label={Text("Моя заметка")},minLines=3,modifier=Modifier.fillMaxWidth())}
+        item {
+            OutlinedTextField(note, { note = it }, label = { Text("Моя заметка") }, minLines = 3, maxLines = 7,
+                modifier = Modifier.fillMaxWidth())
+            MaterialNoteActions(note, { note = it })
+        }
         item{OutlinedTextField(topic,{topic=it},label={Text("Тема")},modifier=Modifier.fillMaxWidth())}
         item { TagPicker(tags, { tags = it }, tagInput, { tagInput = it.take(400) }, suggestions, aliases, enabled = true,
             editing = editingTag, onEdit = { editingTag = it }) }
