@@ -256,6 +256,7 @@ class RecoveryRuntimeTest {
         val saved = store.entries.value.single { it.readerBody == body }
         assertTrue(store.collectionsFor(saved.id).isEmpty())
         compose.onNodeWithText("Открыть").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("import-form").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("Тема", substring = false).performClick()
         compose.onAllNodesWithText("Новая тема").onLast().performClick()
         compose.onNodeWithText("Название темы").performTextInput("Личная библиотека")
