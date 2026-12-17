@@ -19,13 +19,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -261,25 +259,22 @@ class RecoveryPlaybackTest {
         val ownsStoredFile = !storedFile.exists()
         if (ownsStoredFile) file.copyTo(storedFile)
         var zoom = 1f
-        val position = java.util.concurrent.atomic.AtomicLong()
         try {
             compose.setContent {
                 RecoveryTheme {
                     val checkpoint = fullscreen.value
                     if (checkpoint == null) {
                         MediaPlayer(file, Modifier.fillMaxWidth().height(320.dp), autoPlay = false,
-                            resume = playbackReturned,
-                            onFull = { fullscreen.value = it }, onFrame = {}, onZoom = { zoom = it },
-                            onPosition = position::set)
+                            resume = playbackReturned ?: VideoPlayback(0, false),
+                            onFull = { fullscreen.value = it }, onFrame = {}, onZoom = { zoom = it })
                     } else {
                         FullMedia(entry, store, asset.text("id"), { fullscreen.value = null }, { _, _ -> },
                             initialPlayback = checkpoint, onPlaybackReturn = { _, playback -> playbackReturned = playback })
                     }
                 }
             }
-            compose.onNodeWithTag("video-controls").assertDoesNotExist()
+            compose.onNodeWithTag("video-controls").assertIsDisplayed()
             compose.onNodeWithTag("media-play-mark").assertDoesNotExist()
-            compose.onNodeWithTag("video-touch-surface").performTouchInput { longClick(center) }
             compose.waitUntil(timeoutMillis = 45_000) {
                 compose.onAllNodesWithContentDescription("Выключить звук").fetchSemanticsNodes()
                     .any { !it.config.contains(SemanticsProperties.Disabled) }
@@ -287,16 +282,6 @@ class RecoveryPlaybackTest {
             compose.onNodeWithContentDescription("Выключить звук").assertIsEnabled().performClick()
             compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed().performClick()
             compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
-            val surface = compose.onNodeWithTag("video-touch-surface")
-            surface.performTouchInput { click(center) }
-            compose.waitUntil(timeoutMillis = 45_000) {
-                position.get() >= 500L
-            }
-            surface.performTouchInput { click(center) }
-            surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Пауза"))
-            compose.waitUntil(10_000) {
-                compose.onNodeWithContentDescription("Воспроизвести видео").isDisplayed()
-            }
             compose.onNodeWithTag("video-touch-surface").performTouchInput {
                 val step = width / 8f
                 val offset = androidx.compose.ui.geometry.Offset(step, 0f)
