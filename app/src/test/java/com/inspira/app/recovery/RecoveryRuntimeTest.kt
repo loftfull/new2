@@ -170,7 +170,7 @@ class RecoveryRuntimeTest {
 
     @Test fun bulkTrashRestoreConfirmsTheSnapshotAndShowsTheRestoredCount() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        LibraryStore(context, projectId = "trash-ui-test").use { store ->
+        LibraryStore(context, projectId = "930ec351-87ce-4a56-92c7-ea08aec1c70a").use { store ->
             val a = store.saveSharedContent("Первый удалённый", JSONArray())
             val b = store.saveSharedContent("Второй удалённый", JSONArray())
             store.setDeleted(a, true)

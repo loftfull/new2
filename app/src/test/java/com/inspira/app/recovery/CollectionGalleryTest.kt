@@ -164,7 +164,7 @@ class CollectionGalleryTest {
                 false, {}, {}, {}, { id, attachment, _ -> opened = id to attachment })
         } }
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithTag("collection-media-${item.id}").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("collection-media-${item.id}", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("collection-media-${item.id}", useUnmergedTree = true).onParent().performClick()
         compose.runOnIdle { assertEquals(item.id to null, opened) }
