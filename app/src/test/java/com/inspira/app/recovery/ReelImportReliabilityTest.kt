@@ -149,7 +149,8 @@ class ReelImportReliabilityTest {
         val saved = store.find(id)!!
         assertEquals("PARTIAL", saved.state)
         assertEquals("VIDEO", saved.web?.text("instagramKind"))
-        assertEquals("Автор", saved.readerTitle)
+        assertEquals("Автор", saved.web?.text("author"))
+        assertEquals("Публичная подпись к ролику", saved.readerTitle)
         assertEquals("Публичная подпись к ролику", saved.readerBody)
         assertTrue(saved.content.isEmpty())
     }

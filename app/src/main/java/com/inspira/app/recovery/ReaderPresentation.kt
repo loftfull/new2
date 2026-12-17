@@ -81,7 +81,9 @@ internal val LibraryEntry.readerBody: String
             }.orEmpty() }
             .ifBlank { sharedCaption }
             .ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
-        return if (json.optBoolean("recoverySharedContent")) body else body.takeUnless { sameReaderText(it, readerTitle) }.orEmpty()
+        if (json.optBoolean("recoverySharedContent") ||
+            (json.optBoolean("recoveryTitleFromCaption") && json.text("recoveryTitleOrigin") == "fallback")) return body
+        return body.takeUnless { sameReaderText(it, readerTitle) }.orEmpty()
     }
 
 internal val LibraryEntry.sharedCaption: String

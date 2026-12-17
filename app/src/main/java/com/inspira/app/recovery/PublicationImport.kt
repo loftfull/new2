@@ -952,9 +952,11 @@ internal suspend fun applyImportedPage(
     if (xPost) web.put("xImported", true)
     val staged = store.editImport(id, revision) { record ->
         if (record.text("recoveryTitleOrigin") == "fallback" && page.title.isNotBlank()) {
-            val kind = if (LibraryEntry(record).isReel()) "Reels" else ""
+            val kind = if (entry.isReel()) "Reels" else ""
             val display = if (instagram) importPreviewTitle(page.title, page.author, page.description, "Instagram", kind) else page.title
             record.put("title", display)
+            if (instagram && sameReaderText(display, page.description)) record.put("recoveryTitleFromCaption", true)
+            else record.remove("recoveryTitleFromCaption")
         }
         if (!LibraryEntry(record).hasReaderBodyOverride) {
             record.applyAutomaticOrganization(if (instagram) organization.copy(topic = null, confidence = 0) else organization)
