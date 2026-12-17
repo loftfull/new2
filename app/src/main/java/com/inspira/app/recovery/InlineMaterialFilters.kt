@@ -2,7 +2,9 @@
 
 package com.inspira.app.recovery
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,9 +25,10 @@ internal fun InlinePeriodCalendar(draft: MaterialFilters, onChange: (MaterialFil
     }
     var displayedMonth by rememberSaveable { mutableStateOf((draft.from?.let(::utcMonth) ?: YearMonth.now()).toString()) }
     val month = YearMonth.parse(displayedMonth)
-    Column(Modifier.fillMaxWidth().catalogGlass(16.dp, 1.dp).testTag("inline-filter-calendar").padding(4.dp)) {
+    Column(Modifier.fillMaxWidth().background(HubPalette.Background, RoundedCornerShape(14.dp))
+        .testTag("inline-filter-calendar").padding(4.dp)) {
         Text(if (choosingEnd) "Выберите конец периода" else "Выберите день или начало периода",
-            Modifier.padding(start = 8.dp, top = 6.dp), color = HubPalette.Muted, fontSize = 12.sp)
+            Modifier.padding(start = 8.dp, top = 6.dp), color = HubPalette.Muted, style = HubType.Metadata)
         RangeCalendarMonth(month, Locale.forLanguageTag("ru-RU"), draft.from, draft.to, 1900..2100,
             onMonth = { displayedMonth = it.toString() },
             onDay = { date ->
@@ -73,7 +76,7 @@ internal fun InlineTagFilters(
             else -> wanted
         }
     }
-    Column(Modifier.fillMaxWidth().catalogGlass(16.dp, 1.dp).padding(horizontal = 9.dp, vertical = 6.dp)
+    Column(Modifier.fillMaxWidth().background(HubPalette.Background, RoundedCornerShape(14.dp)).padding(horizontal = 9.dp, vertical = 6.dp)
         .testTag("tag-filter-sheet")) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             FilterOption("Мои теги", !automatic, Modifier.weight(1f)) {
@@ -111,11 +114,11 @@ internal fun InlineTagFilters(
             verticalArrangement = Arrangement.spacedBy(0.dp)) {
             options.take(limit).forEach { label ->
                 val chosen = selected.any { tagKey(aliases.canonical(it)) == tagKey(label) }
-                CatalogPill(label, active = if (editing) renameFrom == label else chosen,
-                    modifier = Modifier.testTag("inline-tag-$label")) {
-                    if (editing) { renameFrom = label; renameTo = label }
-                    else onSelect(if (chosen) selected.filterNot { tagKey(aliases.canonical(it)) == tagKey(label) } else selected + label)
-                }
+                TagChip(label, picked = if (editing) renameFrom == label else chosen,
+                    modifier = Modifier.testTag("inline-tag-$label"), onClick = {
+                        if (editing) { renameFrom = label; renameTo = label }
+                        else onSelect(if (chosen) selected.filterNot { tagKey(aliases.canonical(it)) == tagKey(label) } else selected + label)
+                    })
             }
         }
         if (options.isEmpty()) Text(if (query.isNotBlank()) "Теги не найдены"

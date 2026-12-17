@@ -1310,21 +1310,27 @@ private fun RecoveryLibrary(
         collectionItem?.let { id ->
             var chosen by rememberSaveable(id) { mutableStateOf<List<String>?>(null) }
             var updating by remember(id) { mutableStateOf(false) }
+            var query by rememberSaveable(id) { mutableStateOf("") }
             val destinations = collections.filter { it.settings.rule == null }
             LaunchedEffect(id) {
                 if (chosen == null) chosen = withContext(Dispatchers.IO) { store.collectionsFor(id).toList() }
             }
             PostActionSheet("В коллекцию", { collectionItem = null }, busy = updating) {
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(destinations, key = { it.id }) { entry ->
-                        CollectionCheck(collectionPath(entry, collectionsById), entry.id in chosen.orEmpty(),
-                            chosen != null && !updating) { checked ->
-                            val current = chosen.orEmpty()
-                            chosen = if (checked) current + entry.id else current - entry.id
-                        }
+                HubSearchField(query, { query = it.take(100) }, "Поиск коллекции", enabled = !updating)
+                Text("Выбрано: ${chosen.orEmpty().size}", style = HubType.Metadata, color = HubPalette.Muted)
+                val matching = destinations.filter { collectionPath(it, collectionsById).contains(query.trim(), true) }
+                LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(matching, key = { it.id }) { entry ->
+                        HubCollectionRow(entry, collectionPath(entry, collectionsById), materialById, store,
+                            entry.id in chosen.orEmpty(), onClick = {
+                                val current = chosen.orEmpty()
+                                chosen = if (entry.id in current) current - entry.id else current + entry.id
+                            }, enabled = chosen != null && !updating)
                     }
                 }
-                if (destinations.isNotEmpty()) PostAction("check", "Сохранить выбор") {
+                if (matching.isEmpty()) Text(if (query.isBlank()) "У вас пока нет коллекций" else "Коллекции не найдены",
+                    style = HubType.Body)
+                if (destinations.isNotEmpty()) HubPrimaryButton("Сохранить выбор", enabled = chosen != null, busy = updating, onClick = {
                     if (chosen != null && !updating) {
                         updating = true
                         scope.launch {
@@ -1337,7 +1343,7 @@ private fun RecoveryLibrary(
                             finally { updating = false }
                         }
                     }
-                }
+                })
                 PostAction("add", "Новая коллекция") {
                     if (!updating) {
                         collectionItem = null

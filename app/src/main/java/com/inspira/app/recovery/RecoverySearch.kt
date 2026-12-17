@@ -58,27 +58,36 @@ internal fun HubSearchField(
     onValueChanged: (String) -> Unit,
     hint: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    invalid: Boolean = false,
+    imeAction: ImeAction = ImeAction.Search,
+    trailingAction: (@Composable () -> Unit)? = null,
     onSearch: () -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(HubDimensions.FieldRadius)
     BasicTextField(
         value = value,
         onValueChange = onValueChanged,
+        enabled = enabled,
         modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = hint },
         textStyle = TextStyle(color = HubPalette.Ink, fontSize = 15.sp, lineHeight = 20.sp),
         cursorBrush = SolidColor(HubPalette.Accent),
         singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+        keyboardOptions = KeyboardOptions(imeAction = imeAction),
+        keyboardActions = KeyboardActions(onSearch = { onSearch() }, onDone = { onSearch() }),
         decorationBox = { input ->
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
                     .background(HubPalette.Surface, shape)
-                    .border(if (focused) 2.dp else 1.dp, if (focused) HubPalette.Accent else HubPalette.Muted, shape)
-                    .padding(start = 12.dp, end = if (value.isBlank()) 12.dp else 0.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .border(if (focused) 2.dp else 1.dp, when {
+                        invalid -> HubPalette.Danger
+                        focused -> HubPalette.Accent
+                        else -> HubPalette.Border
+                    }, shape)
+                    .padding(start = 12.dp, end = if (value.isBlank() && trailingAction == null) 12.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph("search", HubPalette.Muted, 18.dp)
@@ -87,7 +96,8 @@ internal fun HubSearchField(
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     input()
                 }
-                if (value.isNotEmpty()) HubIcon("close", "Очистить запрос", { onValueChanged("") })
+                if (trailingAction != null) trailingAction()
+                else if (value.isNotEmpty()) HubIcon("close", "Очистить запрос", { onValueChanged("") }, enabled = enabled)
             }
         },
     )

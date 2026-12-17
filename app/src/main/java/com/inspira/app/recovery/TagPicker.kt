@@ -2,14 +2,9 @@ package com.inspira.app.recovery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -20,6 +15,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -27,7 +24,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-private val SelectedTagColors = listOf(TopicColor.Blue, TopicColor.Violet, TopicColor.Green, TopicColor.Amber, TopicColor.Rose)
 private const val TagSuggestionsPage = 12
 private const val MaxTagLength = 80
 private fun typedTags(input: String, editing: String? = null) =
@@ -59,6 +55,91 @@ internal fun applyTagInput(
     return revised
 }
 
+internal data class TagSuggestionSources(
+    val ai: List<String> = emptyList(),
+    val local: List<String> = emptyList(),
+    val recent: List<String> = emptyList(),
+    val hashtags: List<String> = emptyList(),
+    val aiUnavailable: Boolean = false,
+    val selectedAi: Boolean = false,
+)
+
+internal enum class TagSuggestionOrigin(val title: String) {
+    Ai("Рекомендации AI"), Local("Локальные правила"), Recent("Недавние теги"), Catalog("Каталог тегов"),
+}
+
+internal data class TagSuggestionGroup(val origin: TagSuggestionOrigin, val tags: List<String>)
+
+internal fun tagSuggestionGroups(
+    selected: List<String>,
+    catalog: List<String>,
+    sources: TagSuggestionSources,
+    aliases: TagAliases,
+    query: String,
+): List<TagSuggestionGroup> {
+    val seen = selected.mapTo(hashSetOf()) { tagKey(aliases.canonical(it)) }
+    val matches = tagKey(query)
+    return listOf(
+        TagSuggestionOrigin.Ai to sources.ai.filter(::isImportSemanticTag),
+        TagSuggestionOrigin.Local to sources.local.filter(::isImportSemanticTag),
+        TagSuggestionOrigin.Recent to sources.recent,
+        TagSuggestionOrigin.Catalog to alphabeticalTags(aliases.display(catalog)),
+    ).mapNotNull { (origin, candidates) ->
+        val tags = aliases.display(candidates).filter {
+            ((origin != TagSuggestionOrigin.Ai && origin != TagSuggestionOrigin.Local) || isImportSemanticTag(it)) &&
+                aliases.matches(it, matches) && seen.add(tagKey(it))
+        }
+        tags.takeIf { it.isNotEmpty() }?.let { TagSuggestionGroup(origin, it) }
+    }
+}
+
+/** Source spellings are independent of aliases, and informational chips cannot change selected tags. */
+internal fun visibleSourceHashtags(hashtags: List<String>, query: String): List<String> =
+    cleanTags(hashtags).filter { tagKey(it).contains(tagKey(query)) }.map { "#$it" }
+
+@Composable
+internal fun TagChip(
+    tag: String,
+    modifier: Modifier = Modifier,
+    picked: Boolean = false,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
+    removeLabel: String = "Удалить тег",
+    rename: Boolean = false,
+) {
+    val shape = RoundedCornerShape(HubDimensions.FieldRadius)
+    val ink = if (picked) HubPalette.Accent else HubPalette.Ink
+    val fill = if (picked) HubPalette.AccentSoft else HubPalette.Surface
+    val border = if (picked) HubPalette.Accent else HubPalette.Border
+    Box(modifier.widthIn(max = 238.dp).sizeIn(minWidth = HubDimensions.TouchTarget, minHeight = HubDimensions.TouchTarget)
+        .then(if (onClick != null && onRemove == null) Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
+            .semantics { selected = picked } else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.matchParentSize().padding(vertical = 7.dp).background(fill, shape).border(1.dp, border, shape))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.weight(1f, fill = false).heightIn(min = HubDimensions.TouchTarget)
+                    .then(if (onClick != null && onRemove != null)
+                    Modifier.widthIn(min = HubDimensions.TouchTarget).clickable(enabled, role = Role.Button, onClick = onClick)
+                        .semantics { if (rename) contentDescription = "Изменить тег $tag" }
+                    else Modifier).padding(start = 9.dp, end = if (onRemove == null) 9.dp else 0.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(tag, style = HubType.Metadata, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (onRemove != null) {
+                Box(
+                    Modifier.size(HubDimensions.TouchTarget).clickable(enabled, role = Role.Button, onClick = onRemove)
+                        .semantics { contentDescription = "$removeLabel $tag" },
+                    contentAlignment = Alignment.Center,
+                ) { Glyph("close", ink, 14.dp) }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SelectedTagChips(
@@ -69,23 +150,8 @@ internal fun SelectedTagChips(
     val ordered = remember(tags) { alphabeticalTags(tags) }
     FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         ordered.forEach { tag ->
-            val color = SelectedTagColors[tagKey(tag).hashCode().mod(SelectedTagColors.size)]
-            val shape = RoundedCornerShape(8.dp)
-            Box {
-                Spacer(Modifier.matchParentSize().padding(vertical = 6.dp).background(color.surface, shape))
-                Row(Modifier.padding(start = if (onRename == null) 9.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tag, Modifier.widthIn(min = if (onRename == null) 0.dp else 48.dp, max = 180.dp)
-                        .then(if (onRename == null) Modifier else Modifier
-                        .heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button) { onRename(tag) }
-                        .semantics { contentDescription = "Изменить тег $tag" }
-                        .wrapContentHeight(Alignment.CenterVertically).padding(start = 9.dp)),
-                        style = HubType.Metadata, color = color.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Box(Modifier.size(48.dp).clickable(enabled = enabled, role = Role.Button) { onRemove(tag) }
-                        .semantics { contentDescription = "$removeLabel $tag" }, contentAlignment = Alignment.Center) {
-                        Glyph("close", color.ink, 13.dp)
-                    }
-                }
-            }
+            TagChip(tag, picked = true, enabled = enabled, onClick = onRename?.let { { it(tag) } },
+                onRemove = { onRemove(tag) }, removeLabel = removeLabel, rename = onRename != null)
         }
     }
 }
@@ -97,15 +163,19 @@ internal fun TagPicker(
     input: String, onInput: (String) -> Unit,
     suggestions: List<String>, aliases: TagAliases, enabled: Boolean,
     modifier: Modifier = Modifier, editing: String? = null, onEdit: ((String?) -> Unit)? = null,
+    sources: TagSuggestionSources = TagSuggestionSources(),
 ) {
     var limit by rememberSaveable(input) { mutableIntStateOf(TagSuggestionsPage) }
     val focus = remember { FocusRequester() }
-    val catalog = remember(suggestions, aliases) { alphabeticalTags(aliases.display(suggestions)) }
-    val selectedKeys = remember(tags, aliases) { tags.mapTo(hashSetOf()) { tagKey(aliases.canonical(it)) } }
-    val query = tagKey(input.substringAfterLast(','))
-    val matches = remember(catalog, selectedKeys, query, aliases) {
-        catalog.filter { tagKey(it) !in selectedKeys && aliases.matches(it, query) }
+    val query = input.substringAfterLast(',')
+    val catalog = remember(suggestions, sources, aliases) {
+        aliases.display(suggestions + sources.ai + sources.local + sources.recent)
     }
+    val groups = remember(tags, suggestions, sources, aliases, query) {
+        tagSuggestionGroups(tags, suggestions, sources, aliases, query)
+    }
+    val hashtags = remember(sources.hashtags, query) { visibleSourceHashtags(sources.hashtags, query) }
+    val displaySelected = remember(tags, aliases) { tags.distinctBy { tagKey(aliases.canonical(it)) } }
     val invalidInput = input != editing && !tagInputCanSave(input)
     val validInput = input.isNotBlank() && !invalidInput
     fun submit(picked: String? = null) {
@@ -114,55 +184,56 @@ internal fun TagPicker(
         onEdit?.invoke(null)
     }
     fun remove(tag: String) {
-        onTags(tags - tag)
+        val identity = tagKey(aliases.canonical(tag))
+        onTags(tags.filterNot { tagKey(aliases.canonical(it)) == identity })
         if (tag == editing) { onInput(""); onEdit?.invoke(null) }
     }
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val shape = RoundedCornerShape(14.dp)
-        Column(Modifier.fillMaxWidth().background(HubPalette.Surface, shape).border(1.dp, HubPalette.Border, shape)
-            .padding(horizontal = 5.dp, vertical = 3.dp)) {
-            SelectedTagChips(tags, ::remove, enabled = enabled, onRename = onEdit?.let { change ->
-                { tag -> change(tag); onInput(tag); focus.requestFocus() }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        HubSearchField(input, onInput, if (editing == null) "Найти или создать тег" else "Изменить тег",
+            modifier = Modifier.focusRequester(focus).onPreviewKeyEvent { event ->
+                if (!enabled || event.type != KeyEventType.KeyDown || event.nativeKeyEvent.repeatCount > 0) false
+                else when {
+                    event.key == Key.Enter && validInput -> { submit(); true }
+                    event.key == Key.Backspace && input.isEmpty() && editing == null && tags.isNotEmpty() -> {
+                        remove(tags.last()); true
+                    }
+                    else -> false
+                }
+            }.testTag("tag-picker-input"), enabled = enabled, invalid = invalidInput, imeAction = ImeAction.Done,
+            onSearch = { if (enabled && validInput) submit() },
+            trailingAction = {
+                HubIcon(if (editing == null) "add" else "check", if (editing == null) "Добавить тег" else "Применить имя тега",
+                    { submit() }, enabled = enabled && validInput, glyphSize = 18.dp)
             })
-            OutlinedTextField(input, onInput, Modifier.fillMaxWidth().focusRequester(focus)
-                .onPreviewKeyEvent { event ->
-                    if (!enabled || event.type != KeyEventType.KeyDown || event.nativeKeyEvent.repeatCount > 0) false
-                    else when {
-                        event.key == Key.Enter && validInput -> { submit(); true }
-                        event.key == Key.Backspace && input.isEmpty() && editing == null && tags.isNotEmpty() -> {
-                            remove(tags.last()); true
-                        }
-                        else -> false
-                    }
-                }.testTag("tag-picker-input"),
-                singleLine = true, enabled = enabled, shape = RoundedCornerShape(10.dp),
-                isError = invalidInput,
-                supportingText = if (invalidInput) {
-                    { Text(if (typedTags(input).isEmpty()) "Введите название тега" else "До $MaxTagLength символов в теге") }
-                } else null,
-                label = { Text(if (editing == null) "Найти или добавить тег" else "Изменить тег") },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (enabled && validInput) submit() }),
-                trailingIcon = {
-                    HubIcon(if (editing == null) "add" else "check", if (editing == null) "Добавить тег" else "Применить имя тега",
-                        { submit() }, enabled = enabled && validInput, glyphSize = 18.dp)
-                },
-            )
-        }
-        if (matches.isNotEmpty()) {
-            Text("Подсказки", Modifier.padding(start = 2.dp), style = HubType.Metadata, color = HubPalette.Muted)
+        if (invalidInput) Text(
+            if (typedTags(input).isEmpty()) "Введите название тега" else "До $MaxTagLength символов в теге",
+            style = HubType.Metadata, color = HubPalette.Danger,
+        )
+        Text("Выбрано · ${displaySelected.size}${if (sources.selectedAi && displaySelected.isNotEmpty()) " · AI" else ""}",
+            style = HubType.CardTitle, modifier = Modifier.testTag("tag-selected-group").semantics { heading() })
+        SelectedTagChips(displaySelected, ::remove, enabled = enabled, onRename = onEdit?.let { change ->
+            { tag -> change(tag); onInput(tag); focus.requestFocus() }
+        })
+        if (sources.aiUnavailable) Text("AI недоступен", style = HubType.Metadata, color = HubPalette.Muted)
+        for ((origin, labels) in groups) {
+            val catalogGroup = origin == TagSuggestionOrigin.Catalog
+            Text(origin.title, style = HubType.CardTitle, modifier = Modifier.semantics { heading() })
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                matches.take(limit).forEach { tag ->
-                    OutlinedButton(onClick = { submit(tag) }, enabled = enabled &&
+                labels.take(if (catalogGroup) limit else TagSuggestionsPage).forEach { tag ->
+                    TagChip(tag, modifier = Modifier.testTag("tag-suggestion-$tag"), enabled = enabled &&
                         typedTags(input.substringBeforeLast(',', "")).none { it.length > MaxTagLength },
-                        shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, HubPalette.Border),
-                        modifier = Modifier.widthIn(max = 235.dp).heightIn(min = 48.dp).testTag("tag-suggestion-$tag"),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                        Text(tag, style = HubType.Metadata, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
+                        onClick = { submit(tag) })
                 }
             }
-            if (matches.size > limit) TextButton(onClick = { limit += TagSuggestionsPage }, enabled = enabled) { Text("Показать ещё") }
+            if (catalogGroup && labels.size > limit) {
+                TextButton(onClick = { limit += TagSuggestionsPage }, enabled = enabled) { Text("Показать ещё") }
+            }
+        }
+        if (hashtags.isNotEmpty()) {
+            Text("Хештеги публикации", style = HubType.CardTitle, modifier = Modifier.semantics { heading() })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                hashtags.forEach { TagChip(it) }
+            }
         }
     }
 }

@@ -113,9 +113,15 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
         cover = base.cover ?: embed.assets.firstOrNull { it.kind == "IMAGE" }?.url,
     )
     val resolved = page.resolved
-    val title = page.title.takeUnless {
+    val originalTitle = page.title.takeUnless {
         it.equals("Instagram", true) || it.equals("YouTube", true) || it.equals("Log in", true)
     }.orEmpty()
+    val captionTitle = page.description.lineSequence().map(String::trim)
+        .firstOrNull { it.count(Char::isLetter) >= 8 && !it.startsWith("#") && !it.startsWith("http", true) }
+        ?.take(140).orEmpty()
+    val title = if (instagram && (originalTitle.isBlank() || originalTitle.equals(page.author, true))) {
+        captionTitle.ifBlank { originalTitle }
+    } else originalTitle
     if (title.isBlank() && page.description.isBlank() && page.author.isBlank()) return null
     val hashtags = Regex("(?<![\\p{L}\\p{N}])#[\\p{L}\\p{N}_]{1,60}").findAll(page.description)
         .map { it.value }.distinct().take(24).toList()
@@ -126,6 +132,7 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
         slides > 1 -> "Карусель"
         youtubeVideoId(url) != null || page.instagramKind == "VIDEO" -> "Видео"
         page.instagramKind == "PHOTO" -> "Фото"
+        !instagram && page.readable.isNotBlank() -> "Статья"
         else -> ""
     }, title, page.author, page.description, slides, durationMs = page.durationMs, hashtags = hashtags, image = page.cover?.let { cover ->
         val host = URI(resolved).host
@@ -221,12 +228,15 @@ internal fun parseImportSuggestion(answer: String, topics: List<String>, collect
 }
 
 internal fun isImportSemanticTag(tag: String): Boolean {
-    val value = tag.trim().lowercase()
-    return value !in importSystemTags &&
-        !Regex("^[a-z0-9-]+(?:\\.[a-z0-9-]+)+$").matches(value) &&
-        "://" !in value
+    val value = tagKey(tag)
+    return value.isNotBlank() && value !in importSystemTags &&
+        !importDomain.matches(value.trimEnd('.')) && "://" !in value
 }
 
-private val importSystemTags = setOf("instagram", "youtube", "pinterest", "telegram", "reels", "видео", "фото", "карусель", "pdf")
+private val importDomain = Regex("^[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)+$")
+private val importSystemTags = setOf(
+    "instagram", "youtube", "pinterest", "telegram", "reels", "shorts",
+    "видео", "фото", "карусель", "pdf", "публикация", "документ", "ссылка", "статья", "текст", "скан",
+)
 
 internal class DuplicateImportException(val materialId: String) : IllegalStateException("Материал уже в библиотеке")

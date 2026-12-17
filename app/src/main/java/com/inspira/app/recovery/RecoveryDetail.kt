@@ -1025,9 +1025,12 @@ internal fun displayText(raw: String): String =
     }
     sourceActions?.let { url ->
         PostActionSheet("Источник", { sourceActions = null }) {
-            Text(Uri.parse(url).host.orEmpty(), Modifier.padding(horizontal = 8.dp), color = HubPalette.Muted, fontSize = 13.sp)
-            androidx.compose.foundation.text.selection.SelectionContainer(Modifier.padding(horizontal = 8.dp)) {
-                Text(url, color = HubPalette.Ink, fontSize = 14.sp, lineHeight = 20.sp)
+            Column(Modifier.fillMaxWidth().heightIn(max = 120.dp)
+                .background(HubPalette.Background, RoundedCornerShape(12.dp))
+                .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Uri.parse(url).host?.let { host -> Text(host, color = HubPalette.Muted, style = HubType.Metadata) }
+                SelectionContainer { Text(url, color = HubPalette.Ink, style = HubType.Body) }
             }
             PostAction("link", "Открыть") { sourceActions = null; openSourceUrl(url) }
             PostAction("clipboard", "Скопировать") {
@@ -1180,45 +1183,54 @@ internal fun displayText(raw: String): String =
             },
         )
     }
-    if(menu)AlertDialog(
-        onDismissRequest={menu=false},
-        containerColor = HubPalette.Surface,
-        titleContentColor = HubPalette.Ink,
-        textContentColor = HubPalette.Muted,
-        title={Text("Действия")},
-        text={Column(Modifier.verticalScroll(rememberScrollState())) {
-        TextButton(onClick = {
-            menu = false
-            perform("Избранное", work = { store.edit(current.id) { it.put("favorite", !current.favorite) } })
-        }) { Text(if (current.favorite) "Убрать из избранного" else "В избранное") }
-        if (current.hiddenMedia.isNotEmpty()) TextButton(onClick = {
-            menu = false
-            perform("Восстановление вложений", work = { store.restoreHiddenMedia(current.id) })
-        }) { Text("Вернуть убранные вложения") }
-        TextButton(onClick={menu=false;onEdit(current.id)}){Text("Название, тема, теги и заметка")}
-        TextButton(onClick = { menu = false; editText = current.id }) { Text("Редактировать текст поста") }
-        if (onAnalyze != null && current.readerBody.isNotBlank()) {
-            TextButton(onClick = { menu = false; onAnalyze(current.id) }) { Text("Открыть в AI-центре") }
-        }
-        current.cover?.takeIf { cover -> store.localFile(cover) != null &&
-            current.content.none { it.text("id") == cover.text("id") } }?.let { cover ->
-            TextButton(onClick = { menu = false; onSave(cover) }) { Text("Скачать обложку") }
-        }
-        if (pager.currentPage > 0) TextButton(onClick = {
-            menu = false
-            scope.launch { pager.animateScrollToPage(pager.currentPage - 1, animationSpec = tween(SelectionMotionMs)) }
-        }) { Text("Предыдущий материал") }
-        if (pager.currentPage < entries.lastIndex) TextButton(onClick = {
-            menu = false
-            scope.launch { pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(SelectionMotionMs)) }
-        }) { Text("Следующий материал") }
-        if (supportsExternalMedia(current.url)) {
-            if (onAttach != null) TextButton(onClick = { menu = false; onAttach(current.id) }) {
-                Text("Прикрепить скачанные файлы")
+    if (menu) PostActionSheet("Действия", { menu = false }) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            PostAction("favorite", if (current.favorite) "Убрать из избранного" else "В избранное") {
+                menu = false
+                perform("Избранное", work = { store.edit(current.id) { it.put("favorite", !current.favorite) } })
+            }
+            if (current.hiddenMedia.isNotEmpty()) PostAction("undo", "Вернуть убранные вложения") {
+                menu = false
+                perform("Восстановление вложений", work = { store.restoreHiddenMedia(current.id) })
+            }
+            PostAction("edit", "Название, тема, теги и заметка") {
+                menu = false
+                onEdit(current.id)
+            }
+            PostAction("text", "Редактировать текст поста") {
+                menu = false
+                editText = current.id
+            }
+            if (onAnalyze != null && current.readerBody.isNotBlank()) PostAction("star", "Открыть в AI-центре") {
+                menu = false
+                onAnalyze(current.id)
+            }
+            current.cover?.takeIf { cover -> store.localFile(cover) != null &&
+                current.content.none { it.text("id") == cover.text("id") } }?.let { cover ->
+                PostAction("download", "Скачать обложку") {
+                    menu = false
+                    onSave(cover)
+                }
+            }
+            if (pager.currentPage > 0) PostAction("back", "Предыдущий материал") {
+                menu = false
+                scope.launch { pager.animateScrollToPage(pager.currentPage - 1, animationSpec = tween(SelectionMotionMs)) }
+            }
+            if (pager.currentPage < entries.lastIndex) PostAction("next", "Следующий материал") {
+                menu = false
+                scope.launch { pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(SelectionMotionMs)) }
+            }
+            if (onAttach != null && supportsExternalMedia(current.url)) PostAction("attach", "Прикрепить скачанные файлы") {
+                menu = false
+                onAttach(current.id)
+            }
+            HorizontalDivider(color = HubPalette.Border)
+            PostAction("trash", "Удалить материал", destructive = true) {
+                menu = false
+                confirmDelete = true
             }
         }
-        TextButton(onClick={menu=false;confirmDelete=true}){Text("Удалить материал",color=HubPalette.Danger)}
-    }},confirmButton={TextButton(onClick={menu=false}){Text("Закрыть")}})
+    }
     removal?.let { target ->
         AlertDialog(onDismissRequest = { removal = null }, containerColor = HubPalette.Surface,
             title = { Text("Убрать вложение из карусели?") },
@@ -1355,7 +1367,7 @@ internal fun TagFilterSheet(
     }
     val batches = remember(options, tagLimit) { options.take(tagLimit).chunked(24) }
     val selectedKeys = remember(draft) { draft.map(::tagKey).toSet() }
-    RecoverySheet(onDismiss = onDismiss, containerColor = HubPalette.Background) {
+    RecoverySheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().testTag("tag-filter-sheet")) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 RecoverySheetTitle("Теги", Modifier.weight(1f))
@@ -1391,9 +1403,9 @@ internal fun TagFilterSheet(
                         batch.forEach { value ->
                             val valueKey = tagKey(value)
                             val chosen = valueKey in selectedKeys
-                            CompactChip(value, chosen, dense = true) {
+                            TagChip(value, picked = chosen, onClick = {
                                 draft = if (chosen) draft.filterNot { tagKey(it) == valueKey } else draft + value
-                            }
+                            })
                         }
                     }
                 }
@@ -1417,8 +1429,7 @@ internal fun TagFilterSheet(
             }
             @Composable
             fun Apply(modifier: Modifier) {
-                Button(onClick = { onApply(draft) }, modifier = modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text(applyLabel) }
+                HubPrimaryButton(applyLabel, { onApply(draft) }, modifier)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Secondary(Modifier.weight(1f), false)

@@ -2,10 +2,11 @@
 
 package com.inspira.app.recovery
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,7 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,8 +92,8 @@ internal fun MaterialFiltersSheet(
 ) {
     var periodExpanded by rememberSaveable { mutableStateOf(false) }
     CompositionLocalProvider(LocalRippleConfiguration provides null) {
-        RecoverySheet(onDismiss = onClose, containerColor = catalogFrost) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp).imePadding().testTag("material-filters")) {
+        RecoverySheet(onDismiss = onClose) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().testTag("material-filters")) {
                 RecoverySheetHeader("Фильтры материалов", "Закрыть фильтры", onClose)
                 if (scopeLabel.isNotBlank()) {
                     Text(scopeLabel, Modifier.padding(bottom = 8.dp), fontSize = 13.sp, color = HubPalette.Muted)
@@ -107,30 +108,37 @@ internal fun MaterialFiltersSheet(
                 val withNote = remember(noteScope) { noteScope.count { it.note.isNotBlank() } }
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         FilterHeading("Формат", "grid2")
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
-                            val perRow = if (LocalDensity.current.fontScale > 1.35f) 2 else if (maxWidth >= 560.dp) 8 else 4
+                            val fontScale = LocalDensity.current.fontScale
+                            val perRow = when {
+                                fontScale > 1.35f -> 2
+                                maxWidth >= 560.dp -> 8
+                                else -> 4
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 materialFormats.chunked(perRow).forEach { group ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         group.forEach { format ->
                                             val marked = format in draft.formats
-                                            Column(Modifier.weight(1f).heightIn(min = 62.dp).catalogGlass(11.dp, 0.dp, active = marked)
+                                            val shape = RoundedCornerShape(12.dp)
+                                            Column(Modifier.weight(1f).heightIn(min = 66.dp).clip(shape)
+                                                .background(if (marked) HubPalette.Selected else HubPalette.Background)
+                                                .border(1.dp, if (marked) HubPalette.Accent else HubPalette.Border, shape)
                                                 .testTag("filter-format-$format")
                                                 .clickable(role = Role.Button) {
                                                     val next = if (marked) draft.formats - format else draft.formats + format
                                                     onChange(draft.copy(formats = next))
                                                 }.semantics { selected = marked }.padding(vertical = 5.dp, horizontal = 2.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                                val foreground = if (marked) Color.White else HubPalette.Accent
-                                                Glyph(filterChoiceIcons[format] ?: "video", foreground, 20.dp, active = marked)
+                                                Glyph(filterChoiceIcons[format] ?: "video", HubPalette.Accent, 20.dp, active = marked)
                                                 Text(format, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium,
-                                                    textAlign = TextAlign.Center, color = if (marked) Color.White else HubPalette.Ink)
+                                                    textAlign = TextAlign.Center, color = HubPalette.Ink)
                                                 Text((totals[format] ?: 0).toString(), Modifier.testTag("filter-count-$format"), fontSize = 10.sp, lineHeight = 12.sp,
-                                                    color = if (marked) Color.White else HubPalette.Muted)
+                                                    color = HubPalette.Muted)
                                             }
                                         }
                                     }
@@ -143,7 +151,7 @@ internal fun MaterialFiltersSheet(
                     FacetBand("Период", "calendar", trailing = {
                         CatalogBareIcon(if (periodExpanded) "up" else "down",
                             if (periodExpanded) "Свернуть календарь" else "Раскрыть календарь",
-                            tag = "filter-period-toggle", width = 44.dp) { periodExpanded = !periodExpanded }
+                            tag = "filter-period-toggle") { periodExpanded = !periodExpanded }
                     }) {
                         FilterOption("Все время", active = draft.from == null && draft.to == null) {
                             onChange(draft.copy(from = null, to = null))
@@ -175,7 +183,7 @@ internal fun MaterialFiltersSheet(
                     FacetBand("Теги", "tag", trailing = {
                         CatalogBareIcon(if (tagsExpanded) "up" else "down",
                             if (tagsExpanded) "Свернуть теги" else "Раскрыть теги",
-                            tag = "filter-more-tags", width = 44.dp, onClick = onToggleTags)
+                            tag = "filter-more-tags", onClick = onToggleTags)
                     }) {
                         FilterOption(if (selectedTags.isEmpty()) "Все теги" else "Выбрано ${selectedTags.size}",
                             selectedTags.isNotEmpty(), onClick = onToggleTags)
@@ -185,9 +193,7 @@ internal fun MaterialFiltersSheet(
                         onSelect = { onChange(draft.copy(tags = it)) }, onRename = onRenameTag,
                         onManage = { onOpen("Управление тегами") })
                     if (scopeLabel.isNotBlank()) TextButton(onClick = onResetCatalog) { Text("Сбросить область каталога") }
-                    if (hasSections) Surface(shape = RoundedCornerShape(14.dp), color = HubPalette.Surface) {
-                        FilterSummaryRow("Разделы", "folder", draft.section?.ifBlank { "Без раздела" } ?: "Все разделы") { onOpen("Разделы") }
-                    }
+                    if (hasSections) FilterSummaryRow("Разделы", "folder", draft.section?.ifBlank { "Без раздела" } ?: "Все разделы") { onOpen("Разделы") }
                 }
                 HorizontalDivider(color = HubPalette.Border)
                 val fontLarge = LocalDensity.current.fontScale >= 1.3f
@@ -195,17 +201,13 @@ internal fun MaterialFiltersSheet(
                 if (fontLarge) {
                     TextButton(onClick = { onChange(MaterialFilters()) }, enabled = draft != MaterialFilters(),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Сбросить") }
-                    Button(onClick = onApply, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("apply-material-filters")) {
-                        Text(applyLabel, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    }
+                    HubPrimaryButton(applyLabel, onApply, Modifier.fillMaxWidth().filterApplySemantics())
                 } else {
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { onChange(MaterialFilters()) }, enabled = draft != MaterialFilters(),
                             modifier = Modifier.heightIn(min = 48.dp)) { Text("Сбросить") }
-                        Button(onClick = onApply, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("apply-material-filters")) {
-                            Text(applyLabel, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                        }
+                        HubPrimaryButton(applyLabel, onApply, Modifier.weight(1f).filterApplySemantics())
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -213,6 +215,9 @@ internal fun MaterialFiltersSheet(
         }
     }
 }
+
+private fun Modifier.filterApplySemantics() = testTag("apply-material-filters")
+    .semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
 private fun FilterHeading(title: String, icon: String) {
@@ -229,37 +234,40 @@ private fun FacetBand(
     title: String,
     icon: String,
     trailing: @Composable (() -> Unit)? = null,
-    scrollable: Boolean = true,
-    content: @Composable RowScope.() -> Unit,
+    content: @Composable () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        FilterHeading(title, icon)
-        Row(Modifier.fillMaxWidth().catalogGlass(11.dp, 0.dp).padding(horizontal = 3.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
-                .selectableGroup(), horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically, content = content)
-            trailing?.invoke()
+    Column(Modifier.fillMaxWidth()) {
+        if (trailing == null) FilterHeading(title, icon)
+        else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { FilterHeading(title, icon) }
+            trailing()
         }
+        FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { content() }
     }
 }
 
 @Composable
 internal fun FilterOption(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(modifier.heightIn(min = 44.dp).selectable(active, interactionSource = null, indication = null,
-        role = Role.RadioButton, onClick = onClick), contentAlignment = Alignment.Center) {
-        Text(label, Modifier.then(if (active) Modifier.catalogSelectionGlass() else Modifier)
-            .padding(horizontal = 9.dp, vertical = 6.dp), color = if (active) HubPalette.Accent else HubPalette.Ink,
-            fontSize = 12.sp, lineHeight = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+    val shape = RoundedCornerShape(22.dp)
+    Box(modifier.defaultMinSize(minWidth = HubDimensions.TouchTarget, minHeight = HubDimensions.TouchTarget)
+        .selectable(active, role = Role.RadioButton, onClick = onClick), contentAlignment = Alignment.Center) {
+        Text(label, Modifier.padding(vertical = 3.dp)
+            .background(if (active) HubPalette.Selected else HubPalette.Surface, shape)
+            .border(1.dp, if (active) HubPalette.Accent else HubPalette.Border, shape)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+            color = if (active) HubPalette.Accent else HubPalette.Ink,
+            style = HubType.Metadata.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
             textAlign = TextAlign.Center)
     }
 }
 
 @Composable
 private fun MaterialSortControl(oldestFirst: Boolean, onSelect: (String) -> Unit) {
-    FacetBand("Сортировка", "sort", scrollable = false) {
-        FilterOption("Новое", !oldestFirst, Modifier.weight(1f)) { onSelect(SortNewest) }
-        FilterOption("Старое", oldestFirst, Modifier.weight(1f)) { onSelect(SortOldest) }
+    FacetBand("Сортировка", "sort") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterOption("Новое", !oldestFirst, Modifier.weight(1f)) { onSelect(SortNewest) }
+            FilterOption("Старое", oldestFirst, Modifier.weight(1f)) { onSelect(SortOldest) }
+        }
     }
 }
 

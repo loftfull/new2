@@ -83,7 +83,7 @@ internal fun foundMaterials(n:Int):String=(if(n%10==1&&n%100!=11)"Найден "
     val tint by animateColorAsState(if (!enabled) HubPalette.Muted else if (selected) HubPalette.Accent else color, tween(SelectionMotionMs), label = "Icon")
     val fill by animateColorAsState(if (selected) HubPalette.Soft else Color.Transparent, tween(SelectionMotionMs), label = "Selection")
     Box(
-        Modifier.size(48.dp).clip(RoundedCornerShape(12.dp))
+        Modifier.size(HubDimensions.TouchTarget).clip(RoundedCornerShape(HubDimensions.FieldRadius))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = label

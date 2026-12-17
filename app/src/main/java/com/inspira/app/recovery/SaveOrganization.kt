@@ -81,22 +81,37 @@ internal fun TopicChoices(
 ) {
     var adding by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("organization-topics")) {
-        item { CompactChip("Новая тема", adding) { if (enabled) adding = !adding } }
-        if (showAutomatic) item { CompactChip("Автоматически", selected == null) { if (enabled) onSelect(null) } }
-        item { CompactChip("Без темы", selected == "Без темы") { if (enabled) onSelect("Без темы") } }
-        items(topics.filter { it != "Без темы" && it.isNotBlank() }.distinct()) { option ->
-            CompactChip(option, selected == option) { if (enabled) onSelect(option) }
-        }
-    }
-    if (adding) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(name, { name = it.take(100) }, Modifier.weight(1f), label = { Text("Название темы") },
-                enabled = enabled, singleLine = true)
-            TextButton(enabled = enabled && name.isNotBlank(), onClick = {
-                onSelect(name.trim()); name = ""; adding = false
+    var query by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth().testTag("organization-topics"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        HubSearchField(query, { query = it.take(100) }, "Поиск темы", enabled = enabled)
+        TextButton(onClick = { adding = !adding }, enabled = enabled) { Text("Новая тема") }
+        if (adding) {
+            val clean = name.trim()
+            val existing = clean.equals("Входящие", true) || clean.equals("Без темы", true) ||
+                topics.any { it.equals(clean, true) }
+            OutlinedTextField(name, { name = it.take(100) }, Modifier.fillMaxWidth(), label = { Text("Название темы") },
+                enabled = enabled, singleLine = true, isError = existing,
+                supportingText = if (existing) ({ Text("Такое название уже есть") }) else null)
+            TextButton(enabled = enabled && clean.isNotBlank() && !existing, onClick = {
+                onSelect(clean)
+                name = ""
+                adding = false
             }) { Text("Добавить тему") }
         }
+        if (query.isBlank()) {
+            if (showAutomatic) HubSelectionRow("Автоматически", selected == null, onClick = { onSelect(null) },
+                supporting = "Использовать локальные правила", enabled = enabled,
+                leading = { Glyph("star", HubPalette.Accent, 24.dp) })
+            HubTopicRow("Без темы", selected == "Без темы", onClick = { onSelect("Без темы") }, enabled = enabled)
+        }
+        val visible = (listOfNotNull(selected) + topics)
+            .filter { it.isNotBlank() && it != "Без темы" && it != "Входящие" && it.contains(query.trim(), true) }
+            .distinct()
+        visible.forEach { option ->
+            HubTopicRow(option, selected == option, onClick = { onSelect(option) }, enabled = enabled)
+        }
+        if (query.isNotBlank() && visible.isEmpty()) Text("Темы не найдены", style = HubType.Body)
     }
 }
 
@@ -182,13 +197,13 @@ internal fun MaterialTopicSheet(
             }
             if (effectiveTopic != null) TopicSectionChoices(entries, effectiveTopic, section, !busy) { section = it }
         }
-        Button(enabled = !busy && changedTitle?.isBlank() != true && (changedTitle != null || organizationChanged), onClick = {
-            val organization = if (organizationChanged) MaterialOrganizationEdit(
-                if (section != null) effectiveTopic else selected, section.takeIf { effectiveTopic != null },
-            ) else null
-            onSave(changedTitle, organization)
-        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("material-topic-save")) {
-            Text(if (editTitle) "Сохранить" else "Сохранить тему")
-        }
+        HubPrimaryButton(if (editTitle) "Сохранить" else "Сохранить тему",
+            enabled = changedTitle?.isBlank() != true && (changedTitle != null || organizationChanged),
+            busy = busy, modifier = Modifier.testTag("material-topic-save"), onClick = {
+                val organization = if (organizationChanged) MaterialOrganizationEdit(
+                    if (section != null) effectiveTopic else selected, section.takeIf { effectiveTopic != null },
+                ) else null
+                onSave(changedTitle, organization)
+            })
     }
 }

@@ -20,11 +20,20 @@ internal data class CarouselPhotoSelection(
     val sha256: String,
 ) : Serializable
 
+internal enum class CarouselPhotoSource(val label: String, val itemLabel: String) {
+    Photo("Фото", "Фото"),
+    Carousel("Карусели", "Карусель"),
+    VideoFrame("Кадры видео", "Кадр видео"),
+    Article("Статьи", "Статья"),
+}
+
 internal data class CarouselPhotoCandidate(
     val selection: CarouselPhotoSelection,
     val entry: LibraryEntry,
     val asset: JSONObject,
     val file: File,
+    val source: CarouselPhotoSource,
+    val sourcePosition: Int?,
 )
 
 internal data class CarouselFileVersion(
@@ -80,19 +89,33 @@ internal fun inheritCarouselPhotoOrigin(original: JSONObject, rendered: JSONObje
     }
 }
 
-/** Show actual local photos in gallery order, then extra article images, frames and manual edits. */
+/**
+ * Select individual local images. A saved carousel contributes its slides in gallery order, followed
+ * by extra images, frames and manual edits. A video poster is not a slide. A saved frame is.
+ * The selection identifies a slide, so distinct entries can share a blob without copying it.
+ */
 internal fun carouselPhotoCandidates(entries: List<LibraryEntry>, store: LibraryStore): List<CarouselPhotoCandidate> = buildList {
     for (entry in entries.distinctBy(LibraryEntry::id)) {
+        val format = entry.format
         val slides = galleryAssets(entry, null)
-        val onlyPreview = entry.format != "Статья" && slides.any { it.text("mimeType").startsWith("video/") } &&
-            slides.none { it.text("mimeType").startsWith("image/") && store.localFile(it)?.length()?.let { bytes -> bytes > 0 } == true }
-        val extras = entry.visualAttachments.filter { asset ->
-            !onlyPreview || asset.text("role") !in setOf("POSTER", "COVER")
-        }
-        for (asset in (slides + extras).distinctBy { it.text("id") }.filter { it.text("mimeType").startsWith("image/") }) {
+        val videoOnly = format == "Видео" || (format != "Статья" &&
+            slides.any { it.text("mimeType").startsWith("video/") } &&
+            slides.none { it.text("mimeType").startsWith("image/") && store.localFile(it)?.length()?.let { bytes -> bytes > 0 } == true })
+        var sourcePosition = 0
+        for (asset in (slides + entry.visualAttachments).distinctBy { it.text("id") }) {
+            if (!asset.text("mimeType").startsWith("image/")) continue
+            val role = asset.text("role")
+            if (videoOnly && role in setOf("POSTER", "COVER")) continue
             val id = asset.text("id").takeIf(String::isNotBlank) ?: continue
             val file = store.localFile(asset)?.takeIf { it.length() in 1L..VIDEO_LIMIT } ?: continue
-            add(CarouselPhotoCandidate(CarouselPhotoSelection(entry.id, id, asset.text("sha256")), entry, asset, file))
+            val source = when {
+                role == "FRAME" || format == "Видео" -> CarouselPhotoSource.VideoFrame
+                format == "Карусель" -> CarouselPhotoSource.Carousel
+                format == "Статья" -> CarouselPhotoSource.Article
+                else -> CarouselPhotoSource.Photo
+            }
+            val position = if (source == CarouselPhotoSource.Carousel) ++sourcePosition else null
+            add(CarouselPhotoCandidate(CarouselPhotoSelection(entry.id, id, asset.text("sha256")), entry, asset, file, source, position))
         }
     }
 }

@@ -157,11 +157,11 @@ private fun SettingsGroup(title: String, rows: @Composable ColumnScope.() -> Uni
 
 @Composable
 private fun SettingsRow(icon: String, label: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+    Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).clickable(role = Role.Button, onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Glyph(icon, HubPalette.Accent, 19.dp)
-        Text(label, Modifier.weight(1f), fontSize = 14.sp, color = HubPalette.Ink)
+        Text(label, Modifier.weight(1f), style = HubType.Body, color = HubPalette.Ink)
         Glyph("next", HubPalette.Muted, 14.dp)
     }
 }
@@ -195,10 +195,10 @@ internal fun ProfileNameSheet(
                     label = { Text("Название профиля") }, singleLine = true, isError = error != null,
                     supportingText = error?.let { detail -> { Text(detail) } })
             }
-            Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            HubPrimaryButton(if (editing == null) "Создать" else "Сохранить",
                 enabled = name.isNotBlank() && name.trim() != editing?.name, onClick = {
                     runCatching { onSave(name) }.onFailure { error = it.message ?: "Не удалось сохранить профиль" }
-                }) { Text(if (editing == null) "Создать" else "Сохранить") }
+                })
             Spacer(Modifier.height(8.dp))
         }
     }

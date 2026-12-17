@@ -58,7 +58,7 @@ internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClos
     RecoverySheet(onDismiss = onClose, busy = busy) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().testTag("tag-manager")) {
             RecoverySheetHeader("Управление тегами", "Закрыть управление тегами", onClose, busy)
-            HubSearchField(query, { query = it.take(128) }, "Найти тег или вариант")
+            HubSearchField(query, { query = it.take(128) }, "Найти тег или вариант", enabled = !busy)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 listOf("Мои теги", "Авто теги", "Объединения").forEachIndexed { index, label ->
                     FilterOption(label, page == index, Modifier.weight(1f)) {
@@ -107,7 +107,9 @@ internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClos
                 }
             }
             if (!showGroups && chosen.isNotEmpty()) {
-                Text("Выбрано · ${chosen.size}", color = HubPalette.Muted, fontSize = 12.sp)
+                Text("Выбрано · ${chosen.size}", style = HubType.CardTitle)
+                SelectedTagChips(chosen, onRemove = { name -> chosen = chosen - name },
+                    enabled = !busy && !editing, removeLabel = "Снять выбор")
                 if (editing) {
                     OutlinedTextField(target, { target = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true,
                         enabled = !busy, label = { Text("Итоговое название") })

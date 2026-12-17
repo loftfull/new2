@@ -89,9 +89,12 @@ class ImportScreenTest {
             compose.onNodeWithText("Название материала").performTextReplacement("Мой полевой дневник")
             compose.onNodeWithText("К быстрому сохранению").performClick()
             compose.onNodeWithText("Тема").performScrollTo().performClick()
+            compose.onNodeWithText("Создать тему").assertIsDisplayed()
             capture("ADD-04-topic-picker")
             compose.onNodeWithText("Наука").performScrollTo().performClick()
+            compose.onNodeWithText("Готово").assertIsDisplayed().performClick()
             compose.onNodeWithText("Коллекции").performScrollTo().performClick()
+            compose.onNodeWithText("Создать коллекцию").assertIsDisplayed()
             capture("ADD-04-collection-picker")
             compose.onNodeWithText("Работа").performScrollTo().performClick()
             compose.onNodeWithText("Архив").performScrollTo().performClick()
@@ -108,6 +111,18 @@ class ImportScreenTest {
             assertEquals("Мой полевой дневник", store.find(id)?.title)
             assertEquals(setOf(a, b), store.collectionsFor(id))
             assertEquals(listOf("Полевой дневник наблюдений"), store.find(id)?.tags)
+        }
+    }
+
+    @Test fun systemBackFromTagPickerReturnsToTheSameImport() {
+        LibraryStore(context).use { store ->
+            val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, sample)
+            open(store, share)
+            compose.onNodeWithText("Теги").performScrollTo().performClick()
+            compose.onNodeWithText("Выбор тегов").assertIsDisplayed()
+            androidx.test.espresso.Espresso.pressBack()
+            compose.onNodeWithText("Сохранить материал").assertIsDisplayed()
+            compose.onNodeWithText("Ссылка").assertTextContains(sample)
         }
     }
 
@@ -164,15 +179,43 @@ class ImportScreenTest {
                 }
                 val tile = hasContentDescription("Фото из «Наблюдения»")
                 compose.waitUntil(12_000) { compose.onAllNodes(tile).fetchSemanticsNodes().size >= 2 }
+                compose.onNodeWithText("Далее").assertIsNotEnabled()
+                compose.onNodeWithText("Карусели").performClick()
+                compose.onNodeWithContentDescription("Найти фотографии").performTextInput("Наблюдения")
                 compose.onAllNodes(tile)[0].performClick()
+                compose.onNodeWithText("Далее").assertIsNotEnabled()
                 compose.onAllNodes(tile)[1].performClick()
-                compose.onNodeWithText("Порядок слайдов").performClick()
-                compose.onNodeWithContentDescription("Переместить слайд 2 выше").performClick()
-                compose.onAllNodesWithText("На обложку")[1].performClick()
-                compose.onNodeWithText("Обложка").assertExists()
-                compose.waitForIdle()
-                capture("ADD-07-carousel")
-                compose.onNodeWithText("Создать пост").performClick()
+                compose.onNodeWithText("Выбрано 2 из 50").assertExists()
+                if (System.getProperty("kh.import.captureDir") != null) {
+                    compose.waitUntil(12_000) {
+                        compose.onAllNodesWithContentDescription("Миниатюра", useUnmergedTree = true)
+                            .fetchSemanticsNodes().size >= 2
+                    }
+                    capture("ADD-07-carousel-selection")
+                }
+                compose.onNodeWithText("Далее").performClick()
+                compose.onNodeWithTag("carousel-preview").assertIsDisplayed()
+                compose.onNodeWithTag("carousel-preview").performTouchInput { swipeLeft() }
+                compose.onNodeWithText("2 / 2").assertIsDisplayed()
+                compose.onNodeWithContentDescription("К выбору фотографий").performClick()
+                compose.onNodeWithText("Выбрано 2 из 50").assertExists()
+                compose.onNode(hasContentDescription("Найти фотографии") and hasText("Наблюдения")).assertExists()
+                compose.onNodeWithText("Карусели").assertIsSelected()
+                compose.onNodeWithText("Далее").performClick()
+                compose.onNodeWithTag("carousel-photo-order")
+                    .performScrollToNode(hasContentDescription("Переместить слайд 2 выше"))
+                compose.onNodeWithContentDescription("Переместить слайд 2 выше").performScrollTo().performClick()
+                compose.onNodeWithContentDescription("Сделать обложкой слайд 2").performScrollTo().performClick()
+                compose.onNodeWithContentDescription("Обложка слайда 2").assertExists()
+                if (System.getProperty("kh.import.captureDir") != null) {
+                    compose.onNodeWithTag("carousel-photo-order").performScrollToIndex(0)
+                    compose.waitUntil(12_000) {
+                        compose.onAllNodesWithContentDescription("Предпросмотр слайда", substring = true, useUnmergedTree = true)
+                            .fetchSemanticsNodes().isNotEmpty()
+                    }
+                    capture("ADD-07-carousel")
+                }
+                compose.onNodeWithText("Создать карусель").performClick()
                 compose.runOnIdle {
                     val id = store.savePhotoCarousel(selection, "Полевые фото", "Наука", organization = organization)
                     assertEquals(hash(first), store.find(id)?.cover?.text("sha256"))
@@ -205,7 +248,7 @@ class ImportScreenTest {
                     previewWait = { preview.await(10, java.util.concurrent.TimeUnit.SECONDS) })
                 compose.onNodeWithText("Получаем предпросмотр").assertExists()
                 capture("ADD-02-loading")
-                compose.onNodeWithText("Настройки AI").performScrollTo().performClick()
+                compose.onNodeWithText("Настроить").performScrollTo().performClick()
                 compose.runOnIdle { org.junit.Assert.assertTrue(settings) }
             } finally { preview.countDown() }
             compose.waitUntil(12_000) { compose.onAllNodesWithText("Предпросмотр получен").fetchSemanticsNodes().isNotEmpty() }
@@ -234,6 +277,7 @@ class ImportScreenTest {
                 capture("ADD-03-ai-fixture")
                 compose.onNodeWithText("Тема").performScrollTo().performClick()
                 compose.onNodeWithText("Путешествия").performScrollTo().performClick()
+                compose.onNodeWithText("Готово").assertIsDisplayed().performClick()
                 compose.onNodeWithText("Сохранить материал").performClick()
                 compose.waitUntil(12_000) { saved.isNotEmpty() }
                 assertEquals(1, sends)

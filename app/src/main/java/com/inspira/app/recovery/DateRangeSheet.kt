@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -67,7 +68,7 @@ import java.util.Locale
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
                     RecoverySheetTitle("Период сохранения")
-                    Text(selection.ifEmpty { "Один день или диапазон" }, fontSize = 13.sp,
+                    Text(selection.ifEmpty { "Один день или диапазон" }, style = HubType.Metadata,
                         color = HubPalette.Muted)
                 }
                 HubIcon(if (inputMode) "calendar" else "edit",
@@ -87,7 +88,7 @@ import java.util.Locale
                     CalendarPreset.entries.forEach { preset ->
                         item(key = preset.name) {
                             val (first, last) = preset.range(today)
-                            CompactChip(preset.label, start == first && (end ?: start) == last) {
+                            FilterOption(preset.label, start == first && (end ?: start) == last) {
                                 state.setSelection(first, last.takeUnless { it == first })
                                 month = utcMonth(last).atDay(1).toPickerDate()
                             }
@@ -117,13 +118,23 @@ import java.util.Locale
                 }
             }
             HorizontalDivider(color = HubPalette.Border)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { onApply(null, null) },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Сбросить") }
-                Button(onClick = { onApply(start, end ?: start) }, enabled = start != null,
-                    colors = ButtonDefaults.buttonColors(containerColor = HubPalette.Accent, contentColor = HubPalette.Surface),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(applyLabel) }
+            @Composable
+            fun Reset(modifier: Modifier) {
+                TextButton(onClick = { onApply(null, null) }, modifier = modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                    Text("Сбросить")
+                }
+            }
+            @Composable
+            fun Apply(modifier: Modifier) {
+                HubPrimaryButton(applyLabel, { onApply(start, end ?: start) }, modifier, enabled = start != null)
+            }
+            val footer = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+            if (LocalDensity.current.fontScale >= 1.3f) Column(footer) {
+                Reset(Modifier.fillMaxWidth())
+                Apply(Modifier.fillMaxWidth())
+            } else Row(footer, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Reset(Modifier.weight(1f))
+                Apply(Modifier.weight(1f))
             }
         }
     }

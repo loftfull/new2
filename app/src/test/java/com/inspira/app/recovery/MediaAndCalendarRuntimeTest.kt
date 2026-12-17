@@ -337,10 +337,11 @@ class MediaAndCalendarRuntimeTest {
     @Test fun sourceSheetCopiesUrlAndOffersOpeningAndSharing() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val store = LibraryStore.get(context)
-        val url = "https://example.org/source-options"
+        val url = "https://example.org/source-options?reference=${"detail-".repeat(40)}"
         val entry = LibraryEntry(org.json.JSONObject().put("id", "source-test").put("sourceUrl", url).put("title", "Статья"))
         compose.setContent { RecoveryDetail(listOf(entry), entry.id, store, {}, {}, {}, {}, {}, {}, {}) }
         compose.onNodeWithText("Источник").performClick()
+        compose.onNodeWithContentDescription("Закрыть окно «Источник»").assertIsDisplayed()
         compose.onNodeWithText(url).assertIsDisplayed()
         compose.onNodeWithText("Открыть").assertIsDisplayed()
         compose.onNodeWithText("Поделиться").assertIsDisplayed()
@@ -349,6 +350,32 @@ class MediaAndCalendarRuntimeTest {
             val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
             assertEquals(url, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         }
+    }
+
+    @Test fun contextActionsUseTheSameSheetAndDeletionStillNeedsConfirmation() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = LibraryStore.get(context)
+        val entry = LibraryEntry(org.json.JSONObject().put("id", "context-actions-test")
+            .put("sourceUrl", "https://example.org/context-actions").put("title", "Статья"))
+        var deleted: String? = null
+        compose.setContent {
+            RecoveryDetail(listOf(entry), entry.id, store, onBack = {}, onEdit = {}, onCollection = {},
+                onDelete = { deleted = it }, onRetry = {}, onSave = {}, onSend = {})
+        }
+
+        compose.onNodeWithContentDescription("Действия с материалом").performClick()
+        compose.onNodeWithContentDescription("Закрыть окно «Действия»").assertIsDisplayed()
+        compose.onNodeWithText("Удалить материал").performScrollTo().performClick()
+        compose.onNodeWithText("Удалить материал?").assertIsDisplayed()
+        compose.runOnIdle { assertNull(deleted) }
+        compose.onNodeWithText("Отмена").performClick()
+        compose.onNodeWithText("Удалить материал?").assertDoesNotExist()
+        compose.runOnIdle { assertNull(deleted) }
+
+        compose.onNodeWithContentDescription("Действия с материалом").performClick()
+        compose.onNodeWithText("Удалить материал").performScrollTo().performClick()
+        compose.onNodeWithText("Удалить").performClick()
+        compose.runOnIdle { assertEquals(entry.id, deleted) }
     }
 
     @Test fun postTextIsSavedThroughTheCollectionChooser() {
