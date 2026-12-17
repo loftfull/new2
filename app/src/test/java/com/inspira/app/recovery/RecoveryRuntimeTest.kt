@@ -1053,7 +1053,7 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("Ссылка").assertTextContains(shared)
         compose.runOnIdle { assertEquals(0, completed) }
         compose.onNodeWithContentDescription("Закрыть добавление").performClick()
-        compose.onNodeWithText("Добавить материал").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Закрыть добавление").assertDoesNotExist()
         compose.runOnIdle { assertEquals(1, completed) }
     }
 

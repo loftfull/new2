@@ -38,7 +38,7 @@ class RecoveryShareLifecycleTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithText(shared).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Ссылка").assertTextContains(shared)
         compose.onNodeWithContentDescription("Закрыть добавление").performClick()
-        compose.onNodeWithText("Добавить материал").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Закрыть добавление").assertDoesNotExist()
     }
 
     @Test fun addingFromManualCollectionKeepsDestinationAndReturnsToIt() {
