@@ -250,6 +250,8 @@ internal fun LibraryCatalog(
     onTopicSettings: () -> Unit = {},
     topicLabels: Map<String, String> = emptyMap(),
     onChooseTopicLabel: (String, String) -> Unit = { _, _ -> },
+    onBrowseTags: (() -> Unit)? = null,
+    onBackToSearch: (() -> Unit)? = null,
 ) {
     val topicGroups = remember(all, savedTopics) { catalogTopicGroups(all, savedTopics) }
     fun topicTitle(name: String): String = topicLabels[name] ?: when (name) {
@@ -361,6 +363,9 @@ internal fun LibraryCatalog(
                         }
                         CatalogMoreMenu("Прочее · темы", topicMenu, { topicMenu = it }) {
                             DropdownMenuItem(text = { Text("Все темы") }, onClick = { topicMenu = false; topicsOpen = true })
+                            onBrowseTags?.let { browse ->
+                                DropdownMenuItem(text = { Text("Теги") }, onClick = { topicMenu = false; browse() })
+                            }
                             DropdownMenuItem(text = { Text("Новая тема") }, onClick = { topicMenu = false; onNewTopic() })
                             DropdownMenuItem(text = { Text("Оформление тем") }, onClick = { topicMenu = false; onTopicSettings() })
                             DropdownMenuItem(text = { Text("Настройки приложения") },
@@ -383,7 +388,9 @@ internal fun LibraryCatalog(
                         else -> materialCount(visible.size)
                     }
                     Column(Modifier.weight(1f).padding(end = 4.dp, top = 2.dp, bottom = 2.dp)) {
-                        val topicLabel = topicTitle(topic ?: ALL_TOPICS_COVER)
+                        val topicLabel = collectionName ?: topic?.let(::topicTitle)
+                            ?: filters.tags.singleOrNull()?.let { "#$it" }
+                            ?: topicTitle(ALL_TOPICS_COVER)
                         Text(topicLabel, Modifier.testTag("catalog-scope").semantics { contentDescription = topicLabel },
                             fontSize = 12.sp, lineHeight = 14.sp, color = HubPalette.Ink,
                             fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -400,6 +407,14 @@ internal fun LibraryCatalog(
                                 .padding(horizontal = 4.dp).clearAndSetSemantics {},
                             color = Color.White, fontSize = 8.sp, lineHeight = 10.sp)
                     }
+                }
+            }
+            if (onBackToSearch != null) item(key = "catalog-back-to-search", span = { GridItemSpan(maxLineSpan) }) {
+                TextButton(onClick = onBackToSearch, modifier = Modifier.heightIn(min = 48.dp)
+                    .testTag("catalog-back-to-search")) {
+                    Glyph("back", HubPalette.Accent, 18.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("К результатам поиска")
                 }
             }
             when {

@@ -1249,8 +1249,9 @@ class RecoveryRuntimeTest {
         compose.onNodeWithContentDescription("Назад").performClick()
         compose.onNodeWithContentDescription("Коллекции").performClick()
         compose.onNodeWithText("Избранное").performClick()
+        compose.onNodeWithTag("catalog-scope").assertTextEquals("Избранное")
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithText("Избранное").assertExists()
+        compose.onNode(hasText("Избранное") and hasAnyAncestor(hasTestTag("material-filters"))).assertExists()
         compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
         compose.onNodeWithTag("material-${entry.id}").assertIsDisplayed()
     }

@@ -131,7 +131,9 @@ private fun RecoveryLibrary(
     var sourceAppearanceOpen by rememberSaveable { mutableStateOf(false) }
     var aiConnectionsOpen by rememberSaveable { mutableStateOf(false) }
     var searchResume by rememberSaveable { mutableStateOf(false) }
+    var searchInitialCategory by rememberSaveable { mutableStateOf(SearchCategory.All.name) }
     var returnToSearch by rememberSaveable { mutableStateOf(false) }
+    var searchCatalogReturn by rememberSaveable { mutableStateOf<SearchCatalogReturn?>(null) }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var layoutOpen by rememberSaveable { mutableStateOf(false) }
     var linkedArticle by rememberSaveable { mutableStateOf<String?>(null) }
@@ -244,8 +246,41 @@ private fun RecoveryLibrary(
         query = ""
         favoritesOnly = false
     }
-    fun openSearch() {
+    fun openSearchDestination(destination: SearchDestination) {
+        stateHolder.removeState("catalog-from-search")
+        searchCatalogReturn = SearchCatalogReturn(nav, selectedSources, topic, materialFilters, query, favoritesOnly)
+        val sort = materialFilters.sort
+        resetCatalog()
+        materialFilters = MaterialFilters(sort = sort)
+        when (destination.kind) {
+            SearchDestinationKind.Topic -> topic = destination.key
+            SearchDestinationKind.Tag -> materialFilters = materialFilters.copy(tags = listOf(destination.key))
+        }
+        searchOpen = false
+        nav = "Библиотека"
+    }
+    fun restoreCatalogBeforeSearch() {
+        val previous = searchCatalogReturn ?: return
+        searchCatalogReturn = null
+        selectedSources = previous.sources
+        topic = previous.topic
+        materialFilters = previous.filters
+        query = previous.query
+        favoritesOnly = previous.favoritesOnly
+        nav = previous.navigation
+    }
+    fun returnFromSearchCatalog() {
+        restoreCatalogBeforeSearch()
+        searchResume = true
+        searchOpen = true
+    }
+    fun openSearch(category: SearchCategory = SearchCategory.All) {
+        if (searchCatalogReturn != null) {
+            returnFromSearchCatalog()
+            if (category == SearchCategory.All) return
+        }
         stateHolder.removeState("search")
+        searchInitialCategory = category.name
         searchResume = false
         searchOpen = true
     }
@@ -527,6 +562,8 @@ private fun RecoveryLibrary(
     BackHandler(aiMaterialId == null && selected == null && !reelsOpen && management == null && collection != null && collectionAnalysis == null) {
         openCollection(currentCollection?.settings?.parentId)
     }
+    BackHandler(searchCatalogReturn != null && inCatalog && selected == null && !reelsOpen &&
+        aiMaterialId == null && management == null && !searchOpen, ::returnFromSearchCatalog)
     BackHandler(management != null && selected == null && aiMaterialId == null) { management = null }
     BackHandler(aiMaterialId != null, ::returnFromAi)
     fun openSettings() {
@@ -609,7 +646,7 @@ private fun RecoveryLibrary(
     }
     @Composable
     fun CatalogScreen() {
-        stateHolder.SaveableStateProvider("catalog") {
+        stateHolder.SaveableStateProvider(if (searchCatalogReturn == null) "catalog" else "catalog-from-search") {
             val contextName = "Избранное".takeIf { favoritesOnly }
             LibraryCatalog(catalogEntries, visible, store, selectedSources, topic, columns, feedView, materialFilters,
                 contextName, query, "$query|$favoritesOnly|$saveRevision", filtering, filterError,
@@ -654,6 +691,8 @@ private fun RecoveryLibrary(
                 sourceDisplayMode = sourceDisplayMode,
                 sourceIconShape = sourceIconShape,
                 onSourceSettings = { sourceAppearanceOpen = true },
+                onBrowseTags = { openSearch(SearchCategory.Tags) },
+                onBackToSearch = if (searchCatalogReturn != null) ::returnFromSearchCatalog else null,
             )
         }
     }
@@ -714,7 +753,10 @@ private fun RecoveryLibrary(
                     when (label) {
                         "Добавить" -> addOpen = true
                         "Поиск" -> openSearch()
-                        else -> nav = label
+                        else -> {
+                            if (label != "Библиотека") restoreCatalogBeforeSearch()
+                            nav = label
+                        }
                     }
                 }
             }
@@ -981,7 +1023,8 @@ private fun RecoveryLibrary(
                     else -> null
                 }
             }
-            LibrarySearchSheet(query.takeIf { inCatalog }.orEmpty(), searchResume, all, store,
+            LibrarySearchSheet(query.takeIf { inCatalog && searchInitialCategory == SearchCategory.All.name }.orEmpty(),
+                searchResume, all, store,
                 onClose = { searchOpen = false },
                 onApply = { value ->
                     val savedSort = materialFilters.sort
@@ -1004,6 +1047,10 @@ private fun RecoveryLibrary(
                 },
                 currentScope = scope,
                 history = recentSearches,
+                savedTopics = savedTopics,
+                topicLabels = topicLabels,
+                onOpenDestination = ::openSearchDestination,
+                initialCategory = SearchCategory.valueOf(searchInitialCategory),
             )
         }
         if (layoutOpen) CatalogLayoutSheet(columns, feedView, onClose = { layoutOpen = false },
@@ -1104,6 +1151,7 @@ private fun RecoveryLibrary(
                     saveRevision++
                 }
                 searchOpen = false
+                searchCatalogReturn = null
                 returnToSearch = false
                 selectedFromCatalog = false
                 selected = null
