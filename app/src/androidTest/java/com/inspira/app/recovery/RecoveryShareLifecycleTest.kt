@@ -50,8 +50,8 @@ class RecoveryShareLifecycleTest {
         compose.onNodeWithContentDescription("Добавить").performClick()
         compose.onNodeWithTag("paste-link").performClick()
         compose.onNodeWithText("Ссылка").performTextReplacement(url)
-        compose.onNodeWithText("Выбрать коллекцию").assertExists()
-        compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+        compose.onNodeWithText("Коллекции · Маршруты", substring = true).assertExists()
+        compose.onNodeWithText("Сохранить").performClick()
         compose.waitUntil(20_000) {
             store.entries.value.firstOrNull { it.url == url }?.id?.let { id in store.collectionsFor(it) } == true
         }

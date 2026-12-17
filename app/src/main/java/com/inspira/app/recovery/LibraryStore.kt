@@ -173,7 +173,7 @@ internal data class LibraryEntry(val json: JSONObject) {
         if (hiddenMedia.isNotEmpty()) {
             return content.firstOrNull { it.text("mimeType").startsWith("image/") }
         }
-        val preferred = web?.text("articleCoverId").orEmpty()
+        val preferred = json.text("recoveryCarouselCover").ifBlank { web?.text("articleCoverId").orEmpty() }
         if (isVcArticle) {
             val brandedIds = attachments.filter { isVcSocialCover(it.text("originUrl")) }.mapTo(hashSetOf()) { it.text("id") }
             val images = visible.filter {
@@ -970,8 +970,10 @@ internal class LibraryStore(
         return true
     }
 
-    @Synchronized fun requestImportRetry(id: String) {
-        if (markImportRetry(id, includeReady = true)) enqueuePendingImports(listOf(id))
+    @Synchronized fun requestImportRetry(id: String): Boolean {
+        if (!markImportRetry(id, includeReady = true)) return false
+        enqueuePendingImports(listOf(id))
+        return true
     }
 
     @Synchronized fun retryExistingImports(revisions: Map<String, Long>) {
@@ -1133,11 +1135,13 @@ internal class LibraryStore(
     @Synchronized
     fun saveLinks(links: List<String>, topic: String? = null, tags: List<String> = emptyList(), sharedText: String = "",
         collectionId: String? = null, newCollectionName: String? = null, retryIncomplete: Boolean = false,
-        collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null): List<String> {
+        collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null,
+        importEdits: ImportEdits = ImportEdits(), preserveExisting: Boolean = false, requireNew: Boolean = false): List<String> {
         require(links.size in 1..MAX_LINKS_PER_SAVE) { "Можно сохранить до $MAX_LINKS_PER_SAVE ссылок за раз" }
         val caption = sharedText.take(32_000).trim().takeIf { text ->
             val payloadLink = importLinksFromText(text).singleOrNull()
-            links.size == 1 && payloadLink != null && canonicalUrl(payloadLink) == canonicalUrl(links.single())
+            links.size == 1 && payloadLink != null && canonicalUrl(payloadLink) == canonicalUrl(links.single()) ||
+                preserveExisting && links.size > 1 && importLinksFromText(text).toSet() == links.toSet()
         }.orEmpty()
         val db = writableDatabase
         db.beginTransaction()
@@ -1145,8 +1149,13 @@ internal class LibraryStore(
             val target = collectionId ?: newCollectionName?.let(::resolveCollection)
                 ?: if (generalCollection && collectionIds.isEmpty()) generalCollectionId() else null
             val targets = collectionIds + listOfNotNull(target)
-            val ids = links.map { saveLink(it, topic, cleanTags(tags), caption) }.distinct()
-            if (topicSection != null) ids.forEach { id -> edit(id) { applyTopicSection(it, topic, topicSection) } }
+            val ids = links.map { url ->
+                val existing = if (preserveExisting || requireNew) findImportLink(url) else null
+                if (requireNew && existing != null) throw DuplicateImportException(existing.id)
+                existing?.id ?: saveLink(url, topic, cleanTags(tags), caption, importEdits).also { id ->
+                    if (topicSection != null) edit(id) { applyTopicSection(it, topic, topicSection) }
+                }
+            }.distinct()
             ids.forEach { id -> targets.forEach { setMembership(it, id, true) } }
             if (retryIncomplete) ids.forEach { markImportRetry(it, includeReady = false) }
             db.setTransactionSuccessful()
@@ -1162,12 +1171,36 @@ internal class LibraryStore(
 
     fun saveUrl(raw: String): String = saveLinks(listOf(raw)).single()
 
-    private fun saveLink(raw: String, topic: String?, tags: List<String>, sharedText: String): String {
+    @Synchronized
+    fun findImportLink(raw: String): LibraryEntry? {
         val normalized = canonicalUrl(raw)
+        return existingImportLink(normalized)?.takeUnless { it.second }?.first?.let(::find)
+    }
+
+    private fun existingImportLink(normalized: String): Pair<String, Boolean>? {
         val exact = readableDatabase.rawQuery("SELECT id,deleted FROM materials WHERE url=?", arrayOf(normalized)).use { c ->
             if (c.moveToFirst()) c.getString(0) to (c.getLong(1) != 0L) else null
         }
-        val old = exact?.takeUnless { it.second } ?: findLegacyInstagram(normalized) ?: exact ?: findLegacyX(normalized)
+        val matches = listOfNotNull(exact, findLegacyInstagram(normalized), findLegacyX(normalized), findLegacyYouTube(normalized))
+        return matches.firstOrNull { !it.second } ?: matches.firstOrNull()
+    }
+
+    private fun findLegacyYouTube(normalized: String): Pair<String, Boolean>? {
+        val videoId = youtubeVideoId(normalized) ?: return null
+        return readableDatabase.rawQuery(
+            "SELECT id,deleted,url FROM materials WHERE url LIKE ? OR url LIKE ? OR url LIKE ? ORDER BY deleted,rowid",
+            arrayOf("%youtube.com/%", "%youtu.be/%", "%youtube-nocookie.com/%"),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (youtubeVideoId(cursor.getString(2)) == videoId) return@use cursor.getString(0) to (cursor.getLong(1) != 0L)
+            }
+            null
+        }
+    }
+
+    private fun saveLink(raw: String, topic: String?, tags: List<String>, sharedText: String, importEdits: ImportEdits): String {
+        val normalized = canonicalUrl(raw)
+        val old = existingImportLink(normalized)
         if (old != null) {
             val (id, deleted) = old
             if (deleted) setDeleted(id, false)
@@ -1204,6 +1237,7 @@ internal class LibraryStore(
             .put("topic",topic ?: "Без темы").put("recoveryTopicEdited",topic != null)
             .put("tags",JSONArray(tags)).put("attachments",JSONArray()).put("savedAt",System.currentTimeMillis()).put("state","QUEUED")
         if (sharedText.isNotBlank()) j.put("recoveryShareText", sharedText)
+        importEdits.apply(j)
         val entry = LibraryEntry(j)
         val organization = organizeLink(raw.trim(), sharedCaption = entry.sharedCaption)
         if (entry.source == "Instagram") {
@@ -1219,7 +1253,8 @@ internal class LibraryStore(
         title: String,
         topic: String?,
         sectionName: String? = null,
-    ): String = savePhotoCarousel(selection, title, topic, sectionName, ::hash)
+        organization: CarouselImportOrganization = CarouselImportOrganization(),
+    ): String = savePhotoCarousel(selection, title, topic, sectionName, ::hash, organization)
 
     internal fun savePhotoCarousel(
         selection: List<CarouselPhotoSelection>,
@@ -1227,6 +1262,15 @@ internal class LibraryStore(
         topic: String?,
         sectionName: String?,
         digestFile: (File) -> String,
+    ): String = savePhotoCarousel(selection, title, topic, sectionName, digestFile, CarouselImportOrganization())
+
+    private fun savePhotoCarousel(
+        selection: List<CarouselPhotoSelection>,
+        title: String,
+        topic: String?,
+        sectionName: String?,
+        digestFile: (File) -> String,
+        organization: CarouselImportOrganization,
     ): String {
         val ordered = selection.toList()
         require(ordered.size in 2..MaxCarouselPhotos) { "Выберите от 2 до $MaxCarouselPhotos фото" }
@@ -1251,7 +1295,21 @@ internal class LibraryStore(
                 combinedCarouselAttachment(candidate, stored)
             }
             val entry = combinedCarouselRecord(title, topic, sectionName, attachments)
-            upsert(entry)
+            entry.json.put("tags", JSONArray(cleanTags(organization.tags)))
+            organization.cover?.let(ordered::indexOf)?.takeIf { it >= 0 }?.let { index ->
+                entry.json.put("recoveryCarouselCover", attachments[index].text("id"))
+            }
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                upsert(entry)
+                val valid = collectionRecords().filter { it.settings.rule == null }.mapTo(hashSetOf(), LibraryCollection::id)
+                organization.collections.intersect(valid).forEach { setMembership(it, entry.id, true) }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            refreshMaterials(listOf(entry.id), membershipMayHaveChanged = organization.collections.isNotEmpty())
             entry.id
         }
     }
@@ -1268,9 +1326,15 @@ internal class LibraryStore(
 
     @Synchronized fun saveSharedContent(text: String, attachments: JSONArray, topic: String? = null,
         tags: List<String> = emptyList(), collectionId: String? = null, newCollectionName: String? = null,
-        collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null): String {
+        collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null,
+        importEdits: ImportEdits = ImportEdits(), preventDuplicateFiles: Boolean = false): String {
         val body = text.take(32_000).trim()
         require(body.isNotBlank() || attachments.length() != 0) { "Добавьте текст или файл" }
+        if (preventDuplicateFiles && body.isBlank() && attachments.length() > 0) {
+            val wanted = attachments.objects().map { it.text("sha256") }.sorted()
+            val existing = activeFileImport(wanted)
+            if (existing != null) throw DuplicateImportException(existing.id)
+        }
         val id = UUID.randomUUID().toString()
         val title = body.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
             ?: attachments.objects().firstOrNull()?.text("displayName")?.takeIf(String::isNotBlank)
@@ -1279,6 +1343,7 @@ internal class LibraryStore(
             .put("note", "").put("originalText", body).put("topic", topic ?: "Без темы")
             .put("recoveryTopicEdited", topic != null).put("tags", JSONArray(cleanTags(tags)))
             .put("savedAt", System.currentTimeMillis()).put("attachments", attachments).put("state", "READY")
+        importEdits.apply(record)
         record.applyAutomaticOrganization(organizeLink("", sharedCaption = body))
         if (topicSection != null) applyTopicSection(record, topic, topicSection)
         val db = writableDatabase
@@ -1295,6 +1360,31 @@ internal class LibraryStore(
         if (newCollectionName != null || (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
         else refreshMaterials(listOf(id))
         return id
+    }
+
+    private fun activeFileImport(hashes: List<String>): LibraryEntry? {
+        val single = hashes.singleOrNull()
+        val sql = if (single != null) "SELECT payload FROM materials WHERE deleted=0 AND payload LIKE ?"
+            else "SELECT payload FROM materials WHERE deleted=0 AND (url IS NULL OR url='')"
+        val args = single?.let { arrayOf("%$it%") }
+        return readableDatabase.rawQuery(sql, args).use { cursor ->
+            while (cursor.moveToNext()) {
+                val entry = LibraryEntry(JSONObject(cursor.getString(0)))
+                val assets = entry.json.optJSONArray("attachments")?.objects().orEmpty()
+                    .filter { it.text("role") in setOf("", "CONTENT") }
+                if (!entry.collectionOnly && entry.url.isBlank() && entry.json.optBoolean("recoverySharedContent") &&
+                    entry.json.text("originalText").isBlank() &&
+                    assets.map { it.text("sha256") }.sorted() == hashes) return@use entry
+            }
+            null
+        }
+    }
+
+    @Synchronized
+    fun addImportCollections(id: String, ids: Set<String>) {
+        val existing = collectionsFor(id)
+        val selected = collectionRecords().filter { it.settings.rule == null }.map { it.id }.toSet()
+        if (find(id) != null) setMaterialCollections(id, (existing + ids).intersect(selected), selected)
     }
 
     private fun resolveCollection(name: String): String =

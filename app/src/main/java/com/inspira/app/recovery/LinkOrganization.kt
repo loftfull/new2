@@ -170,17 +170,31 @@ internal fun organizeLink(
 private fun ruleEvidenceForFlashlight(text: String, path: String): Boolean =
     "фонар" in text || "flashlight" in text || "/flashlight/" in path
 
+internal fun LinkOrganization.importTopic(catalog: Collection<String>): String? {
+    val candidate = topic?.takeIf { confidence >= 6 } ?: return null
+    catalog.firstOrNull { it.equals(candidate, ignoreCase = true) }?.let { return it }
+    val preset = when (candidate) {
+        "Нейросети" -> TopicCoverPreset.Prompts
+        "Разработка", "Технологии" -> TopicCoverPreset.AI
+        else -> topicCoverFor(candidate)
+    } ?: return null
+    return catalog.firstOrNull { it == preset.label } ?: catalog.firstOrNull { topicCoverFor(it) == preset }
+}
+
 internal fun JSONObject.applyAutomaticOrganization(organization: LinkOrganization) {
+    val importTopicCatalog = optJSONArray("recoveryImportTopicCatalog")?.strings()
+    val proposed = if (importTopicCatalog == null) organization.topic else organization.importTopic(importTopicCatalog)
     val previousConfidence = optInt("recoveryAutoTopicConfidence")
     val strongEnough = organization.confidence > previousConfidence ||
-        organization.confidence == previousConfidence && organization.topic == text("recoveryAutoTopic")
-    if (organization.topic != null && strongEnough && !optBoolean("recoveryTopicEdited")) {
-        put("recoveryAutoTopic", organization.topic)
+        organization.confidence == previousConfidence && proposed == text("recoveryAutoTopic")
+    if (proposed != null && strongEnough && !optBoolean("recoveryTopicEdited")) {
+        put("recoveryAutoTopic", proposed)
         put("recoveryAutoTopicConfidence", organization.confidence)
     }
     if (!optBoolean("recoveryTagsEdited")) {
         val previous = optJSONArray("recoveryAutoTags")?.strings().orEmpty()
         val tags = if (strongEnough || previousConfidence == 0) organization.tags + previous else previous + organization.tags
-        put("recoveryAutoTags", JSONArray(cleanTags(tags).take(16)))
+        val semantic = if (optBoolean("recoveryImportSemanticTagsOnly")) tags.filter(::isImportSemanticTag) else tags
+        put("recoveryAutoTags", JSONArray(cleanTags(semantic).take(16)))
     }
 }

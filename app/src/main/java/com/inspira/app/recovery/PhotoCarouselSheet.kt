@@ -2,6 +2,7 @@ package com.inspira.app.recovery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -30,6 +33,12 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal data class CarouselImportOrganization(
+    val cover: CarouselPhotoSelection? = null,
+    val tags: List<String> = emptyList(),
+    val collections: Set<String> = emptySet(),
+)
+
 @Composable
 internal fun PhotoCarouselSheet(
     entries: List<LibraryEntry>,
@@ -38,8 +47,12 @@ internal fun PhotoCarouselSheet(
     initialSection: String?,
     busy: Boolean,
     error: String?,
+    collections: List<LibraryCollection>,
+    availableTopics: List<String>,
+    tagAliases: TagAliases,
+    initialCollection: String? = null,
     onClose: () -> Unit,
-    onSave: (List<CarouselPhotoSelection>, String, String?, String?) -> Unit,
+    onSave: (List<CarouselPhotoSelection>, String, String?, String?, CarouselImportOrganization) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -50,7 +63,16 @@ internal fun PhotoCarouselSheet(
     var destinationOpen by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptyList<CarouselPhotoSelection>()) }
     var sorting by rememberSaveable { mutableStateOf(false) }
-    val topics = remember(entries) { entries.filterNot(LibraryEntry::collectionOnly).map(LibraryEntry::topic).distinct().sorted() }
+    var cover by rememberSaveable { mutableStateOf<CarouselPhotoSelection?>(null) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var selectedTags by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var tagInput by rememberSaveable { mutableStateOf("") }
+    var chosenCollections by rememberSaveable(initialCollection) { mutableStateOf(listOfNotNull(initialCollection)) }
+    val allTags = remember(entries, tagAliases) { alphabeticalTags(tagAliases.display(entries.flatMap(LibraryEntry::tags))) }
+    val destinations = remember(collections) { collections.filter { it.settings.rule == null } }
+    val collectionById = remember(collections) { collections.associateBy(LibraryCollection::id) }
+    val topics = remember(availableTopics) { availableTopics.sorted() }
+    val rowHeight = with(LocalDensity.current) { 56.dp.toPx() }
     val candidates by produceState<List<CarouselPhotoCandidate>?>(null, store, entries) {
         value = withContext(Dispatchers.IO) {
             carouselPhotoCandidates(entries.sortedByDescending { it.savedAt }, store)
@@ -72,8 +94,11 @@ internal fun PhotoCarouselSheet(
             OutlinedTextField(title, { title = it.take(140) }, Modifier.fillMaxWidth(), enabled = !busy,
                 label = { Text("Название поста") }, singleLine = true)
             val destination = destinationTopic
+            TextButton(onClick = { settings = !settings; destinationOpen = false }, enabled = !busy) {
+                Text(if (settings) "К фотографиям" else "Теги и коллекции")
+            }
             OrganizationRail("folder", "Куда сохранить", listOfNotNull(destination, destinationSection).joinToString(" · ").ifBlank { "Без темы" },
-                destinationOpen, !busy, { destinationOpen = !destinationOpen })
+                destinationOpen, !busy, { destinationOpen = !destinationOpen; settings = false })
             if (destinationOpen) {
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     TopicChoices(topics, destination ?: "Без темы", !busy, showAutomatic = false) { topic ->
@@ -84,6 +109,19 @@ internal fun PhotoCarouselSheet(
                         }
                     }
                     if (destination != null) TopicSectionChoices(entries, destination, destinationSection, !busy) { destinationSection = it }
+                }
+            } else if (settings) {
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Коллекции", style = HubType.CardTitle)
+                    if (destinations.isEmpty()) Text("Не выбраны", style = HubType.Body)
+                    destinations.forEach { item ->
+                        CollectionCheck(collectionPath(item, collectionById), item.id in chosenCollections, !busy) { checked ->
+                            chosenCollections = if (checked) chosenCollections + item.id else chosenCollections - item.id
+                        }
+                    }
+                    Text("Теги", style = HubType.CardTitle)
+                    TagPicker(selectedTags, { selectedTags = it }, tagInput, { tagInput = it.take(400) }, allTags, tagAliases, !busy)
                 }
             } else {
                 if (!sorting && initialTopic != null) {
@@ -110,11 +148,34 @@ internal fun PhotoCarouselSheet(
                         .testTag("carousel-photo-order"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         items(selected, key = { it }) { selection ->
                             val index = orderedSelection.getValue(selection) - 1
-                            ReorderCarouselRow(candidatesBySelection[selection], index + 1, selected.size, !busy, Modifier.animateItem()) { offset ->
-                                selected = selected.toMutableList().apply {
-                                    val slide = removeAt(index)
-                                    add(index + offset, slide)
+                            fun move(offset: Int) {
+                                val current = selected.indexOf(selection)
+                                if (current == -1) return
+                                val target = (current + offset).coerceIn(selected.indices)
+                                if (target != current) selected = selected.toMutableList().apply {
+                                    add(target, removeAt(current))
                                 }
+                            }
+                            val drag = if (busy) Modifier else Modifier.pointerInput(selection, rowHeight) {
+                                var movement = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { movement = 0f },
+                                    onDragEnd = {
+                                        val rows = (movement / rowHeight).toInt()
+                                        if (rows != 0) move(rows)
+                                    },
+                                ) { change, amount ->
+                                    change.consume()
+                                    movement += amount.y
+                                }
+                            }
+                            val candidate = candidatesBySelection[selection]
+                            ReorderCarouselRow(candidate, index + 1, selected.size, !busy, Modifier.animateItem().then(drag), ::move)
+                            if (candidate != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { cover = selection }, enabled = !busy && cover != selection) {
+                                    Text(if (cover == selection) "Обложка" else "На обложку")
+                                }
+                                TextButton(onClick = { selected = selected - selection }, enabled = !busy) { Text("Убрать") }
                             }
                         }
                     }
@@ -131,8 +192,15 @@ internal fun PhotoCarouselSheet(
                     }
                 }
             }
+            if (!settings && !tagInputCanSave(tagInput)) Text("Проверьте название тега", color = HubPalette.Danger, style = HubType.Metadata)
             error?.let { Text(it, color = HubPalette.Danger, fontSize = 13.sp) }
-            Button(onClick = { onSave(selected, title, destination, destinationSection) }, enabled = !busy && selected.size >= 2,
+            Button(onClick = {
+                onSave(selected, title, destination, destinationSection, CarouselImportOrganization(
+                    cover?.takeIf { it in selected },
+                    applyTagInput(selectedTags, tagInput, suggestions = allTags, aliases = tagAliases),
+                    chosenCollections.toSet(),
+                ))
+            }, enabled = !busy && selected.size >= 2 && tagInputCanSave(tagInput),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(if (busy) "Сохраняется…" else "Создать пост")
             }

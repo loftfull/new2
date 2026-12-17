@@ -205,9 +205,9 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("paste-link").assertIsDisplayed().performClick()
         compose.onNodeWithTag("paste-link").assertDoesNotExist()
         compose.onNodeWithText("Теги через запятую").assertDoesNotExist()
-        compose.onNodeWithText(url).assertExists()
+        compose.onNode(hasSetTextAction() and hasText(url)).assertExists()
         compose.onNodeWithText("practicum.yandex.ru").assertExists()
-        compose.onNodeWithText("Автоматически · Нейросети").assertExists()
+        compose.onNodeWithText("Тема · ", substring = true).assertExists()
     }
 
     @Test fun xLinkFromAndroidShareIsSavedUnderItsSource() {
@@ -217,8 +217,8 @@ class RecoveryRuntimeTest {
         val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
             .putExtra(android.content.Intent.EXTRA_TEXT, "Посмотрите публикацию\n$url")
         compose.setContent { RecoveryApp(share) }
-        compose.onNodeWithText(url).assertExists()
-        compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+        compose.onNode(hasSetTextAction() and hasText(url)).assertExists()
+        compose.onNodeWithText("Сохранить").performClick()
         compose.waitUntil(10_000) { store.entries.value.any { it.url == url } }
         val saved = store.entries.value.single { it.url == url }
         assertEquals("X", saved.catalogSourceKey())
@@ -232,11 +232,11 @@ class RecoveryRuntimeTest {
         val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
             .putExtra(android.content.Intent.EXTRA_TEXT, body)
         compose.setContent { RecoveryApp(share) }
-        compose.onNodeWithText("Автоматически · Нейросети").assertExists()
-        compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+        compose.onNodeWithText("Тема · ", substring = true).assertExists()
+        compose.onNodeWithText("Сохранить").performClick()
         compose.waitUntil(10000) { store.entries.value.any { it.readerBody == body && it.format == "Текст" } }
         val material = store.entries.value.single { it.readerBody == body }
-        assertEquals("Нейросети", material.topic)
+        assertEquals(TopicCoverPreset.Prompts.label, material.topic)
         assertTrue(store.collectionsFor(material.id).isEmpty())
     }
 
@@ -247,12 +247,11 @@ class RecoveryRuntimeTest {
             .putExtra(android.content.Intent.EXTRA_TEXT, body)
         compose.setContent { RecoveryApp(share) }
         compose.onNodeWithText(GENERAL_COLLECTION_NAME).assertDoesNotExist()
-        compose.onNode(hasText("Темы") and hasAnyAncestor(hasTestTag("save-destinations"))).assertIsSelected()
-        compose.onNodeWithText("Выбрать тему").performScrollTo().performClick()
-        compose.onAllNodesWithText("Новая тема").onLast().performClick()
-        compose.onNodeWithText("Название темы").performScrollTo().performTextInput("Импорт из буфера")
-        compose.onNodeWithText("Добавить тему").performScrollTo().performClick()
-        compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+        compose.onNodeWithText("Скорректировать").performClick()
+        compose.onNodeWithText("Тема").performScrollTo().performClick()
+        compose.onNodeWithText("Поиск или название темы").performTextInput("Импорт из буфера")
+        compose.onNodeWithText("Создать тему «Импорт из буфера»").performScrollTo().performClick()
+        compose.onNodeWithText("Сохранить").performClick()
         compose.waitUntil(10_000) { store.entries.value.any { it.readerBody == body && it.topic == "Импорт из буфера" } }
         val saved = store.entries.value.single { it.readerBody == body }
         assertTrue(store.collectionsFor(saved.id).isEmpty())
@@ -1068,17 +1067,16 @@ class RecoveryRuntimeTest {
         )
         compose.onNodeWithTag("paste-link").performClick()
         compose.onNodeWithText("Ссылка").performTextInput(links.joinToString(", г, "))
-        val destinations = hasAnyAncestor(hasTestTag("save-destinations"))
-        compose.onNode(hasText("Темы") and destinations).assertIsSelected()
-        compose.onNodeWithText("Выбрать коллекцию").assertDoesNotExist()
-        compose.onNode(hasText("Коллекции") and destinations).performClick()
-        compose.onNodeWithText("Выбрать коллекцию").performScrollTo().performClick()
-        compose.onNodeWithText("Новая коллекция").performClick()
-        compose.onNodeWithText("Название коллекции").performScrollTo().performTextInput("Входящие ссылки")
-        compose.onNodeWithText("Выбрать тег").performScrollTo().performClick()
+        compose.onNodeWithText("Скорректировать").performClick()
+        compose.onNode(hasText("Коллекции") and hasAnyAncestor(hasTestTag("import-form"))).performScrollTo().performClick()
+        compose.onNodeWithText("Поиск или название коллекции").performTextInput("Входящие ссылки")
+        compose.onNodeWithText("Создать коллекцию «Входящие ссылки»").performScrollTo().performClick()
+        compose.waitUntil(10_000) { store.collections.value.any { it.name == "Входящие ссылки" } }
+        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Теги").performScrollTo().performClick()
         compose.onNodeWithTag("tag-picker-input").performScrollTo().performTextInput("Проверка импорта")
-        compose.onNodeWithContentDescription("Добавить тег").performClick()
-        compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Сохранить").performClick()
         compose.waitUntil(15000) { store.entries.value.count { it.url in links } == links.size }
         compose.onNodeWithText("Открыть").performClick()
         compose.onNodeWithText("Материал").assertExists()

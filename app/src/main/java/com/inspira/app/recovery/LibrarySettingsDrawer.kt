@@ -71,6 +71,7 @@ internal fun LibrarySettingsDrawer(
     onTopicDesign: () -> Unit,
     onAi: () -> Unit,
     onHistory: () -> Unit,
+    onImportSettings: () -> Unit,
     onBackup: () -> Unit,
     onTrash: () -> Unit,
 ) {
@@ -131,6 +132,7 @@ internal fun LibrarySettingsDrawer(
                     SettingsRow("star", "Подключение ИИ", onClick = onAi)
                 }
                 SettingsGroup("Данные профиля") {
+                    SettingsRow("download", "Импорт материалов", onClick = onImportSettings)
                     SettingsRow("history", "История загрузок", onClick = onHistory)
                     SettingsRow("download", "Резервная копия и перенос", onClick = onBackup)
                     SettingsRow("trash", "Корзина", onClick = onTrash)
