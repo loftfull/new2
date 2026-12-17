@@ -1047,9 +1047,8 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("Новая коллекция").performClick()
         compose.onNodeWithText("Название коллекции").performScrollTo().performTextInput("Входящие ссылки")
         compose.onNodeWithText("Выбрать тег").performScrollTo().performClick()
-        compose.onNodeWithText("Новый тег").performClick()
-        compose.onNodeWithText("Название тега").performScrollTo().performTextInput("Проверка импорта")
-        compose.onNodeWithText("Добавить тег").performClick()
+        compose.onNodeWithTag("tag-picker-input").performScrollTo().performTextInput("Проверка импорта")
+        compose.onNodeWithContentDescription("Добавить тег").performClick()
         compose.onNodeWithText("Сохранить").performScrollTo().performClick()
         compose.waitUntil(15000) { store.entries.value.count { it.url in links } == links.size }
         compose.onNodeWithText("Открыть").performClick()

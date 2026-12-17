@@ -25,3 +25,14 @@ npm install lucide-react framer-motion
 В `components.json` проверьте `tailwind.css`, `aliases.ui` и `aliases.utils`. Типовой путь UI — `components/ui`, либо `src/components/ui` при `@/*`, указывающем на `src/*`. Разместите исходный `chat-composer.tsx` в этом каталоге и демонстрацию в `app/chat/page.tsx`. Путь согласует импорт `@/components/ui/chat-composer` с размещением компонентов CLI. Если проект использует другой каталог, приведите `aliases.ui`, `tsconfig.json` и импорты к одному пути. Помощник `cn` доступен в `@/lib/utils` после настройки shadcn.
 
 Исходный TSX использует встроенные хуки React, Framer Motion и иконки Lucide. Внешний провайдер контекста ему не требуется. В демонстрации есть статичные контакты и имитация ответа. При подключении реального сервиса замените генерацию по таймеру вызовом серверного API и передавайте реальные вложения, поскольку пример передаёт только имя и размер. Ключи провайдеров храните на сервере.
+
+## Веб-пример выбора тегов
+
+В Android выбор тегов находится в `app/src/main/java/com/inspira/app/recovery/TagPicker.kt` и использует тему `RecoveryTheme.kt`. Для отдельного веб-проекта настройте shadcn, TypeScript и Tailwind по шагам выше. Добавьте компоненты, которые импортирует демонстрация:
+
+```sh
+npx shadcn@latest add button input
+npm install lucide-react
+```
+
+Пример импортирует хук из `@/components/hooks/use-tags`. Разместите `use-tags.tsx` по этому пути, а демонстрацию — в `components/ui/tags-demo.tsx`. Если хук тоже хранится в `components/ui`, замените его импорт на `@/components/ui/use-tags`. При конфигурации `@/*` → `src/*` добавьте префикс `src/` ко всем путям.

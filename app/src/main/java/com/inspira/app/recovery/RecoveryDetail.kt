@@ -822,8 +822,11 @@ internal fun displayText(raw: String): String =
     }
     tagsFor?.let { id ->
         entries.find { it.id == id }?.let { entry ->
-            MaterialTagSheet(entry, operation != null, onDismiss = { tagsFor = null }) { tags ->
-                perform("Сохранение тегов", work = { store.setMaterialTags(id, tags) }, done = { tagsFor = null })
+            val aliases by store.tagAliases.collectAsState()
+            val suggestions = remember(referenceLibrary) { referenceLibrary.flatMap { it.tags } }
+            MaterialTagSheet(entry, operation != null, onDismiss = { tagsFor = null }, suggestions, aliases) { tags ->
+                if (tags == alphabeticalTags(entry.tags)) tagsFor = null
+                else perform("Сохранение тегов", work = { store.setMaterialTags(id, tags) }, done = { tagsFor = null })
             }
         }
     }
@@ -1225,24 +1228,31 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
         )
     }
 }
-@Composable internal fun MaterialEditor(e:LibraryEntry,onDismiss:()->Unit,onSave:(String?,String?,String?,List<String>?)->Unit) {
+@Composable internal fun MaterialEditor(
+    e: LibraryEntry, suggestions: List<String>, aliases: TagAliases,
+    onDismiss: () -> Unit, onSave: (String?, String?, String?, List<String>?) -> Unit,
+) {
     val initialTitle = rememberSaveable(e.id) { e.title }
     val initialNote = rememberSaveable(e.id) { e.note }
     val initialTopic = rememberSaveable(e.id) { e.topic }
-    val initialTags = rememberSaveable(e.id) { alphabeticalTags(e.tags).joinToString(", ") }
+    val initialTags = rememberSaveable(e.id) { cleanTags(e.tags) }
     var title by rememberSaveable(e.id) { mutableStateOf(initialTitle) }
     var note by rememberSaveable(e.id) { mutableStateOf(initialNote) }
     var topic by rememberSaveable(e.id) { mutableStateOf(initialTopic) }
     var tags by rememberSaveable(e.id) { mutableStateOf(initialTags) }
+    var tagInput by rememberSaveable(e.id) { mutableStateOf("") }
+    var editingTag by rememberSaveable(e.id) { mutableStateOf<String?>(null) }
+    val finalTags = applyTagInput(tags, tagInput, editingTag, suggestions, aliases)
     AlertDialog(onDismissRequest=onDismiss,title={Text("Редактирование")},text={LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item{OutlinedTextField(title,{title=it},label={Text("Название")},modifier=Modifier.fillMaxWidth())}
         item{OutlinedTextField(note,{note=it},label={Text("Моя заметка")},minLines=3,modifier=Modifier.fillMaxWidth())}
         item{OutlinedTextField(topic,{topic=it},label={Text("Тема")},modifier=Modifier.fillMaxWidth())}
-        item{OutlinedTextField(tags,{tags=it},label={Text("Теги через запятую")},modifier=Modifier.fillMaxWidth())}
-    }},confirmButton={TextButton(enabled=title.isNotBlank(),onClick={
+        item { TagPicker(tags, { tags = it }, tagInput, { tagInput = it.take(400) }, suggestions, aliases, enabled = true,
+            editing = editingTag, onEdit = { editingTag = it }) }
+    }},confirmButton={TextButton(enabled=title.isNotBlank() && (tagInput == editingTag || tagInputCanSave(tagInput)),onClick={
         onSave(title.trim().takeIf { it != initialTitle }, note.takeIf { it != initialNote },
             topic.trim().ifBlank { "Без темы" }.takeIf { it != initialTopic },
-            cleanTags(tags.split(',')).takeIf { tags != initialTags })
+            alphabeticalTags(finalTags).takeIf { it != alphabeticalTags(initialTags) })
     }){Text("Сохранить")}},dismissButton={TextButton(onClick=onDismiss){Text("Отмена")}})
 }
 internal val filterChoiceIcons = mapOf(
@@ -1294,13 +1304,6 @@ internal fun TagFilterSheet(
                 HubIcon("close", "Закрыть фильтр", onDismiss)
             }
             HubSearchField(query, { query = it.take(128) }, "Найти тег")
-            if (draft.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                items(alphabeticalTags(draft), key = ::tagKey) { value ->
-                    CompactChip(value, selected = true, icon = "close", dense = true) {
-                        draft = draft.filterNot { tagKey(it) == tagKey(value) }
-                    }
-                }
-            }
             val topics = remember(all) { all.map { it.topic }.distinct().sorted() }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 item { CompactChip("Все темы", tagTopic == null, "stack") { tagTopic = null } }
@@ -1311,6 +1314,11 @@ internal fun TagFilterSheet(
             val optionsScroll = rememberLazyListState()
             LaunchedEffect(query, tagTopic) { optionsScroll.scrollToItem(0) }
             LazyColumn(Modifier.heightIn(max = 280.dp).weight(1f, fill = false), state = optionsScroll) {
+                if (draft.isNotEmpty()) item {
+                    SelectedTagChips(draft, onRemove = { value ->
+                        draft = draft.filterNot { tagKey(it) == tagKey(value) }
+                    }, removeLabel = "Снять тег")
+                }
                 if (serviceCount > 0 && query.isBlank()) item {
                     CompactChip("Служебные · $serviceCount", showService, if (showService) "up" else "down") {
                         showService = !showService

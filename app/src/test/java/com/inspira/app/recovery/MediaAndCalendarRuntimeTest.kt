@@ -117,7 +117,7 @@ class MediaAndCalendarRuntimeTest {
         val material = LibraryEntry(org.json.JSONObject().put("id", "demo")
             .put("tags", org.json.JSONArray(listOf("Путешествия", "Путешествия", "Маршрут"))))
         var saved: List<String>? = null
-        compose.setContent { MaterialTagSheet(material, false, {}, { saved = it }) }
+        compose.setContent { MaterialTagSheet(material, false, {}) { saved = it } }
         compose.onNodeWithContentDescription("Удалить тег Маршрут").performClick()
         compose.onNodeWithContentDescription("Изменить тег Путешествия").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("Поездки")

@@ -86,6 +86,9 @@ internal fun InlineTagFilters(
             }
         }
         HubSearchField(query, { query = it.take(128) }, "Найти тег")
+        SelectedTagChips(aliases.display(selected), onRemove = { tag ->
+            onSelect(selected.filterNot { tagKey(aliases.canonical(it)) == tagKey(tag) })
+        }, removeLabel = "Снять тег")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Box {
                 CatalogPill(sort, "sort", description = "Сортировка тегов") { sortOpen = true }
