@@ -64,7 +64,7 @@ internal fun CatalogPill(
     onClick: () -> Unit,
 ) {
     val ink = if (active) Color.White else HubPalette.Ink
-    Box(modifier.heightIn(min = hitHeight).clickable(role = Role.Button, onClick = onClick)
+    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = hitHeight).clickable(role = Role.Button, onClick = onClick)
         .semantics {
             selected = active
             if (description != null) contentDescription = description

@@ -213,11 +213,11 @@ internal fun CollectionGallery(
     }
     val current = content
     val shownMedia = remember(current, filter) { current?.tiles.orEmpty().filter(filter::matches) }
-    val shownText = remember(current, filter, folders, shownMedia) {
+    val shownText = remember(current, filter, shownMedia) {
         when {
             filter == CollectionMediaFilter.Other -> current?.otherMaterials.orEmpty()
             filter == CollectionMediaFilter.Articles -> current?.otherMaterials.orEmpty().filter { it.format == "Статья" }
-            (folders || shownMedia.isEmpty()) && filter == CollectionMediaFilter.All -> {
+            filter == CollectionMediaFilter.All -> {
                 val mediaEntryIds = shownMedia.mapTo(hashSetOf()) { it.entry.id }
                 current?.otherMaterials.orEmpty().filterNot { it.id in mediaEntryIds }
             }
@@ -242,7 +242,6 @@ internal fun CollectionGallery(
         filter == CollectionMediaFilter.Videos -> "Здесь пока нет видео"
         filter == CollectionMediaFilter.Other -> "Здесь пока нет других материалов"
         filter == CollectionMediaFilter.Articles -> "Здесь пока нет статей"
-        wall && !folders && (scopeEntries.isNotEmpty() || children.isNotEmpty()) -> "Здесь пока нет фото и видео. Текст, статьи и ссылки доступны в разделе «Другие»."
         rule != null -> "Пока нет материалов по этим правилам"
         else -> "В коллекции пока нет материалов"
     }

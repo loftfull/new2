@@ -339,6 +339,8 @@ internal fun LibraryCatalog(
                             DropdownMenuItem(text = { Text("Все темы") }, onClick = { topicMenu = false; topicsOpen = true })
                             DropdownMenuItem(text = { Text("Новая тема") }, onClick = { topicMenu = false; onNewTopic() })
                             DropdownMenuItem(text = { Text("Оформление тем") }, onClick = { topicMenu = false; onTopicSettings() })
+                            DropdownMenuItem(text = { Text("Настройки приложения") },
+                                onClick = { topicMenu = false; onOpenSettings() })
                         }
                     }
                     TopicRails(topicGroups, all.size, topic, manualIcons, illustratedTopics, topicCovers, illustratedOverrides, topicPhotos, topicLabels, onTopic,

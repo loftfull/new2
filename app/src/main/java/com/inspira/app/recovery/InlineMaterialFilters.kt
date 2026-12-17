@@ -112,7 +112,7 @@ internal fun InlineTagFilters(
             options.take(limit).forEach { label ->
                 val chosen = selected.any { tagKey(aliases.canonical(it)) == tagKey(label) }
                 CatalogPill(label, active = if (editing) renameFrom == label else chosen,
-                    modifier = Modifier.testTag("inline-tag-$label"), hitHeight = 36.dp) {
+                    modifier = Modifier.testTag("inline-tag-$label")) {
                     if (editing) { renameFrom = label; renameTo = label }
                     else onSelect(if (chosen) selected.filterNot { tagKey(aliases.canonical(it)) == tagKey(label) } else selected + label)
                 }
