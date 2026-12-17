@@ -102,7 +102,7 @@ class FullscreenSwipeCommitTest {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("fullscreen-photo").fetchSemanticsNodes().isNotEmpty() }
             val photoNode = compose.onNodeWithTag("fullscreen-photo")
             val viewer = compose.onNodeWithTag("fullscreen-media")
-            compose.onNodeWithTag("top-gap").performClick()
+            compose.onNodeWithTag("top-gap").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
             val toolbar = compose.onNodeWithTag("photo-controls").assertIsDisplayed()
             val beforeDrag = photoNode.fetchSemanticsNode().boundsInRoot
             assertTrue(beforeDrag.bottom <= toolbar.fetchSemanticsNode().boundsInRoot.top + 1f)

@@ -214,7 +214,7 @@ class RecoveryRuntimeTest {
         compose.onRoot().captureRoboImage("recovery-download-history.png")
         compose.onNodeWithText("Фото в истории").performClick()
         compose.onNodeWithTag("fullscreen-media").assertIsDisplayed()
-        compose.onNodeWithTag("top-gap").performClick()
+        compose.onNodeWithTag("top-gap").performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithContentDescription("Закрыть", useUnmergedTree = true).performClick()
         compose.onNodeWithTag("import-history").assertIsDisplayed()
     }

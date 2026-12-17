@@ -198,7 +198,7 @@ class MediaAndCalendarRuntimeTest {
         val search = compose.onNodeWithContentDescription("Поиск темы")
         search.performTextInput("Наука")
         compose.onNodeWithText("Бизнес").assertDoesNotExist()
-        compose.onNodeWithText("Наука").performScrollTo().performClick()
+        compose.onNode(hasText("Наука") and !hasSetTextAction()).performScrollTo().performClick()
         compose.onNodeWithText("Импорт материалов").assertIsDisplayed()
         assertEquals("Наука", settings.read().defaultTopic)
         assertTrue(!settings.read().classifyLocally)
@@ -273,7 +273,8 @@ class MediaAndCalendarRuntimeTest {
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, status)
             val fit = photo("По размеру экрана")
             val zoomed = photo("Увеличено")
-            viewer.performTouchInput { click(topCenter + Offset(0f, 20f)) }
+            viewer.performTouchInput { click(center) }
+            compose.mainClock.advanceTimeBy(500)
             compose.onNodeWithText("1 / 2").assertIsDisplayed()
             compose.onNode(fit).performTouchInput { doubleClick(center) }
             compose.mainClock.advanceTimeBy(1000)
