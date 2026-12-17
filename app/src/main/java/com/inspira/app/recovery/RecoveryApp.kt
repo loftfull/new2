@@ -1032,6 +1032,7 @@ private fun RecoveryLibrary(
             pickedFiles = pendingFiles,
             availableTopics = assignableTopics,
             availableTags = remember(catalogEntries, tagAliases) { alphabeticalTags(tagAliases.display(catalogEntries.flatMap { it.tags })) },
+            tagAliases = tagAliases,
             onDismiss = {
                 addOpen = false; linkedArticle = null; clearPickedFiles(); onShareHandled()
             },
@@ -1183,7 +1184,9 @@ private fun RecoveryLibrary(
         }
         editId?.let { id ->
             all.find { it.id == id }?.let { entry ->
-                MaterialEditor(entry, onDismiss = { editId = null }, onSave = { title, note, newTopic, newTags ->
+                MaterialEditor(entry,
+                    suggestions = remember(catalogEntries) { catalogEntries.flatMap { it.tags } }, aliases = tagAliases,
+                    onDismiss = { editId = null }, onSave = { title, note, newTopic, newTags ->
                     task(onSuccess = { editId = null }) {
                         store.edit(id) { record ->
                             note?.let { record.put("note", it) }
@@ -1325,6 +1328,7 @@ internal fun sharedPayloadText(intent: Intent?): String {
     store: LibraryStore,
     availableTopics: List<String>,
     availableTags: List<String>,
+    tagAliases: TagAliases,
     collections: List<LibraryCollection>,
     initialCollection: String?,
     initialTopic: String?,
@@ -1349,7 +1353,6 @@ internal fun sharedPayloadText(intent: Intent?): String {
     var rail by rememberSaveable(share) { mutableStateOf<String?>(null) }
     var topic by rememberSaveable(share, initialTopic) { mutableStateOf(initialTopic) }
     var tags by rememberSaveable(share) { mutableStateOf(emptyList<String>()) }
-    var newTag by rememberSaveable(share) { mutableStateOf(false) }
     var tagText by rememberSaveable(share) { mutableStateOf("") }
     var saving by remember(share) { mutableStateOf(false) }
     var saveError by remember(share) { mutableStateOf<String?>(null) }
@@ -1473,30 +1476,16 @@ internal fun sharedPayloadText(intent: Intent?): String {
                 }
             }
             OrganizationRail("tag", "Выбрать тег", tags.joinToString(", ").ifBlank { "Автоматически" }, rail == "tags", !saving, { toggle("tags") }) {
-                val options = remember(tags, availableTags) { alphabeticalTags(tags + availableTags) }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("organization-tags")) {
-                    item { CompactChip("Новый тег", newTag, "add") { if (!saving) newTag = !newTag } }
-                    items(options) { tag ->
-                        val marked = tags.any { it.equals(tag, ignoreCase = true) }
-                        CompactChip(tag, marked, dense = true) {
-                            if (!saving) tags = if (marked) tags.filterNot { it.equals(tag, ignoreCase = true) } else cleanTags(tags + tag)
-                        }
-                    }
-                }
-                if (newTag) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(tagText, { tagText = it.take(80) }, Modifier.weight(1f), label = { Text("Название тега") },
-                        enabled = !saving, singleLine = true)
-                    TextButton(enabled = !saving && cleanTags(listOf(tagText)).isNotEmpty(), onClick = {
-                        tags = cleanTags(tags + tagText); tagText = ""; newTag = false
-                    }) { Text("Добавить тег") }
-                }
+                TagPicker(tags, { tags = it }, tagText, { tagText = it.take(400) }, availableTags, tagAliases, !saving,
+                    modifier = Modifier.testTag("organization-tags"))
             }
-            val organization = SaveOrganization(destination, topic, cleanTags(tags + if (newTag) listOf(tagText) else emptyList()),
+            val organization = SaveOrganization(destination, topic, alphabeticalTags(applyTagInput(tags, tagText,
+                suggestions = availableTags, aliases = tagAliases)),
                 if (destination == SaveDestination.Collections) activeCollections else emptySet(),
                 collectionName.trim().takeIf { newCollection && destination == SaveDestination.Collections })
-            (inputError ?: saveError)?.let { Text(it, color = HubPalette.Danger, fontSize = 13.sp) }
-            Button(enabled = !saving && inputError == null && (links.isNotEmpty() || uris.isNotEmpty() || sharedBody != null) &&
+            val hiddenTagError = "Проверьте название тега".takeIf { rail != "tags" && !tagInputCanSave(tagText) }
+            (inputError ?: hiddenTagError ?: saveError)?.let { Text(it, color = HubPalette.Danger, fontSize = 13.sp) }
+            Button(enabled = !saving && inputError == null && tagInputCanSave(tagText) && (links.isNotEmpty() || uris.isNotEmpty() || sharedBody != null) &&
                 (organization.newCollection == null || organization.newCollection.isNotBlank()),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
                     saving = true
