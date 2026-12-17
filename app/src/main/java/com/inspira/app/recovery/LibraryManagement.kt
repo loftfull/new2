@@ -1,8 +1,11 @@
 package com.inspira.app.recovery
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -10,6 +13,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -18,6 +22,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,6 +39,7 @@ internal enum class LibraryManagement(val title: String) {
     Imports("История загрузок"),
     ImportQueue("Очередь загрузок"),
     Trash("Корзина"),
+    Backup("Резервная копия и перенос"),
 }
 
 internal fun List<LibraryEntry>.pendingPublicationImports(): List<LibraryEntry> =
@@ -40,6 +50,93 @@ private fun LibraryManagementScreen(title: String, onBack: () -> Unit, content: 
     Column(Modifier.fillMaxSize().background(HubPalette.Background).navigationBarsPadding()) {
         HubPageHeader(title, Modifier.padding(horizontal = HubDimensions.ItemGap), back = onBack)
         content()
+    }
+}
+
+internal enum class ArchiveOperation(val status: String) {
+    Preparing("Проверяем материалы для экспорта"),
+    Writing("Записываем резервную копию"),
+    Restoring("Проверяем и объединяем архив"),
+}
+
+internal sealed interface ArchiveCompletion {
+    data class Prepared(val archive: LibraryStore.ArchiveExport) : ArchiveCompletion
+    data object Written : ArchiveCompletion
+    data class Restored(val target: LibraryProject, val report: ArchiveImportReport, val created: Boolean) : ArchiveCompletion
+    data class Conflict(val uri: Uri, val target: LibraryProject, val report: ArchiveImportReport) : ArchiveCompletion
+    data class Failure(val message: String) : ArchiveCompletion
+}
+
+internal class ArchiveWork(private val scope: CoroutineScope) {
+    var operation by mutableStateOf<ArchiveOperation?>(null)
+        private set
+    var completion by mutableStateOf<ArchiveCompletion?>(null)
+        private set
+    var conflict by mutableStateOf<ArchiveCompletion.Conflict?>(null)
+        private set
+
+    fun start(stage: ArchiveOperation, failureMessage: String, run: () -> ArchiveCompletion) {
+        if (operation != null || completion != null) return
+        operation = stage
+        scope.launch {
+            try {
+                completion = withContext(Dispatchers.IO) { run() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                completion = ArchiveCompletion.Failure(failure.message?.take(250) ?: failureMessage)
+            } finally {
+                operation = null
+            }
+        }
+    }
+
+    fun showConflict(result: ArchiveCompletion.Conflict) { conflict = result }
+
+    fun dismissConflict() { conflict = null }
+
+    fun acknowledge(result: ArchiveCompletion) {
+        if (completion === result) completion = null
+    }
+}
+
+internal class LibraryArchiveWork : ViewModel() {
+    private val byProject = mutableMapOf<String, ArchiveWork>()
+    fun forProject(id: String): ArchiveWork = byProject.getOrPut(id) { ArchiveWork(viewModelScope) }
+}
+
+@Composable
+internal fun rememberArchiveWork(projectId: String): ArchiveWork {
+    val owner = LocalView.current.findViewTreeViewModelStoreOwner()
+    val scope = rememberCoroutineScope()
+    return remember(projectId, owner, scope) {
+        owner?.let { ViewModelProvider(it)[LibraryArchiveWork::class.java].forProject(projectId) } ?: ArchiveWork(scope)
+    }
+}
+
+@Composable
+internal fun LibraryBackupScreen(
+    project: LibraryProject, operation: ArchiveOperation?, busy: Boolean,
+    onBack: () -> Unit, onExport: () -> Unit, onImport: () -> Unit,
+) {
+    LibraryManagementScreen(LibraryManagement.Backup.title, onBack) {
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+            .padding(HubDimensions.PagePadding).testTag("library-backup"),
+            verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+            Text("Текущий проект · ${project.name}", style = HubType.Section)
+            if (operation != null) {
+                HubLoadingState(operation.status)
+            } else if (!busy) {
+                PostAction("download", "Сохранить копию проекта", onExport)
+                PostAction("folder", "Восстановить или объединить из ZIP", onImport)
+            }
+            Text("В ZIP войдут материалы, файлы, коллекции, заметки, корзина и оформление тем. Ключи ИИ не включены.",
+                style = HubType.Body, color = HubPalette.Muted)
+            Text("Архив без пароля, храните его в защищённом месте. При объединении сохранённое оформление имеет приоритет.",
+                style = HubType.Body, color = HubPalette.Muted)
+            Text("До 2 ГиБ распакованных данных. Архивы больше 512 МиБ требуют эту или более новую сборку.",
+                style = HubType.Metadata, color = HubPalette.Muted)
+        }
     }
 }
 

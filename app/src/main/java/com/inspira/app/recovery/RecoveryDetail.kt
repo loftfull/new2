@@ -90,8 +90,8 @@ internal fun displayText(raw: String): String =
     playbackAllowed: Boolean = foreground,
     relatedIndex: RelatedMaterials? = null,
     topicDisplayLabels: Map<String, String> = emptyMap(),
-    onSaveFullscreen: (JSONObject) -> Unit = onSave,
-    fullscreenExportSnackbar: SnackbarHostState? = null,
+    fullscreenSnackbar: SnackbarHostState? = null,
+    onFullscreenWindow: ((Boolean) -> Unit)? = null,
 ) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val pager=rememberPagerState(initialPage=entries.indexOfFirst{it.id==initialId}.coerceAtLeast(0),pageCount={entries.size})
@@ -919,7 +919,7 @@ internal fun displayText(raw: String): String =
                     },
                     onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(entry.id, asset)] = time.coerceAtLeast(0L) },
                     onEdit = { openImage(entry, it, scan = false) }, onScan = { openImage(entry, it, scan = true) },
-                    onSave = onSaveFullscreen, onShare = onSend, exportSnackbar = fullscreenExportSnackbar, onCollect = { asset ->
+                    onSave = onSave, onShare = onSend, snackbar = fullscreenSnackbar, onWindow = onFullscreenWindow, onCollect = { asset ->
                         showMedia = null
                         selectPart(entry.id, PostPart.Media(asset), collectionOnly = true)
                     }, onRemove = { confirmMediaRemoval(entry, it) },

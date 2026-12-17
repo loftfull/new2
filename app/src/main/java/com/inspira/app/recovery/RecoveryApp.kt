@@ -447,15 +447,12 @@ private fun RecoveryLibrary(
     val visible = remember(filterScope, materialFilters, activeSection, tagAliases) {
         materialFilters.ordered(materialFilters.copy(section = activeSection).matching(filterScope, tagAliases))
     }
-    val fullscreenExportSnackbar = remember { SnackbarHostState() }
+    var fullscreenMediaWindows by remember { mutableIntStateOf(0) }
     var mediaFileError by rememberSaveable { mutableStateOf<String?>(null) }
     var saveAsset by rememberSaveable { mutableStateOf<String?>(null) }
-    var saveInFullscreen by rememberSaveable { mutableStateOf(false) }
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val asset = saveAsset?.let(::JSONObject)
-        val fullscreen = saveInFullscreen
         saveAsset = null
-        saveInFullscreen = false
         if (uri != null && asset != null) scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -463,8 +460,7 @@ private fun RecoveryLibrary(
                     val output = context.contentResolver.openOutputStream(uri) ?: error("Не удалось открыть файл назначения")
                     output.use { out -> file.inputStream().use { it.copyTo(out) } }
                 }
-                if (fullscreen) fullscreenExportSnackbar.showSnackbar("Файл сохранён")
-                else postNotice("Файл сохранён")
+                postNotice("Файл сохранён")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -473,78 +469,56 @@ private fun RecoveryLibrary(
         }
     }
     var preparedArchive by remember { mutableStateOf<LibraryStore.ArchiveExport?>(null) }
-    var preparingArchive by remember { mutableStateOf(false) }
-    var showBackup by rememberSaveable { mutableStateOf(false) }
+    val archiveWork = rememberArchiveWork(project.id)
+    val resolver = context.applicationContext.contentResolver
+    var choosingArchiveDestination by rememberSaveable { mutableStateOf(false) }
     var chooseImportProject by rememberSaveable { mutableStateOf(false) }
     var archiveTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var archiveNewName by rememberSaveable { mutableStateOf<String?>(null) }
-    var importConflict by remember { mutableStateOf<ArchiveImportReport?>(null) }
-    var conflictTarget by remember { mutableStateOf<LibraryProject?>(null) }
-    var stagedArchiveUri by remember { mutableStateOf<Uri?>(null) }
-    var importingArchive by remember { mutableStateOf(false) }
+    val importConflict = archiveWork.conflict
+    var stagedArchiveUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val archivePickerOpen = choosingArchiveDestination || archiveTargetId != null
+    val archiveBusy = archiveWork.operation != null || archiveWork.completion != null || archivePickerOpen
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val prepared = preparedArchive
         preparedArchive = null
-        if (uri != null) task {
+        choosingArchiveDestination = false
+        if (uri != null) archiveWork.start(ArchiveOperation.Writing, "Не удалось сохранить архив") {
             (prepared ?: store.prepareArchiveExport()).writeTo {
-                checkNotNull(context.contentResolver.openOutputStream(uri)) { "Не удалось открыть файл назначения" }
+                checkNotNull(resolver.openOutputStream(uri)) { "Не удалось открыть файл назначения" }
             }
-            "Архив сохранён"
+            ArchiveCompletion.Written
+        }
+    }
+    fun chooseArchiveDestination() {
+        choosingArchiveDestination = true
+        val name = project.name.replace(Regex("[^\\p{L}\\p{N}._-]+"), "-").trim('-').ifBlank { "materials" }
+        try {
+            export.launch("Knowledge-Hub-$name-${System.currentTimeMillis()}.zip")
+        } catch (_: android.content.ActivityNotFoundException) {
+            preparedArchive = null
+            choosingArchiveDestination = false
+            postNotice("Не удалось открыть выбор файла назначения")
         }
     }
     fun prepareExport() {
-        if (preparingArchive) return
-        showBackup = false
-        preparingArchive = true
-        scope.launch {
-            try {
-                preparedArchive = withContext(Dispatchers.IO) { store.prepareArchiveExport() }
-                val name = project.name.replace(Regex("[^\\p{L}\\p{N}._-]+"), "-").trim('-').ifBlank { "materials" }
-                export.launch("Knowledge-Hub-$name-${System.currentTimeMillis()}.zip")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                preparedArchive = null
-                postNotice(e.message?.take(250) ?: "Не удалось подготовить архив")
-            } finally {
-                preparingArchive = false
-            }
+        if (archiveBusy) return
+        archiveWork.start(ArchiveOperation.Preparing, "Не удалось подготовить архив") {
+            ArchiveCompletion.Prepared(store.prepareArchiveExport())
         }
     }
     fun importArchive(uri: Uri, target: LibraryProject, keepLocalTagRules: Boolean = false, createNew: Boolean = false) {
-        if (importingArchive) return
-        importingArchive = true
-        scope.launch {
+        val app = context.applicationContext
+        archiveWork.start(ArchiveOperation.Restoring, "Не удалось прочитать архив") {
             try {
-                val report = withContext(Dispatchers.IO) {
-                    val input = context.contentResolver.openInputStream(uri) ?: error("Архив недоступен")
-                    input.use {
-                        if (createNew) projects.restoreNew(target, it)
-                        else LibraryStore.get(context, target.id).importPortableArchive(it, keepLocalTagRules)
-                    }
+                val input = resolver.openInputStream(uri) ?: error("Архив недоступен")
+                val report = input.use {
+                    if (createNew) projects.restoreNew(target, it)
+                    else LibraryStore.get(app, target.id).importPortableArchive(it, keepLocalTagRules)
                 }
-                if (createNew) profiles = projects.list()
-                stagedArchiveUri = null
-                postNotice(buildList {
-                    add("«${target.name}» · добавлено ${report.visibleImported}")
-                    if (report.collectionsImported > 0) add("коллекций ${report.collectionsImported}")
-                    if (report.enriched > 0) add("дополнено ${report.enriched}")
-                    if (report.skipped > 0) add("совпадений ${report.skipped}")
-                    if (report.tagAliasesImported > 0) add("вариантов тегов ${report.tagAliasesImported}")
-                    if (report.topicAppearanceImported) add("оформление тем восстановлено")
-                    if (report.topicAppearancePending) add("оформление тем будет применено при открытии профиля")
-                }.joinToString(" · "))
-            } catch (e: ArchiveMergeConflictException) {
-                stagedArchiveUri = uri
-                conflictTarget = target
-                importConflict = e.report
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                stagedArchiveUri = null
-                postNotice(e.message?.take(250) ?: "Не удалось прочитать архив")
-            } finally {
-                importingArchive = false
+                ArchiveCompletion.Restored(target, report, createNew)
+            } catch (conflict: ArchiveMergeConflictException) {
+                ArchiveCompletion.Conflict(uri, target, conflict.report)
             }
         }
     }
@@ -595,7 +569,8 @@ private fun RecoveryLibrary(
         linkedArticle = null
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
-            val result = snackbar.showSnackbar("Файлы добавлены в очередь", actionLabel = "Очередь",
+            val queueAvailable = selected == null && !reelsOpen && aiMaterialId == null
+            val result = snackbar.showSnackbar("Файлы добавлены в очередь", actionLabel = "Очередь".takeIf { queueAvailable },
                 withDismissAction = true, duration = SnackbarDuration.Long)
             if (result == SnackbarResult.ActionPerformed && selected == null && !reelsOpen && aiMaterialId == null) {
                 management = LibraryManagement.ImportQueue
@@ -625,15 +600,14 @@ private fun RecoveryLibrary(
             "Файлы доступны в материале"
         }
     }
-    fun saveMediaFile(asset: JSONObject, fullscreen: Boolean = false) {
-        saveInFullscreen = fullscreen
+    fun saveMediaFile(asset: JSONObject) {
         saveAsset = asset.toString()
-        runCatching { saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") }) }
-            .onFailure {
-                saveAsset = null
-                saveInFullscreen = false
-                mediaFileError = "Не удалось открыть выбор файла назначения"
-            }
+        try {
+            saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") })
+        } catch (_: android.content.ActivityNotFoundException) {
+            saveAsset = null
+            mediaFileError = "Не удалось открыть выбор файла назначения"
+        }
     }
     fun send(asset: JSONObject) {
         runCatching {
@@ -694,9 +668,9 @@ private fun RecoveryLibrary(
                     }) { store.setDeleted(id, true); null }
                 },
                 onRetry = { id -> task { store.requestImportRetry(id); null } },
-                onSave = { saveMediaFile(it) },
-                onSaveFullscreen = { saveMediaFile(it, fullscreen = true) },
-                fullscreenExportSnackbar = fullscreenExportSnackbar,
+                onSave = ::saveMediaFile,
+                fullscreenSnackbar = snackbar,
+                onFullscreenWindow = { open -> fullscreenMediaWindows += if (open) 1 else -1 },
                 onSend = ::send,
                 onSaveLinkedArticle = { url ->
                     linkedArticle = url
@@ -805,13 +779,51 @@ private fun RecoveryLibrary(
         }
     }
     val showBottomNavigation = selected == null && !reelsOpen && aiMaterialId == null && management == null
-    val overlayOpen = importSettingsOpen || searchOpen || addOpen || sheet != null || layoutOpen || sourceAppearanceOpen || topicDesignOpen || newTopicOpen ||
-        aiConnectionsOpen || addingProfile || editingProfile != null || showBackup || chooseImportProject ||
-        importConflict != null || importingArchive || preparingArchive || buildingCarousel ||
+    val formOpen = importSettingsOpen || searchOpen || addOpen || sheet != null || layoutOpen || sourceAppearanceOpen || topicDesignOpen || newTopicOpen ||
+        aiConnectionsOpen || addingProfile || editingProfile != null || chooseImportProject ||
+        buildingCarousel ||
         editId != null || quickEditId != null || collectionItem != null || createCollection || editCollectionRule != null ||
         moveCollectionParent != null || coverActions != null || coverEditor != null
-    LaunchedEffect(pendingShare, overlayOpen, drawerVisible) {
-        if (pendingShare != null && !overlayOpen) {
+    val overlayOpen = formOpen || importConflict != null
+    val archiveResult = archiveWork.completion
+    LaunchedEffect(archiveResult) {
+        if (archiveResult == null) return@LaunchedEffect
+        archiveWork.acknowledge(archiveResult)
+        when (archiveResult) {
+            is ArchiveCompletion.Prepared -> {
+                if (management == LibraryManagement.Backup && !drawerVisible && !overlayOpen && pendingShare == null) {
+                    preparedArchive = archiveResult.archive
+                    chooseArchiveDestination()
+                } else {
+                    postNotice("Проверка ZIP завершена. Откройте резервное копирование, чтобы сохранить копию.")
+                }
+            }
+            ArchiveCompletion.Written -> postNotice("Архив сохранён")
+            is ArchiveCompletion.Restored -> {
+                if (archiveResult.created) profiles = projects.list()
+                stagedArchiveUri = null
+                val report = archiveResult.report
+                postNotice(buildList {
+                    add("«${archiveResult.target.name}» · добавлено ${report.visibleImported}")
+                    if (report.collectionsImported > 0) add("коллекций ${report.collectionsImported}")
+                    if (report.enriched > 0) add("дополнено ${report.enriched}")
+                    if (report.skipped > 0) add("совпадений ${report.skipped}")
+                    if (report.tagAliasesImported > 0) add("вариантов тегов ${report.tagAliasesImported}")
+                    if (report.topicAppearanceImported) add("оформление тем восстановлено")
+                    if (report.topicAppearancePending) add("оформление тем будет применено при открытии профиля")
+                }.joinToString(" · "))
+            }
+            is ArchiveCompletion.Conflict -> archiveWork.showConflict(archiveResult)
+            is ArchiveCompletion.Failure -> {
+                preparedArchive = null
+                stagedArchiveUri = null
+                postNotice(archiveResult.message)
+            }
+        }
+    }
+    LaunchedEffect(pendingShare, overlayOpen, drawerVisible, archivePickerOpen, archiveWork.operation, archiveResult) {
+        if (pendingShare != null && !overlayOpen && !archivePickerOpen &&
+            archiveWork.operation != ArchiveOperation.Preparing && archiveResult == null) {
             if (drawerVisible) drawerState.close()
             else {
                 showingSharedDraft = true
@@ -826,9 +838,13 @@ private fun RecoveryLibrary(
         ModalNavigationDrawer(drawerState = drawerState, gesturesEnabled = drawerState.isOpen, drawerContent = {
             LibrarySettingsDrawer(drawerState, project, profiles, onClose = { leaveSettings() },
                 onActivate = { profile -> leaveSettings {
-                    runCatching { onActivate(profile) }
-                        .onSuccess { aiChatSession.cancel() }
-                        .onFailure { postNotice(it.message ?: "Не удалось переключить профиль") }
+                    if (archiveWork.operation != null || archiveWork.completion != null || choosingArchiveDestination || archiveTargetId != null) {
+                        postNotice("Дождитесь завершения операции с ZIP")
+                    } else {
+                        runCatching { onActivate(profile) }
+                            .onSuccess { aiChatSession.cancel() }
+                            .onFailure { postNotice(it.message ?: "Не удалось переключить профиль") }
+                    }
                 } },
                 onEditProfile = { profile -> leaveSettings { editingProfile = profile.id } },
                 onAddProfile = { leaveSettings { addingProfile = true } },
@@ -838,7 +854,7 @@ private fun RecoveryLibrary(
                 onAi = { leaveSettings { aiConnectionsOpen = true } },
                 onHistory = { leaveSettings { management = LibraryManagement.Imports } },
                 onImportSettings = { leaveSettings { importSettingsOpen = true } },
-                onBackup = { leaveSettings { showBackup = true } },
+                onBackup = { leaveSettings { management = LibraryManagement.Backup } },
                 onTrash = { leaveSettings { management = LibraryManagement.Trash } },
             )
         }) {
@@ -848,7 +864,9 @@ private fun RecoveryLibrary(
                 WindowInsets.systemGestures.getLeft(density, layoutDirection), ::openSettings)),
             contentWindowInsets=WindowInsets(0,0,0,0), containerColor=HubPalette.Background,
             snackbarHost = {
-                SnackbarHost(snackbar, if (showBottomNavigation) Modifier else Modifier.navigationBarsPadding())
+                if (fullscreenMediaWindows == 0) {
+                    SnackbarHost(snackbar, if (showBottomNavigation) Modifier else Modifier.navigationBarsPadding())
+                }
             }, bottomBar = { if (showBottomNavigation) {
             Column(Modifier.onSizeChanged { catalogBottomPadding = with(density) { it.height.toDp() } }) {
                 if (pendingImportCount > 0) {
@@ -934,7 +952,7 @@ private fun RecoveryLibrary(
                                 stateHolder.SaveableStateProvider("reels") {
                                     ReelsViewer(entries, store, onClose = { reelsOpen = false },
                                         onDetails = { id -> detailIds = reelsIds; selected = id },
-                                        onSave = { saveMediaFile(it) }, onShare = ::send,
+                                        onSave = ::saveMediaFile, onShare = ::send,
                                         resumedPlayback = reelsFullscreenPlayback,
                                         playingAllowed = !overlayOpen && !drawerVisible && frameRequest == null,
                                         onPlaybackEnd = { id, asset, playback ->
@@ -992,6 +1010,10 @@ private fun RecoveryLibrary(
                                             management = if (it) LibraryManagement.ImportQueue else LibraryManagement.Imports
                                         })
                                 }
+                            } else if (management == LibraryManagement.Backup) {
+                                LibraryBackupScreen(project, archiveWork.operation, archiveBusy,
+                                    onBack = { management = null }, onExport = ::prepareExport,
+                                    onImport = { chooseImportProject = true })
                             } else if (management == LibraryManagement.Trash) {
                                 val deleted by produceState<Result<List<DeletedMaterial>>?>(null, all, trashReload) {
                                     value = withContext(Dispatchers.IO) { runCatching { store.deletedEntries() } }
@@ -1061,17 +1083,6 @@ private fun RecoveryLibrary(
             })
         if (importSettingsOpen) ImportSettingsSheet(project.id, assignableTopics, collections) { importSettingsOpen = false }
         if (aiConnectionsOpen) RecoveryAiSettingsSheet(aiChatSession) { aiConnectionsOpen = false }
-        if (showBackup) PostActionSheet("Резервная копия и перенос", { showBackup = false }) {
-            Text("Текущий проект · ${project.name}", color = HubPalette.Muted)
-            Text("В ZIP войдут материалы, файлы, коллекции, заметки и корзина этого профиля. Ключи ИИ не включены. Архив без пароля, храните его в защищённом месте.", color = HubPalette.Muted)
-            Text("В архив входят созданные темы, их подписи, значки и обложки. При объединении сохранённое оформление имеет приоритет, а архив заполняет недостающие настройки.", color = HubPalette.Muted)
-            Text("До 2 ГиБ распакованных данных. Архивы больше 512 МиБ требуют эту или более новую сборку.", color = HubPalette.Muted)
-            PostAction("download", "Сохранить копию проекта", ::prepareExport)
-            PostAction("folder", "Восстановить или объединить из ZIP") {
-                showBackup = false
-                chooseImportProject = true
-            }
-        }
         if (chooseImportProject) LibraryProjectSheet(project, projects.list(), {
             chooseImportProject = false
             stagedArchiveUri = null
@@ -1079,12 +1090,18 @@ private fun RecoveryLibrary(
             { selectArchive(it) }, onCreate = {
                 selectArchive(projects.planNew(it), createNew = true)
             }, importing = true)
-        importConflict?.let { report ->
+        importConflict?.takeUnless { formOpen || drawerVisible || fullscreenMediaWindows > 0 }?.let { conflict ->
+            val report = conflict.report
             val internalConflict = report.conflicts.any { it.kind == "archive" }
             val tagConflict = report.conflicts.any { it.kind == "tagPolicy" }
             fun dismissConflict() {
-                importConflict = null
+                archiveWork.dismissConflict()
                 stagedArchiveUri = null
+            }
+            fun chooseAnotherProject() {
+                stagedArchiveUri = conflict.uri
+                archiveWork.dismissConflict()
+                chooseImportProject = true
             }
             AlertDialog(onDismissRequest = ::dismissConflict, title = {
                 Text(if (tagConflict) "Разные правила тегов" else "В архиве есть разные версии")
@@ -1092,11 +1109,11 @@ private fun RecoveryLibrary(
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (tagConflict) {
-                            "В ZIP и проекте «${conflictTarget?.name.orEmpty()}» разные объединения тегов. Можно импортировать материалы с текущими правилами или открыть ZIP в новом проекте."
+                            "В ZIP и проекте «${conflict.target.name}» разные объединения тегов. Можно импортировать материалы с текущими правилами или открыть ZIP в новом проекте."
                         } else if (internalConflict) {
                             "ZIP содержит разные версии одного материала. Сохраните его версии в отдельных архивах из исходной библиотеки."
                         } else {
-                            "В проекте «${conflictTarget?.name.orEmpty()}» обнаружены различия (${report.conflicts.size}). " +
+                            "В проекте «${conflict.target.name}» обнаружены различия (${report.conflicts.size}). " +
                                 "Выберите отдельный проект, чтобы открыть архив целиком."
                         })
                         report.conflicts.take(3).forEach { conflict ->
@@ -1106,23 +1123,17 @@ private fun RecoveryLibrary(
                 },
                 confirmButton = {
                     if (tagConflict) TextButton(onClick = {
-                        val uri = stagedArchiveUri
-                        val target = conflictTarget
-                        importConflict = null
-                        if (uri != null && target != null) importArchive(uri, target, keepLocalTagRules = true)
+                        dismissConflict()
+                        importArchive(conflict.uri, conflict.target, keepLocalTagRules = true)
                     }) { Text("Оставить текущие правила") }
                     else if (internalConflict) TextButton(onClick = ::dismissConflict) { Text("Закрыть") }
-                    else TextButton(onClick = { importConflict = null; chooseImportProject = true }) { Text("Выбрать проект") }
+                    else TextButton(onClick = ::chooseAnotherProject) { Text("Выбрать проект") }
                 },
                 dismissButton = {
-                    if (tagConflict) TextButton(onClick = { importConflict = null; chooseImportProject = true }) { Text("Выбрать проект") }
+                    if (tagConflict) TextButton(onClick = ::chooseAnotherProject) { Text("Выбрать проект") }
                     else if (!internalConflict) TextButton(onClick = ::dismissConflict) { Text("Закрыть") }
                 })
         }
-        if (importingArchive) AlertDialog(onDismissRequest = {}, title = { Text("Проверяем и объединяем архив") },
-            text = { LinearProgressIndicator(Modifier.fillMaxWidth()) }, confirmButton = {})
-        if (preparingArchive) AlertDialog(onDismissRequest = {}, title = { Text("Проверяем материалы для экспорта") },
-            text = { LinearProgressIndicator(Modifier.fillMaxWidth()) }, confirmButton = {})
         if (searchOpen) stateHolder.SaveableStateProvider("search") {
             val searchTopic = topic.takeIf { inCatalog }
             val scope = remember(currentCollection, collectionEntries, collectionChildren, materialById, searchTopic, activeSection, catalogEntries) {

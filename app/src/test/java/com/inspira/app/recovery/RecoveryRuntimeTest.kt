@@ -104,6 +104,18 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("Профили").assertDoesNotExist()
     }
 
+    @Test fun backupOpensAsAScreenAndBackReturnsToTheLibrary() {
+        start()
+        openSettings()
+        compose.onNodeWithText("Резервная копия и перенос").performScrollTo().performClick()
+        compose.onNodeWithTag("library-backup").assertIsDisplayed()
+        compose.onNodeWithText("Сохранить копию проекта").assertIsDisplayed()
+        compose.onNodeWithText("Восстановить или объединить из ZIP").assertIsDisplayed()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.onNodeWithTag("unified-catalog").assertIsDisplayed()
+    }
+
     @Test fun drawerSourceModeUpdatesMountedCatalogAndProfileSwitchOpensSeparateLibrary() {
         start()
         compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))

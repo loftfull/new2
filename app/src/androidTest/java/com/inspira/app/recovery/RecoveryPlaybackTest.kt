@@ -27,6 +27,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -81,6 +82,7 @@ class RecoveryPlaybackTest {
         val position = java.util.concurrent.atomic.AtomicLong()
         val key = videoPlaybackKey(entry.id, asset)
         val resumed = mutableStateOf(mapOf(key to VideoPlayback(8_000, false)))
+        val reelExit = java.util.concurrent.atomic.AtomicReference<VideoPlayback>()
         val reelsMode = mutableStateOf(false)
         val showReels = mutableStateOf(true)
         try {
@@ -90,7 +92,8 @@ class RecoveryPlaybackTest {
                         val stateHolder = rememberSaveableStateHolder()
                         if (reelsMode.value) {
                             if (showReels.value) stateHolder.SaveableStateProvider("reels") {
-                                ReelsViewer(listOf(entry), store, {}, {}, resumedPlayback = resumed.value)
+                                ReelsViewer(listOf(entry), store, {}, {}, resumedPlayback = resumed.value,
+                                    onPlaybackEnd = { _, _, state -> reelExit.set(state) })
                             }
                         } else LazyColumn {
                             item {
@@ -160,10 +163,16 @@ class RecoveryPlaybackTest {
                 .getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current ?: 0f
             compose.waitUntil(30_000) { reelPosition() in 7_500f..8_500f }
             surface.performTouchInput { click(center) }
-            compose.waitUntil(15_000) { reelPosition() > 10_000f }
+            awaitPlaybackState("Воспроизведение")
+            // Chrome only auto-hides while the decoder is playing. Use the player checkpoint for timestamps.
+            compose.waitUntil(30_000) { compose.onAllNodesWithTag("video-controls").fetchSemanticsNodes().isEmpty() }
             surface.performTouchInput { click(center) }
+            awaitPlaybackState("Пауза")
             compose.runOnIdle { showReels.value = false }
-            compose.waitForIdle()
+            compose.waitUntil(10_000) { reelExit.get() != null }
+            val exited = checkNotNull(reelExit.get())
+            assertTrue("Reels progressed from 8 seconds to ${exited.positionMs} ms", exited.positionMs > 10_000L)
+            assertTrue("Reels was paused on exit", !exited.playing)
             compose.runOnIdle {
                 resumed.value = mapOf(key to VideoPlayback(15_000, false, muted = true, speed = 1.5f))
                 showReels.value = true

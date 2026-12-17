@@ -744,6 +744,16 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                         framing = posterFraming, preferVideoFrame = true)
                 }
             }
+            // Keep the tap running when the first decoded frame changes the aspect ratio
+            // or when the controls resize the picture between press and release.
+            val touchBounds by rememberUpdatedState({
+                videoGestureBounds(viewport, fitScale, videoWidth, videoHeight, widthPx, heightPx)
+            })
+            val moveViewport by rememberUpdatedState<(Float, Offset) -> Unit> { zoom, pan ->
+                viewport = boundedVideoViewport(viewport.scale * zoom, viewport.x + pan.x, viewport.y + pan.y,
+                    videoWidth * fitScale, videoHeight * fitScale, widthPx, heightPx)
+                zoomCallback(viewport.scale)
+            }
             val canStartFromCover = showCoverPlay && !wantsPlayback && !hasPlayed &&
                 !isRestored && !playbackError
             Box(Modifier.matchParentSize().testTag("video-touch-surface")
@@ -763,14 +773,13 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                         if (canCollapse) add(CustomAccessibilityAction("Вернуть обычный вид") { collapseFullscreen(); true })
                     }
                 }
-                .pointerInput(file, widthPx, heightPx, videoWidth, videoHeight, fitScale) {
-                    fun videoTouchBounds() = videoGestureBounds(viewport, fitScale, videoWidth, videoHeight, widthPx, heightPx)
+                .pointerInput(file) {
                     detectTapGestures(
                         onTap = { point ->
-                            if (videoTouchBounds().contains(point)) tapPlayback() else tapControls()
+                            if (touchBounds().contains(point)) tapPlayback() else tapControls()
                         },
                         onLongPress = { point ->
-                            val bounds = videoTouchBounds()
+                            val bounds = touchBounds()
                             if (playbackIsActive && bounds.contains(point) &&
                                 (point.x <= bounds.left + bounds.width * .23f || point.x >= bounds.right - bounds.width * .23f)) {
                                 player?.setPlaybackSpeed(2f)
@@ -787,7 +796,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                         },
                     )
                 }
-                .pointerInput(file, widthPx, heightPx, videoWidth, videoHeight, fitScale) {
+                .pointerInput(file) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         do {
@@ -795,9 +804,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                             val pan = event.calculatePan()
                             val pinching = event.changes.count { it.pressed } > 1
                             if (pinching || (viewport.scale > 1.01f && pan.getDistance() > .5f)) {
-                                viewport = boundedVideoViewport(viewport.scale * event.calculateZoom(), viewport.x + pan.x, viewport.y + pan.y,
-                                    videoWidth * fitScale, videoHeight * fitScale, widthPx, heightPx)
-                                zoomCallback(viewport.scale)
+                                moveViewport(event.calculateZoom(), pan)
                                 event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
@@ -1019,7 +1026,8 @@ internal fun LibraryStore.playableLocalMedia(asset: JSONObject): File? =
     initialPlayback: VideoPlayback? = null,
     onPlaybackReturn: ((JSONObject, VideoPlayback) -> Unit)? = null,
     resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
-    exportSnackbar: SnackbarHostState? = null,
+    snackbar: SnackbarHostState? = null,
+    onWindow: ((Boolean) -> Unit)? = null,
 ) {
     val assets = remember(entry, requestedId, store) {
         val visible = galleryAssets(entry, requestedId).filter { store.playableLocalMedia(it) != null }
@@ -1122,7 +1130,12 @@ internal fun LibraryStore.playableLocalMedia(asset: JSONObject): File? =
     val poster = entry.cover?.takeIf { video && assets.size == 1 }?.let(store::localFile)
     val mediaBackdrop = rememberMediaBackdrop(background, image = if (video) poster else selectedFile,
         video = selectedFile.takeIf { video })
+    val windowChanged by rememberUpdatedState(onWindow)
     Dialog(onDismissRequest=::closeViewer,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        DisposableEffect(Unit) {
+            windowChanged?.invoke(true)
+            onDispose { windowChanged?.invoke(false) }
+        }
         val view=LocalView.current
         DisposableEffect(view){
             val window=(view.parent as? DialogWindowProvider)?.window
@@ -1298,8 +1311,8 @@ internal fun LibraryStore.playableLocalMedia(asset: JSONObject): File? =
                     }
                 }
             }
-            if (exportSnackbar != null) {
-                SnackbarHost(exportSnackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+            if (snackbar != null) {
+                SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp))
             }
         }
     }
