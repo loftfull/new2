@@ -35,3 +35,15 @@ node tools/render/svg_to_png.mjs docs/previews/production-home.svg docs/previews
 ```
 
 See [tools/render/README.md](../../tools/render/README.md) for the dependencies.
+
+## current-app
+
+![Текущий вид приложения](current-app/overview-current-app.png)
+
+Сводный лист экранов поставленного приложения и лист канонических
+эталонов дизайн-контракта. Собраны из рендера превью, снимков релиза
+0.79.4 и снимков аудита 070 — см. [current-app/README.md](current-app/README.md).
+
+```sh
+python3 tools/render/app_screenshot_sheet.py --out docs/previews/current-app
+```

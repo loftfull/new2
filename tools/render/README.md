@@ -42,6 +42,15 @@ node tools/render/svg_to_png.mjs build/preview/production-home.svg build/preview
 node tools/render/svg_to_png.mjs build/preview/production-home.svg build/preview/production-home@2x.png 2
 ```
 
+A contact sheet of the current screens lives in `docs/previews/current-app/`.
+It gathers the rendered preview, the device screenshots of the release
+0.79.4 and of the audit 070, and the canonical references of the product
+design. It is a viewing aid, not evidence, like the preview itself.
+
+```sh
+python3 tools/render/app_screenshot_sheet.py --out docs/previews/current-app
+```
+
 The viewport is the locked capture profile
 `design/reference/measurement/capture-profile.json`: `384dp x 740dp @ xhdpi`,
 i.e. 768x1480 app-content pixels, without status bar or system navigation
