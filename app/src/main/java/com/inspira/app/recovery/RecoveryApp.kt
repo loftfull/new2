@@ -1050,6 +1050,11 @@ private fun RecoveryLibrary(
             pickedFiles = pendingFiles,
             ownedFileGrants = retainedFileGrants.toSet(),
             onFilesQueued = ::markFilesQueued,
+            aiSettingsOpen = aiConnectionsOpen,
+            onOpenAiSettings = {
+                aiChatSession.reloadSettings()
+                aiConnectionsOpen = true
+            },
             availableTopics = assignableTopics,
             availableTags = remember(catalogEntries, tagAliases) { alphabeticalTags(tagAliases.display(catalogEntries.flatMap { it.tags })) },
             tagAliases = tagAliases,

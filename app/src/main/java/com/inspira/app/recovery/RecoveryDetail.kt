@@ -417,7 +417,7 @@ internal fun displayText(raw: String): String =
             }
             val inlineVideo = blocks.any { it.text("kind") == "VIDEO" && it.text("attachmentId") == video?.text("id") }
             val heroVideo = video.takeUnless { inlineVideo || firstIsPhoto }
-            val onlineVideo = youtubeVideoId(e.url) != null || e.expectsInstagramVideo()
+            val onlineVideo = youtubeVideoId(e.url) != null || e.expectsInstagramVideo() || isDirectVideoUrl(e.url)
             val offlineMedia = socialMedia && (video != null || !onlineVideo && originalPhoto != null)
             val videoHidden = e.attachments.any { it.text("mimeType").startsWith("video/") && e.hidesMedia(it) }
             val sourcePlayback = onlineVideo && video == null && !videoHidden
@@ -456,7 +456,7 @@ internal fun displayText(raw: String): String =
                     if (e.backgroundAiSuggestion != null) TextButton(onClick = { importSuggestionId = e.id }) {
                         Text("Посмотреть предложение AI")
                     }
-                    val format = if (onlineVideo && video == null && !article && !videoHidden) "Видео в источнике" else e.format
+                    val format = if (e.isReel()) "Reels" else e.format
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SourceIcon(e.catalogSourceKey(), Modifier.size(16.dp), originUrl = e.url.takeIf(String::isNotBlank),
                             accessibilityLabel = e.sourceLabel())

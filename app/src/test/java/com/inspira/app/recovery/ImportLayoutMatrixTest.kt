@@ -40,10 +40,10 @@ class ImportLayoutMatrixTest(private val width: Int, private val scale: Float) {
                 }
             }
             compose.onNodeWithTag("paste-link").assertIsDisplayed()
-            compose.onNodeWithText("Выбрать файлы на устройстве").assertIsDisplayed()
-            compose.onNodeWithText("Собрать карусель из библиотеки").assertIsDisplayed()
+            compose.onNodeWithText("Выбрать файлы").assertIsDisplayed()
+            compose.onNodeWithText("Создать карусель").assertIsDisplayed()
             compose.onNodeWithTag("paste-link").performClick()
-            compose.onNodeWithText("Сохранить").assertIsDisplayed()
+            compose.onNodeWithText("Сохранить материал").assertIsDisplayed()
         }
     }
 

@@ -26,15 +26,20 @@ class ImportScreenTest {
     private val sample = "https://example.invalid/field-notes"
     private var saved = emptyList<String>()
 
-    private fun open(store: LibraryStore, share: Intent? = null, files: List<String> = emptyList()) {
+    private fun open(store: LibraryStore, share: Intent? = null, files: List<String> = emptyList(),
+        onOpenAiSettings: () -> Unit = {}, previewWait: (() -> Unit)? = null,
+        aiSender: (suspend (RecoveryAiConfig, String, org.json.JSONObject) -> String)? = null) {
         compose.setContent {
             RecoveryTheme {
                 AddMaterialSheet(share, null, store, listOf("Наука", "Путешествия"),
                     listOf("наблюдения", "полевые исследования"), TagAliases(), store.collections.value,
                     null, null, null, files, {}, {}, {}, {}, {},
                     { ids, _, _, _ -> saved = ids },
-                    previewLoader = { _, _ -> ImportPreview("example.invalid", "Статья", "Наблюдения в полевых условиях",
-                        "Лаборатория", "Как вести журнал наблюдений и организовать результаты исследования.") })
+                    previewLoader = { _, _ ->
+                        previewWait?.invoke()
+                        ImportPreview("example.invalid", "Статья", "Наблюдения в полевых условиях",
+                            "Лаборатория", "Как вести журнал наблюдений и организовать результаты исследования. #наблюдения")
+                    }, onOpenAiSettings = onOpenAiSettings, aiSender = aiSender)
             }
         }
     }
@@ -49,19 +54,22 @@ class ImportScreenTest {
         LibraryStore(context).use { store ->
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("URL", sample))
             open(store)
-            compose.onNodeWithText("Выбрать файлы на устройстве").assertIsDisplayed()
-            compose.onNodeWithText("Собрать карусель из библиотеки").assertIsDisplayed()
+            compose.onNodeWithText("Выбрать файлы").assertIsDisplayed()
+            compose.onNodeWithText("Создать карусель").assertIsDisplayed()
             capture("ADD-01-entry")
             compose.onNodeWithTag("paste-link").performClick()
-            compose.onNodeWithText("Выбрать файлы на устройстве").assertDoesNotExist()
+            compose.onNodeWithText("Выбрать файлы").assertDoesNotExist()
             compose.waitUntil(12_000) { compose.onAllNodesWithText("Наблюдения в полевых условиях").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Не выбраны", substring = true).assertExists()
             compose.onNodeWithText("AI недоступен", substring = true).assertExists()
-            compose.onNodeWithText("Сохранить").assertIsDisplayed()
+            compose.onNodeWithText("Сохранить материал").assertIsDisplayed()
             capture("ADD-03-quick")
-            compose.onNodeWithText("Сохранить").performClick()
+            compose.onNodeWithText("Сохранить материал").performClick()
             compose.waitUntil(12_000) { saved.isNotEmpty() }
-            assertEquals(sample, store.find(saved.single())?.url)
+            val entry = requireNotNull(store.find(saved.single()))
+            assertEquals(sample, entry.url)
+            assertEquals("Наблюдения в полевых условиях", entry.title)
+            assertEquals("fallback", entry.json.text("recoveryTitleOrigin"))
         }
     }
 
@@ -73,12 +81,18 @@ class ImportScreenTest {
             val b = store.createCollection("Архив")
             val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, sample)
             open(store, share)
-            compose.onNodeWithText("Скорректировать").performClick()
-            compose.onNodeWithText("Сохранить").assertIsDisplayed()
+            compose.waitUntil(12_000) { compose.onAllNodesWithText("Наблюдения в полевых условиях").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Дополнительные параметры").performClick()
+            compose.onNodeWithText("Сохранить материал").assertIsDisplayed()
+            compose.onNodeWithText("Название материала").performScrollTo().assertTextContains("Наблюдения в полевых условиях")
             capture("ADD-04-review-320dp")
+            compose.onNodeWithText("Название материала").performTextReplacement("Мой полевой дневник")
+            compose.onNodeWithText("К быстрому сохранению").performClick()
             compose.onNodeWithText("Тема").performScrollTo().performClick()
+            capture("ADD-04-topic-picker")
             compose.onNodeWithText("Наука").performScrollTo().performClick()
             compose.onNodeWithText("Коллекции").performScrollTo().performClick()
+            capture("ADD-04-collection-picker")
             compose.onNodeWithText("Работа").performScrollTo().performClick()
             compose.onNodeWithText("Архив").performScrollTo().performClick()
             compose.onNodeWithText("Готово").assertIsDisplayed().performClick()
@@ -87,10 +101,11 @@ class ImportScreenTest {
             compose.onNodeWithTag("tag-picker-input").assertTextContains("Полевой дневник наблюдений")
             capture("ADD-05-tags-320dp")
             compose.onNodeWithText("Готово").assertIsDisplayed().performClick()
-            compose.onNodeWithText("Сохранить").assertIsDisplayed().performClick()
+            compose.onNodeWithText("Сохранить материал").assertIsDisplayed().performClick()
             compose.waitUntil(12_000) { saved.isNotEmpty() }
             val id = saved.single()
             assertEquals("Наука", store.find(id)?.topic)
+            assertEquals("Мой полевой дневник", store.find(id)?.title)
             assertEquals(setOf(a, b), store.collectionsFor(id))
             assertEquals(listOf("Полевой дневник наблюдений"), store.find(id)?.tags)
         }
@@ -101,13 +116,13 @@ class ImportScreenTest {
             context.getSystemService(ClipboardManager::class.java).clearPrimaryClip()
             open(store)
             compose.onNodeWithTag("paste-link").performClick()
-            compose.onNodeWithText("Сохранить").assertIsNotEnabled()
+            compose.onNodeWithText("Сохранить материал").assertIsNotEnabled()
             capture("ADD-02-link")
-            compose.onNodeWithText("Вставить ссылку").performClick()
+            compose.onNodeWithText("Вставить").performClick()
             compose.onNodeWithText("В буфере обмена нет ссылки").assertExists()
             compose.onNodeWithText("Ссылка").performTextInput("сырой текст")
             compose.onNodeWithText("Введите полную ссылку", substring = true).assertExists()
-            compose.onNodeWithText("Сохранить").assertIsNotEnabled()
+            compose.onNodeWithText("Сохранить материал").assertIsNotEnabled()
         }
     }
     @Test fun localFilePreviewRetainsOriginalBytes() {
@@ -115,7 +130,7 @@ class ImportScreenTest {
             val photo = createPhoto("preview")
             try {
                 open(store, files = listOf(android.net.Uri.fromFile(photo).toString()))
-                compose.waitUntil(12_000) { compose.onAllNodesWithText("Сохранить").fetchSemanticsNodes().any {
+                compose.waitUntil(12_000) { compose.onAllNodesWithText("Сохранить материал").fetchSemanticsNodes().any {
                     !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
                 } }
                 compose.waitUntil(12_000) {
@@ -123,7 +138,7 @@ class ImportScreenTest {
                         compose.onAllNodesWithText("Предпросмотр недоступен").fetchSemanticsNodes().isNotEmpty()
                 }
                 capture("ADD-06-files")
-                compose.onNodeWithText("Сохранить").performClick()
+                compose.onNodeWithText("Сохранить материал").performClick()
                 compose.waitUntil(12_000) { saved.isNotEmpty() }
                 val asset = requireNotNull(store.find(saved.single())).attachments.single()
                 assertEquals(hash(photo), asset.text("sha256"))
@@ -166,6 +181,65 @@ class ImportScreenTest {
                 }
             } finally { first.delete(); second.delete() }
         }
+    }
+
+    @Test fun duplicateRemainsDistinctFromMetadataAndAi() {
+        LibraryStore(context).use { store ->
+            store.saveLinks(listOf(sample), importEdits = ImportEdits(title = "Ранее сохранённый материал"))
+            val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, sample)
+            open(store, share)
+            compose.waitUntil(12_000) { compose.onAllNodesWithText("Материал уже в библиотеке").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Открыть материал").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Сохранить материал").assertDoesNotExist()
+            capture("ADD-03-duplicate")
+        }
+    }
+
+    @Test fun statusesDistinguishPreviewLoadingAndModelSetup() {
+        LibraryStore(context).use { store ->
+            val preview = java.util.concurrent.CountDownLatch(1)
+            var settings = false
+            val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, sample)
+            try {
+                open(store, share, onOpenAiSettings = { settings = true },
+                    previewWait = { preview.await(10, java.util.concurrent.TimeUnit.SECONDS) })
+                compose.onNodeWithText("Получаем предпросмотр").assertExists()
+                capture("ADD-02-loading")
+                compose.onNodeWithText("Настройки AI").performScrollTo().performClick()
+                compose.runOnIdle { org.junit.Assert.assertTrue(settings) }
+            } finally { preview.countDown() }
+            compose.waitUntil(12_000) { compose.onAllNodesWithText("Предпросмотр получен").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("AI недоступен").assertExists()
+            compose.onNodeWithText("#наблюдения", substring = true).assertDoesNotExist()
+            capture("ADD-03-no-ai")
+        }
+    }
+
+    @Test fun confirmedTestProviderShowsResultAndManualTopicWins() {
+        val settings = RecoveryAiSettings(context)
+        val old = settings.config()
+        settings.save(RecoveryAiConfig(RecoveryAiProvider.Custom, "classifier", "https://example.com/v1/chat/completions"), "", false)
+        val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, sample)
+        try {
+            LibraryStore(context).use { store ->
+                var sends = 0
+                open(store, share, aiSender = { _, _, _ ->
+                    sends++
+                    """{"title":"Оптический эксперимент","topic":0,"collections":[],"tags":["оптика"]}"""
+                })
+                compose.waitUntil(12_000) { compose.onAllNodesWithText("Предложить с AI").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Предложить с AI").performScrollTo().performClick()
+                compose.onNodeWithText("Разрешить запрос").performClick()
+                compose.waitUntil(12_000) { compose.onAllNodesWithText("AI предложил тему и теги").fetchSemanticsNodes().isNotEmpty() }
+                capture("ADD-03-ai-fixture")
+                compose.onNodeWithText("Тема").performScrollTo().performClick()
+                compose.onNodeWithText("Путешествия").performScrollTo().performClick()
+                compose.onNodeWithText("Сохранить материал").performClick()
+                compose.waitUntil(12_000) { saved.isNotEmpty() }
+                assertEquals(1, sends)
+                assertEquals("Путешествия", store.find(saved.single())?.topic)
+            }
+        } finally { settings.save(old, "", false) }
     }
 
     private fun createPhoto(name: String): File {

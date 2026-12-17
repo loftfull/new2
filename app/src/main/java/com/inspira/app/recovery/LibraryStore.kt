@@ -145,6 +145,7 @@ internal data class LibraryEntry(val json: JSONObject) {
     val format get() = when {
         json.text("recoveryPartKind") in setOf("Текст", "Скан") -> json.text("recoveryPartKind")
         orderedSocialMedia.size > 1 -> "Карусель"
+        isReel() || expectsInstagramVideo() || youtubeVideoId(url) != null || isDirectVideoUrl(url) -> "Видео"
         xPostId(url) == null && !telegramLinkHost(runCatching { URI(url).host }.getOrNull()) &&
             web?.text("readableText")?.isNotBlank() == true -> "Статья"
         (web?.text("instagramKind") == "CAROUSEL" || json.optJSONObject("publication")?.text("kind") == "CAROUSEL") &&

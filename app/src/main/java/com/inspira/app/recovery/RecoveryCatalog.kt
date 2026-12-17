@@ -942,8 +942,7 @@ internal fun MaterialTile(
         else -> unavailableReelStatus.takeIf { missingReel }
     }
     val hasPreview = file != null || videoFile != null
-    val kind = if (missingReel) { if (file != null) "image" else "link" }
-        else if (reel || youtubeVideoId(entry.url) != null) "video" else when (entry.format) {
+    val kind = if (reel || youtubeVideoId(entry.url) != null) "video" else when (entry.format) {
         "Видео" -> "video"
         "Статья", "Документ", "Текст" -> "article"
         "Скан" -> "scan"
@@ -951,8 +950,7 @@ internal fun MaterialTile(
         "Карусель" -> "stack"
         else -> "link"
     }
-    val typeLabel = if (missingReel) { if (file != null) "Обложка" else "Ссылка" }
-        else if (reel) "Reels" else if (kind == "video") "Видео" else entry.format
+    val typeLabel = if (reel) "Reels" else entry.format
     val prefersVideoFrame = kind == "video" && videoFile != null
     val framing = cover?.let(entry::imageFraming)
     val previewRatio = if (feedView) 16f / 9f else if (compact) 1f else 5f / 4f
@@ -960,7 +958,7 @@ internal fun MaterialTile(
     val slideCount = if (entry.content.isNotEmpty()) visuals.count {
         it.text("mimeType").let { mime -> mime.startsWith("image/") || mime.startsWith("video/") }
     } else 0
-    val duration = videoTimeLabel(video, if (kind == "video") videoFile else null)
+    val duration = videoTimeLabel(video.takeIf { videoFile != null }, videoFile.takeIf { kind == "video" })
     val measure = if (kind == "stack" && slideCount > 0) slideCount.toString() else duration
     val measureDescription = if (kind == "stack" && slideCount > 0) {
         val noun = when {
@@ -1006,7 +1004,7 @@ internal fun MaterialTile(
             .background(HubPalette.Soft).testTag("material-preview-${entry.id}"), contentAlignment = Alignment.Center) {
             if (hasPreview) {
                 LocalPicture(file, entry.readerTitle,
-                    Modifier.fillMaxSize(), fit = instagramPosterOnly, target = 512, videoFile = videoFile,
+                    Modifier.fillMaxSize(), fit = instagramPosterOnly || missingReel, target = 512, videoFile = videoFile,
                     preferVideoFrame = kind == "video",
                     catalogCover = coverKey, coverShape = previewShape,
                     onPictureReady = if (motion != null && coverKey != null) ({ previewBitmap = it }) else null,

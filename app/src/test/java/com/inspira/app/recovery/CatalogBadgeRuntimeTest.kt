@@ -239,7 +239,7 @@ class CatalogBadgeRuntimeTest {
         compose.setContent { Box(Modifier.width(164.dp)) { MaterialTile(state.value, store, 2) {} } }
         compose.onNodeWithTag("material-status-missing-reel", useUnmergedTree = true).assertTextEquals("Видео не загружено")
         compose.onNodeWithTag("material-cover-kind-missing-reel", useUnmergedTree = true)
-            .assertContentDescriptionEquals("Тип публикации: Обложка")
+            .assertContentDescriptionEquals("Тип публикации: Reels")
         compose.onNodeWithTag("material-cover-measure-missing-reel", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
         for ((stored, label) in listOf("FAILED" to "Ошибка загрузки", "CANCELLED" to "Загрузка отменена")) {

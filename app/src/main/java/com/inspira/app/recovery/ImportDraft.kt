@@ -19,9 +19,13 @@ internal data class ImportEdits(
     val modelTitle: Boolean = false,
     val knownTopics: Set<String>? = null,
     val backgroundAi: ImportAiApproval? = null,
+    val previewTitle: String = "",
 ) {
     fun apply(record: JSONObject) {
         if (title.isNotBlank()) record.put("title", title.trim().take(140)).put("recoveryTitleOrigin", if (modelTitle) "import-ai" else "user")
+        else if (previewTitle.isNotBlank() && record.text("recoveryTitleOrigin") == "fallback") {
+            record.put("title", previewTitle.trim().take(140))
+        }
         if (note.isNotBlank()) record.put("note", note.trim().take(32_000))
         if (tagsEdited) record.put("recoveryTagsEdited", true)
         if (semanticTagsOnly) record.put("recoveryImportSemanticTagsOnly", true)

@@ -50,8 +50,8 @@ class RecoveryShareLifecycleTest {
         compose.onNodeWithContentDescription("Добавить").performClick()
         compose.onNodeWithTag("paste-link").performClick()
         compose.onNodeWithText("Ссылка").performTextReplacement(url)
-        compose.onNodeWithText("Коллекции · Маршруты", substring = true).assertExists()
-        compose.onNodeWithText("Сохранить").performClick()
+        compose.onNodeWithText("Маршруты", substring = true).assertExists()
+        compose.onNodeWithText("Сохранить материал").performClick()
         compose.waitUntil(20_000) {
             store.entries.value.firstOrNull { it.url == url }?.id?.let { id in store.collectionsFor(it) } == true
         }
@@ -62,7 +62,7 @@ class RecoveryShareLifecycleTest {
         compose.waitUntil(15000){compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty()}
         compose.activityRule.scenario.onActivity { it.startActivity(Intent(it,MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,"https://example.invalid/recovery-lifecycle")) }
         compose.onNodeWithText("Добавить материал").assertExists()
-        compose.onNodeWithText("Сохранить").performClick()
+        compose.onNodeWithText("Сохранить материал").performClick()
         compose.waitUntil(15000){compose.onAllNodesWithText("Добавить материал").fetchSemanticsNodes().isEmpty()}
         val store = LibraryStore.get(InstrumentationRegistry.getInstrumentation().targetContext)
         assertTrue(store.entries.value.any { it.url == "https://example.invalid/recovery-lifecycle" })
@@ -96,7 +96,7 @@ class RecoveryShareLifecycleTest {
             compose.waitUntil(15000) {
                 compose.onAllNodesWithText("Передано файлов: 2").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Сохранить").performClick()
+            compose.onNodeWithText("Сохранить материал").performClick()
             compose.waitUntil(30000) {
                 store.entries.value.any { it.title.startsWith(prefix) } ||
                     compose.onAllNodesWithText("Результат операции").fetchSemanticsNodes().isNotEmpty()
@@ -126,7 +126,7 @@ class RecoveryShareLifecycleTest {
             compose.onNodeWithText("Название, тема, теги и заметка").performClick()
             compose.onNodeWithText("Название").performTextReplacement("Новый заголовок")
             compose.onNodeWithText("Моя заметка").performTextInput("Заметка аквамарин")
-            compose.onNodeWithText("Сохранить").performClick()
+            compose.onNodeWithText("Сохранить материал").performClick()
             compose.waitUntil(10000) { store.find(id)?.note == "Заметка аквамарин" }
             assertEquals("Новый заголовок", store.find(id)?.title)
             assertTrue(id in store.search("аквамар"))
