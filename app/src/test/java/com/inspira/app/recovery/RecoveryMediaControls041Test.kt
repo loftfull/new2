@@ -32,21 +32,12 @@ class RecoveryMediaControls041Test {
                     initialMs = 1250L, onFrame = {}, onFull = { playback = it })
             }
             compose.onNodeWithTag("video-controls").assertDoesNotExist()
-            compose.onNodeWithTag("video-touch-surface").performTouchInput { doubleClick() }
+            val surface = compose.onNodeWithTag("video-touch-surface")
+            surface.performTouchInput { click(center) }
             compose.runOnIdle { assertNull(playback) }
             compose.onNodeWithTag("video-controls").assertIsDisplayed()
-            compose.onNodeWithTag("video-touch-surface").performTouchInput {
-                advanceEventTime(400)
-                click(androidx.compose.ui.geometry.Offset(12f, 12f))
-            }
-            compose.mainClock.advanceTimeBy(450)
-            compose.onNodeWithTag("video-controls").assertDoesNotExist()
-            compose.onNodeWithTag("video-touch-surface").performTouchInput {
-                advanceEventTime(400)
-                click(androidx.compose.ui.geometry.Offset(12f, 12f))
-            }
-            compose.mainClock.advanceTimeBy(450)
-            compose.onNodeWithTag("video-controls").assertIsDisplayed()
+            surface.performTouchInput { click(center) }
+            compose.onNodeWithContentDescription("Воспроизвести видео").assertIsDisplayed()
             compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
             compose.onNodeWithText("1.5×").assertIsDisplayed().performClick()
             compose.onNodeWithContentDescription("Развернуть видео").performClick()

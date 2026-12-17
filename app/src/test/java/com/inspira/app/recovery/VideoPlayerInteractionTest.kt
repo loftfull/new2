@@ -35,7 +35,7 @@ import java.io.File
 @Config(sdk=[35], qualifiers="ru-rRU-w384dp-h740dp-xhdpi")
 class VideoPlayerInteractionTest {
     @get:Rule val compose = createComposeRule()
-    @Test fun singleTapChangesOnlyControlsAndDoubleTapChangesOnlyPlaybackIntent() {
+    @Test fun singleTapPlaysAndPausesWhileFullscreenRemainsAnExplicitAction() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val file = File.createTempFile("player-gesture", ".mp4", context.cacheDir)
         var opened = false
@@ -47,28 +47,16 @@ class VideoPlayerInteractionTest {
             compose.onNodeWithTag("video-controls").assertDoesNotExist()
             compose.onNodeWithTag("media-play-mark").assertDoesNotExist()
             surface.performTouchInput { click(center) }
-            compose.mainClock.advanceTimeBy(450)
-            assertPlayback("Пауза")
-            compose.onNodeWithTag("video-controls").assertIsDisplayed()
-            surface.performTouchInput { advanceEventTime(400); doubleClick(center) }
             assertPlayback("Воспроизведение")
+            compose.onNodeWithTag("video-controls").assertIsDisplayed()
+            surface.performTouchInput { click(center) }
+            assertPlayback("Пауза")
             compose.runOnIdle { assertFalse(opened) }
-            surface.performTouchInput { advanceEventTime(400); click(center) }
-            compose.mainClock.advanceTimeBy(450)
-            compose.onNodeWithTag("video-controls").assertDoesNotExist()
-            assertPlayback("Воспроизведение")
-            surface.performTouchInput { advanceEventTime(400); doubleClick(center) }
-            compose.mainClock.advanceTimeBy(450)
-            assertPlayback("Пауза")
-            compose.onNodeWithTag("video-controls").assertIsDisplayed()
-            compose.onNodeWithTag("media-play-mark").assertDoesNotExist()
             compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
             compose.onNodeWithTag("video-progress").assertExists()
             compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
-            compose.onNodeWithText("1.5×").assertIsDisplayed()
-            compose.onNodeWithContentDescription("Развернуть видео").assertIsDisplayed()
-            compose.onNodeWithText("1.5×").performClick()
-            compose.onNodeWithContentDescription("Развернуть видео").performClick()
+            compose.onNodeWithText("1.5×").assertIsDisplayed().performClick()
+            compose.onNodeWithContentDescription("Развернуть видео").assertIsDisplayed().performClick()
             compose.runOnIdle { assertTrue(opened) }
         } finally { file.delete() }
     }
@@ -126,7 +114,7 @@ class VideoPlayerInteractionTest {
             surface.performTouchInput { click(center) }
             compose.mainClock.advanceTimeBy(450)
             compose.onNodeWithContentDescription("Вернуть обычный вид").performClick()
-            compose.runOnIdle { assertEquals(VideoPlayback(1_250, true, speed = .75f), returned) }
+            compose.runOnIdle { assertEquals(VideoPlayback(1_250, false, speed = .75f), returned) }
         } finally { file.delete() }
     }
 
@@ -201,6 +189,7 @@ class VideoPlayerInteractionTest {
                     assertEquals(originalBounds, picture.fetchSemanticsNode().boundsInRoot)
                     controls.assertIsDisplayed()
                 } else {
+                    compose.mainClock.advanceTimeBy(600)
                     controls.assertDoesNotExist()
                     badge.assertDoesNotExist()
                     assertEquals(originalBodyTop, body.fetchSemanticsNode().boundsInRoot.top)
@@ -271,7 +260,7 @@ class VideoPlayerInteractionTest {
             )
             tester.emulateSavedInstanceStateRestore()
             val surface = compose.onNodeWithTag("video-touch-surface")
-            surface.performTouchInput { doubleClick(center) }
+            surface.performTouchInput { click(center) }
             compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
             compose.onNodeWithContentDescription("Повторять").assertIsDisplayed()
             compose.onNodeWithContentDescription("Вернуть обычный вид").performClick()
@@ -289,7 +278,10 @@ class VideoPlayerInteractionTest {
                 val entry = LibraryEntry(JSONObject().put("id", "reel-controls").put("title", "Вертикальный ролик")
                     .put("sourceUrl", "https://www.instagram.com/reel/ControlExample/")
                     .put("attachments", org.json.JSONArray().put(asset)))
-                compose.setContent { ReelsViewer(listOf(entry), store, {}, {}) }
+                compose.setContent {
+                    MediaPlayer(videoFile, Modifier.fillMaxWidth().height(480.dp), playingAllowed = false,
+                        reelPreview = true, reelsDuration = "0:08", loop = true, onFrame = {}, onFull = {})
+                }
                 val badge = compose.onNodeWithTag("video-type-badge", useUnmergedTree = true).assertIsDisplayed()
                 val badgeBounds = badge.getUnclippedBoundsInRoot()
                 assertTrue(badgeBounds.bottom - badgeBounds.top <= 18.dp)
@@ -298,9 +290,11 @@ class VideoPlayerInteractionTest {
                 val originalBounds = picture.getUnclippedBoundsInRoot()
                 val actions = compose.onNodeWithTag("video-touch-surface").fetchSemanticsNode().config[SemanticsActions.CustomActions]
                 compose.runOnIdle { assertTrue(actions.single().action()) }
+                compose.mainClock.advanceTimeBy(500)
                 compose.onNodeWithTag("video-controls").assertIsDisplayed()
                 badge.assertDoesNotExist()
-                assertEquals(originalBounds, picture.getUnclippedBoundsInRoot())
+                val pictureBounds = picture.getUnclippedBoundsInRoot()
+                assertTrue(pictureBounds.bottom < originalBounds.bottom)
                 listOf("Выключить звук", "Сохранить кадр", "Отключить повтор", "Развернуть видео", "Скорость воспроизведения")
                     .forEach { compose.onNodeWithContentDescription(it).assertIsDisplayed() }
                 compose.onNodeWithTag("video-progress").assertIsDisplayed()

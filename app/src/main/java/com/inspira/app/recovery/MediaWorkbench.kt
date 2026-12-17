@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -86,6 +87,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
     onPlaybackEnd: ((JSONObject, VideoPlayback) -> Unit)? = null,
     animateCatalogCover: Boolean = false,
+    viewportHeight: Dp? = null,
 ) {
     if (assets.isEmpty()) return
     val initialPage = assets.indexOfFirst { it.text("id") == initialAssetId }.coerceAtLeast(0)
@@ -114,7 +116,11 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     val imageRatio = if (portrait != null) 4f / 5f else rememberPhotoRatio(representative, store.localFile(representative))
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val height = detailMediaHeight(maxWidth, maxHeight, entry, representative, imageRatio)
+            val naturalHeight = detailMediaHeight(maxWidth, maxHeight, entry, representative, imageRatio)
+            val videoViewport = viewportHeight ?: this.maxHeight.takeIf { it.value.isFinite() }
+            val height = if (representative.text("mimeType").startsWith("video/") && videoViewport != null) {
+                minOf(naturalHeight, videoViewport)
+            } else naturalHeight
             val frameRatio = maxWidth.value / height.value
             HorizontalPager(pager, Modifier.fillMaxWidth()
                 .heightIn(min = height).clip(RoundedCornerShape(14.dp))
@@ -144,7 +150,8 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                             val positionKey = videoPlaybackKey(entry.id, asset)
                             val resume = resumedPlayback[positionKey]
                             MediaPlayer(file, Modifier.fillMaxWidth(), playingAllowed = active && !pager.isScrollInProgress,
-                                inlinePictureHeight = height,
+                                inlinePictureHeight = minOf(height, videoViewport ?: height),
+                                inlineViewportHeight = videoViewport,
                                 onZoom = { videoZoom = it },
                                 initialMs = (playbackPositions ?: videoPositions)[positionKey] ?: 0L,
                                 onPosition = {
