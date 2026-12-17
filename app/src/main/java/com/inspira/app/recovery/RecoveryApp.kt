@@ -760,7 +760,7 @@ private fun RecoveryLibrary(
                                 shared, this@AnimatedContent, animatedMaterial?.id, coverPreview)) {
                                 when (destination) {
                                     CatalogHomeScreen -> CatalogScreen()
-                                    is CatalogMaterialScreen -> DetailScreen(destination.id, destination.ids, foreground)
+                                    is CatalogMaterialScreen -> DetailScreen(destination.id, destination.ids, foreground && !overlayOpen)
                                     OtherLibraryScreen -> Unit
                                 }
                             }
@@ -771,7 +771,7 @@ private fun RecoveryLibrary(
                             else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
                                 RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openAiMaterial)
                             }
-                            else if (selected != null) DetailScreen(selected!!, detailIds, foreground = true)
+                            else if (selected != null) DetailScreen(selected!!, detailIds, foreground = !overlayOpen)
                             else if (reelsOpen) {
                                 val entries = remember(reelsIds, materialById) { reelsIds.mapNotNull(materialById::get) }
                                 var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }

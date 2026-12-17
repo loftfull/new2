@@ -137,6 +137,74 @@ class MediaAndCalendarRuntimeTest {
         }
     }
 
+    @Test fun unavailableFullscreenAttachmentHasAnExplicitReturnAction() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        LibraryStore(context).use { store ->
+            val video = org.json.JSONObject().put("id", "missing-video").put("mimeType", "video/mp4")
+                .put("role", "CONTENT").put("sha256", "4".repeat(64))
+            val material = LibraryEntry(org.json.JSONObject().put("id", "missing-asset").put("title", "Видео")
+                .put("attachments", org.json.JSONArray().put(video)))
+            var dismissed = false
+            compose.setContent { RecoveryTheme {
+                FullMedia(material, store, "missing-video", { dismissed = true }, { _, _ -> })
+            } }
+            compose.onNodeWithText("Медиафайл недоступен").assertIsDisplayed()
+            compose.onNodeWithText("Вернуться").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertTrue(dismissed) }
+        }
+    }
+
+    @Test fun readerOffersNoLocalActionsForMissingDocumentsAndEmbeddedVideo() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        LibraryStore(context).use { store ->
+            val document = org.json.JSONObject().put("id", "missing-pdf").put("mimeType", "application/pdf")
+                .put("displayName", "Недоступный документ.pdf").put("role", "CONTENT").put("sha256", "5".repeat(64))
+            val video = org.json.JSONObject().put("id", "empty-clip").put("mimeType", "video/mp4")
+                .put("role", "CONTENT").put("sha256", "7".repeat(64))
+            val empty = store.mediaRoot.resolve(video.text("sha256"))
+            empty.writeBytes(byteArrayOf())
+            val web = org.json.JSONObject().put("readableText", "Текст статьи")
+                .put("readerBlocks", org.json.JSONArray().put(org.json.JSONObject().put("kind", "VIDEO")
+                    .put("attachmentId", "empty-clip").put("videoOriginUrl", "https://example.org/clip.mp4")))
+            val entry = LibraryEntry(org.json.JSONObject().put("id", "reader-missing-media").put("title", "Статья с вложениями")
+                .put("sourceUrl", "https://example.org/article").put("webPublication", web)
+                .put("attachments", org.json.JSONArray().put(document).put(video)))
+            try {
+                compose.setContent { RecoveryTheme {
+                    RecoveryDetail(listOf(entry), entry.id, store, {}, {}, {}, {}, {}, {}, {})
+                } }
+                val reader = compose.onNodeWithTag("post-reader-${entry.id}")
+                reader.performScrollToNode(hasText("Файл недоступен на устройстве"))
+                compose.onNodeWithContentDescription("Открыть файл").assertDoesNotExist()
+                reader.performScrollToNode(hasText("Видео не загружено"))
+                compose.onNodeWithText("Смотреть в источнике").assertHasClickAction()
+                compose.onNodeWithText("Воспроизвести сохранённое видео").assertDoesNotExist()
+                compose.onRoot().captureRoboImage("recovery-reader-missing-media.png")
+            } finally { empty.delete() }
+        }
+    }
+
+    @Test fun importDefaultsNeverOfferAutomaticTopicWhenLocalRulesAreDisabled() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val project = "0627ec48-7ed9-4470-9dbb-743c7a21289b"
+        val settings = ImportPreferences(context, project)
+        settings.save(ImportPolicy(classifyLocally = false))
+        compose.setContent { RecoveryTheme {
+            ImportSettingsSheet(project, listOf("Бизнес", "Наука"), emptyList()) {}
+        } }
+        compose.onNodeWithText("Входящие").assertExists()
+        compose.onNodeWithText("Тема по умолчанию").performScrollTo().performClick()
+        compose.onNodeWithText("Автоматически").assertDoesNotExist()
+        val search = compose.onNodeWithContentDescription("Поиск темы")
+        search.performTextInput("Наука")
+        compose.onNodeWithText("Бизнес").assertDoesNotExist()
+        compose.onNodeWithText("Наука").performScrollTo().performClick()
+        compose.onNodeWithText("Импорт материалов").assertIsDisplayed()
+        assertEquals("Наука", settings.read().defaultTopic)
+        assertTrue(!settings.read().classifyLocally)
+        compose.onRoot().captureRoboImage("recovery-import-preferences.png")
+    }
+
     @Test fun fullscreenToolbarSavesSharesScansAndChangesBackground() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val store = LibraryStore.get(context)

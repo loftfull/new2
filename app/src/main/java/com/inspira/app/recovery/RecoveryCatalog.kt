@@ -678,38 +678,36 @@ private fun SourceButtonFace(
     onShape: (SourceIconShape) -> Unit, onSelect: (SourceDisplayMode) -> Unit,
 ) {
     RecoverySheet(onDismiss = onClose, containerColor = HubPalette.Background) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = HubDimensions.PagePadding)) {
             RecoverySheetHeader("Настройки источников", "Закрыть настройки источников", onClose)
-            Text("Вид строки источников", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            SourceDisplayMode.entries.forEach { option ->
-                val choose = { onSelect(option) }
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
-                    .clickable(role = Role.RadioButton, onClick = choose)
-                    .semantics { selected = mode == option }.testTag("source-mode-${option.name}"),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = mode == option, onClick = choose)
-                    Text(option.label, fontSize = 14.sp)
-                }
-            }
-            Text("Форма значков", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SourceIconShape.entries.forEach { option ->
-                    Column(Modifier.weight(1f).heightIn(min = 60.dp).clip(RoundedCornerShape(10.dp))
-                        .background(if (iconShape == option) HubPalette.Soft else HubPalette.Surface)
-                        .selectable(iconShape == option, role = Role.RadioButton) { onShape(option) }
-                        .testTag("source-shape-${option.name}").padding(6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
-                        SourceIcon("Instagram", Modifier.size(HubDimensions.CatalogSourceBadge), monochrome = false, shape = option)
-                        Text(option.label, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            color = if (iconShape == option) HubPalette.Accent else HubPalette.Ink, fontSize = 12.sp)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                .padding(vertical = HubDimensions.ItemGap), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Вид строки источников", style = HubType.CardTitle)
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SourceDisplayMode.entries.forEach { option ->
+                        HubSelectionRow(option.label, mode == option, onClick = { onSelect(option) },
+                            modifier = Modifier.testTag("source-mode-${option.name}"))
                     }
                 }
+                Text("Форма значков", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SourceIconShape.entries.forEach { option ->
+                        Column(Modifier.weight(1f).heightIn(min = 60.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if (iconShape == option) HubPalette.Soft else HubPalette.Surface)
+                            .selectable(iconShape == option, role = Role.RadioButton) { onShape(option) }
+                            .testTag("source-shape-${option.name}").padding(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+                            SourceIcon("Instagram", Modifier.size(HubDimensions.CatalogSourceBadge), monochrome = false, shape = option)
+                            Text(option.label, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                color = if (iconShape == option) HubPalette.Accent else HubPalette.Ink, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Text("Сайты и файлы всегда находятся в конце. Название значка можно увидеть удержанием.",
+                    color = HubPalette.Muted, fontSize = 12.sp, lineHeight = 17.sp)
+                Spacer(Modifier.height(8.dp))
             }
-            Text("Сайты и файлы всегда находятся в конце. Название значка можно увидеть удержанием.",
-                color = HubPalette.Muted, fontSize = 12.sp, lineHeight = 17.sp)
-            Spacer(Modifier.height(8.dp))
         }
     }
 }

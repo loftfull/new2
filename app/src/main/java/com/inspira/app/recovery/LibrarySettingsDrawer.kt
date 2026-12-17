@@ -84,9 +84,7 @@ internal fun LibrarySettingsDrawer(
         drawerContentColor = HubPalette.Ink,
     ) {
         if (state.isOpen || state.targetValue == DrawerValue.Open) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Настройки", Modifier.weight(1f).semantics { heading() },
-                    fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            HubPageHeader("Настройки", Modifier.padding(start = 20.dp, end = HubDimensions.ItemGap)) {
                 HubIcon("close", "Закрыть настройки", onClose)
             }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())

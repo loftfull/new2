@@ -13,7 +13,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -36,13 +35,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -993,6 +992,10 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
     }
 }
 
+internal fun LibraryStore.playableLocalMedia(asset: JSONObject): File? =
+    if (asset.text("mimeType").startsWith("video/")) usableVideoFile(asset)
+    else localFile(asset)?.takeIf { it.length() > 0L }
+
 @Composable internal fun FullMedia(
     entry: LibraryEntry, store: LibraryStore, requestedId: String?, onDismiss: () -> Unit,
     onFrame: (JSONObject, Long) -> Unit, initialMs: Long = 0,
@@ -1010,13 +1013,16 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
     onPlaybackReturn: ((JSONObject, VideoPlayback) -> Unit)? = null,
     resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
 ) {
-    val assets = remember(entry, requestedId) {
-        galleryAssets(entry, requestedId).filter {
-            if (it.text("mimeType").startsWith("video/")) store.usableVideoFile(it) != null
-            else store.localFile(it) != null
-        }
+    val assets = remember(entry, requestedId, store) {
+        galleryAssets(entry, requestedId).filter { store.playableLocalMedia(it) != null }
     }
-    if(assets.isEmpty())return
+    if (assets.isEmpty()) {
+        PostActionSheet("Просмотр материала", onDismiss) {
+            HubScreenState("info", "Медиафайл недоступен", detail = "Вернитесь к материалу, чтобы проверить источник.")
+            HubPrimaryButton("Вернуться", onDismiss)
+        }
+        return
+    }
     // Keep the window stable and retain each material's slide/position during vertical browsing.
     val slideByEntry = remember { mutableMapOf<String, Int>() }
     val pager = key(entry.id, requestedId) {
@@ -1039,6 +1045,8 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
         mutableStateOf(resume?.playing == false)
     }
     var backgrounds by remember { mutableStateOf(false) }
+    var photoBarHeight by remember { mutableIntStateOf(0) }
+    var photoTopHeight by remember { mutableIntStateOf(0) }
     var zoom by remember(selected.text("id")) { mutableFloatStateOf(1f) }
     val gestureZoom by rememberUpdatedState(zoom)
     val positions = remember { mutableMapOf(initialKey to firstPosition) }
@@ -1187,7 +1195,7 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
                 modifier = Modifier.fillMaxSize().graphicsLayer { translationY = arrival.value * density + dragOffset },
                 key = { assets.getOrNull(it)?.text("id") ?: it }) { index ->
                 val a = assets.getOrNull(index) ?: return@HorizontalPager
-                val file = store.localFile(a)
+                val file = store.playableLocalMedia(a)
                 val assetId = a.text("id")
                 val isVideo = a.text("mimeType").startsWith("video/")
                 if (isVideo && file != null && index == pager.settledPage) {
@@ -1218,7 +1226,10 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
                             onTouchBounds = { videoTouchBounds = it })
                     }
                 } else if (!isVideo && file != null) {
-                    Box(Modifier.fillMaxSize().padding(vertical = 48.dp)) {
+                    val photoDensity = androidx.compose.ui.platform.LocalDensity.current
+                    val top = if (controls && !video) with(photoDensity) { photoTopHeight.toDp() } else 0.dp
+                    val bottom = if (controls && !video) with(photoDensity) { photoBarHeight.toDp() } else 0.dp
+                    Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
                         FullscreenPhoto(file, entry.readerTitle, index == pager.settledPage, togglePhotoChrome) { zoom = it }
                     }
                 } else {
@@ -1229,34 +1240,41 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
             }
             if (!video) {
                 for ((position, tag) in listOf(Alignment.TopCenter to "top-gap", Alignment.BottomCenter to "bottom-gap")) {
-                    Box(Modifier.align(position).fillMaxWidth().height(48.dp).testTag(tag).clickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                        onClickLabel = if (controls) "Скрыть инструменты фото" else "Показать инструменты фото",
-                        role = Role.Button, onClick = togglePhotoChrome,
-                    ))
+                    Box(Modifier.align(position).fillMaxWidth().height(HubDimensions.TouchTarget).testTag(tag)
+                        .semantics {
+                            onClick(if (controls) "Скрыть инструменты фото" else "Показать инструменты фото") {
+                                togglePhotoChrome()
+                                true
+                            }
+                        })
                 }
             }
             if (controls && !video) {
-                Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(end = 8.dp)) {
-                    HubIcon("close", "Закрыть", ::closeViewer, color = mediaBackdrop.ink)
-                }
-                Box(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 8.dp)) {
-                    HubIcon("tune", "Фон просмотра", { backgrounds = true }, color = mediaBackdrop.ink)
-                    DropdownMenu(backgrounds, { backgrounds = false }, containerColor = HubPalette.Surface) {
-                        BackgroundOptions(background) { selectBackground(it); backgrounds = false }
+                Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .onSizeChanged { photoTopHeight = it.height }
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                    .padding(horizontal = HubDimensions.ItemGap), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Box {
+                        HubIcon("tune", "Фон просмотра", { backgrounds = true }, color = mediaBackdrop.ink)
+                        DropdownMenu(backgrounds, { backgrounds = false }, containerColor = HubPalette.Surface) {
+                            BackgroundOptions(background) { selectBackground(it); backgrounds = false }
+                        }
                     }
+                    HubIcon("close", "Закрыть", ::closeViewer, color = mediaBackdrop.ink)
                 }
             }
             if (!video) AnimatedVisibility(controls, Modifier.align(Alignment.BottomCenter),
                 enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
                 exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut()) {
-                Surface(color = HubPalette.Surface, tonalElevation = 0.dp) {
-                    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                Surface(Modifier.onSizeChanged { photoBarHeight = it.height },
+                    color = HubPalette.Surface, tonalElevation = 0.dp) {
+                    Column(Modifier.fillMaxWidth().windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
                         CarouselPhotoOriginLabel(selected, Modifier.align(Alignment.CenterHorizontally))
                         if (assets.size > 1) Text("${pager.settledPage + 1} / ${assets.size}",
-                            Modifier.align(Alignment.CenterHorizontally), color = HubPalette.Muted, fontSize = 12.sp)
-                        Row(Modifier.fillMaxWidth().height(56.dp).testTag("photo-controls"),
-                            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                            Modifier.align(Alignment.CenterHorizontally), color = HubPalette.Muted, style = HubType.Metadata)
+                        FlowRow(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("photo-controls"),
+                            horizontalArrangement = Arrangement.SpaceEvenly, itemVerticalAlignment = Alignment.CenterVertically) {
                             HubIcon("edit", "Редактировать фото", { onEdit(selected) })
                             HubIcon("scan", "Сканировать фото", { onScan(selected) })
                             HubIcon("folder", "Только это фото в коллекцию", { onCollect(selected) })

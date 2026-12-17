@@ -6,7 +6,7 @@ import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,13 +72,10 @@ internal fun MaterialNoteSheet(entry: LibraryEntry, saving: Boolean, onDismiss: 
             RecoverySheetHeader("Заметка", "Закрыть заметку", onDismiss, saving)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().testTag("material-note"),
-                    enabled = !saving, label = { Text("Моя заметка") }, minLines = 3, maxLines = 7)
+                    enabled = !saving, label = { Text("Моя заметка") }, minLines = 3, maxLines = 7, shape = RoundedCornerShape(HubDimensions.FieldRadius))
                 MaterialNoteActions(note, { note = it }, enabled = !saving)
             }
-            Button(enabled = !saving, onClick = { onSave(note) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp)) {
-                Text("Сохранить")
-            }
+            HubPrimaryButton("Сохранить", { onSave(note) }, Modifier.padding(vertical = 6.dp), busy = saving)
         }
     }
 }
@@ -98,12 +95,10 @@ internal fun MaterialTagSheet(
             TagPicker(tags, { tags = it }, input, { input = it.take(400) }, suggestions, aliases, !saving,
                 modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 editing = editing, onEdit = { editing = it })
-            Button(onClick = {
+            HubPrimaryButton("Сохранить теги", onClick = {
                 onSave(alphabeticalTags(applyTagInput(tags, input, editing, suggestions, aliases)))
-            }, enabled = !saving && (input == editing || tagInputCanSave(input)),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp)) {
-                Text("Сохранить теги")
-            }
+            }, modifier = Modifier.padding(vertical = 6.dp), busy = saving,
+                enabled = input == editing || tagInputCanSave(input))
         }
     }
 }

@@ -42,54 +42,82 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
     val context = LocalContext.current
     val preferences = remember(context, projectId) { ImportPreferences(context, projectId) }
     var policy by remember(preferences) { mutableStateOf(preferences.read()) }
-    var destination by remember { mutableStateOf<String?>(null) }
+    var destination by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val manualCollections = remember(collections) { collections.filter { it.settings.rule == null } }
+    val collectionsById = remember(collections) { collections.associateBy(LibraryCollection::id) }
+    val defaultTopic = policy.defaultTopic?.takeIf { it == "Без темы" || it in topics }
     fun update(next: ImportPolicy) { policy = next; preferences.save(next) }
-    RecoverySheet(onDismiss = onClose, containerColor = HubPalette.Background) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            RecoverySheetHeader("Импорт материалов", "Закрыть настройки импорта", onClose)
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ImportPreference("Предпросмотр ссылок", "Загружать доступные метаданные перед сохранением.",
-                    policy.preview) { update(policy.copy(preview = it)) }
-                ImportPreference("Автоматическая тема", "Определять тему по локальным правилам. При сомнении материал остаётся во «Входящих».",
-                    policy.classifyLocally) { update(policy.copy(classifyLocally = it)) }
-                ImportPreference("Автоматические теги", "Добавлять смысловые теги из доступных данных публикации.",
-                    policy.autoTags) { update(policy.copy(autoTags = it)) }
-                ImportActionRow("folder", "Тема по умолчанию", policy.defaultTopic?.let { if (it == "Без темы") "Входящие" else it } ?: "Автоматически") {
-                    destination = "topic".takeUnless { destination == it }
-                }
-                if (destination == "topic") {
-                    ImportActionRow("star", "Автоматически", selected = policy.defaultTopic == null) {
-                        update(policy.copy(defaultTopic = null)); destination = null
-                    }
-                    ImportActionRow("folder", "Входящие", selected = policy.defaultTopic == "Без темы") {
-                        update(policy.copy(defaultTopic = "Без темы")); destination = null
-                    }
-                    topics.forEach { topic ->
-                        ImportActionRow("folder", topic, selected = policy.defaultTopic == topic) {
-                            update(policy.copy(defaultTopic = topic)); destination = null
+    fun changeDestination(value: String?) { destination = value; query = "" }
+    val settingsScroll = rememberScrollState()
+    val close = { if (destination == null) onClose() else changeDestination(null) }
+    RecoverySheet(onDismiss = close, containerColor = HubPalette.Background, nestedPage = destination ?: "settings") {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = HubDimensions.PagePadding)) {
+            val page = destination
+            RecoverySheetHeader(when (page) {
+                "topic" -> "Тема по умолчанию"
+                "collection" -> "Коллекция по умолчанию"
+                else -> "Импорт материалов"
+            }, if (page == null) "Закрыть настройки импорта" else "Назад к настройкам импорта", close)
+            val pageScroll = if (page == null) settingsScroll else key(page) { rememberScrollState() }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(pageScroll).padding(vertical = HubDimensions.ItemGap),
+                verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                when (page) {
+                    "topic" -> {
+                        HubSearchField(query, { query = it.take(100) }, "Поиск темы")
+                        if (query.isBlank()) {
+                            if (policy.classifyLocally) HubSelectionRow("Автоматически", defaultTopic == null,
+                                onClick = { update(policy.copy(defaultTopic = null)); changeDestination(null) },
+                                supporting = "Локальные правила", leading = { Glyph("star", HubPalette.Accent, 24.dp) })
+                            HubTopicRow("Без темы", defaultTopic == "Без темы" || defaultTopic == null && !policy.classifyLocally,
+                                onClick = { update(policy.copy(defaultTopic = "Без темы")); changeDestination(null) })
                         }
-                    }
-                }
-                ImportActionRow("stack", "Коллекция по умолчанию", manualCollections.firstOrNull { it.id == policy.defaultCollection }?.name
-                    ?: "Не выбрана") {
-                    destination = "collection".takeUnless { destination == it }
-                }
-                if (destination == "collection") {
-                    ImportActionRow("close", "Не назначать", selected = policy.defaultCollection == null) {
-                        update(policy.copy(defaultCollection = null)); destination = null
-                    }
-                    manualCollections.forEach { item ->
-                        ImportActionRow("folder", item.name, selected = policy.defaultCollection == item.id) {
-                            update(policy.copy(defaultCollection = item.id)); destination = null
+                        val matching = topics.filter { it != "Без темы" && it.contains(query.trim(), true) }
+                        matching.forEach { topic ->
+                            HubTopicRow(topic, defaultTopic == topic, onClick = {
+                                update(policy.copy(defaultTopic = topic)); changeDestination(null)
+                            })
                         }
+                        if (query.isNotBlank() && matching.isEmpty()) HubScreenState("search", "Темы не найдены")
+                    }
+                    "collection" -> {
+                        HubSearchField(query, { query = it.take(100) }, "Поиск коллекции")
+                        val current = manualCollections.firstOrNull { it.id == policy.defaultCollection }
+                        if (query.isBlank()) HubSelectionRow("Не назначать", current == null, onClick = {
+                            update(policy.copy(defaultCollection = null)); changeDestination(null)
+                        })
+                        val matching = manualCollections.map { it to collectionPath(it, collectionsById) }
+                            .filter { (_, label) -> label.contains(query.trim(), true) }
+                        matching.forEach { (item, label) ->
+                            HubSelectionRow(label, current?.id == item.id, onClick = {
+                                update(policy.copy(defaultCollection = item.id)); changeDestination(null)
+                            }, leading = { TopicIllustration(item.name, 24.dp) })
+                        }
+                        if (matching.isEmpty()) HubScreenState("folder", if (query.isBlank()) "У вас пока нет коллекций"
+                            else "Коллекции не найдены")
+                    }
+                    else -> {
+                        ImportPreference("Предпросмотр ссылок", "Загружать доступные метаданные перед сохранением.",
+                            policy.preview) { update(policy.copy(preview = it)) }
+                        ImportPreference("Автоматическая тема", "Определять тему по локальным правилам. При сомнении материал остаётся во «Входящих».",
+                            policy.classifyLocally) { update(policy.copy(classifyLocally = it)) }
+                        ImportPreference("Автоматические теги", "Добавлять смысловые теги из доступных данных публикации.",
+                            policy.autoTags) { update(policy.copy(autoTags = it)) }
+                        val topicLabel = when (defaultTopic) {
+                            "Без темы" -> "Входящие"
+                            null -> if (policy.classifyLocally) "Автоматически" else "Входящие"
+                            else -> defaultTopic
+                        }
+                        ImportActionRow("folder", "Тема по умолчанию", topicLabel) { changeDestination("topic") }
+                        val collectionLabel = manualCollections.firstOrNull { it.id == policy.defaultCollection }
+                            ?.let { collectionPath(it, collectionsById) } ?: "Не выбрана"
+                        ImportActionRow("stack", "Коллекция по умолчанию", collectionLabel) { changeDestination("collection") }
+                        ImportPreference("Загрузка через нетарифицируемые сети", "Получать медиа из интернета через Wi-Fi или другую сеть без учёта трафика.",
+                            policy.unmeteredOnly) { update(policy.copy(unmeteredOnly = it)) }
+                        Text("Ссылки сохраняются офлайн. AI-запрос выполняется по отдельному подтверждению.",
+                            style = HubType.Body, color = HubPalette.Muted)
                     }
                 }
-                ImportPreference("Загрузка через нетарифицируемые сети", "Получать медиа из интернета через Wi-Fi или другую сеть без учёта трафика.",
-                    policy.unmeteredOnly) { update(policy.copy(unmeteredOnly = it)) }
-                Text("Ссылки сохраняются офлайн. AI-запрос выполняется по отдельному подтверждению.",
-                    style = HubType.Body, color = HubPalette.Muted)
             }
         }
     }

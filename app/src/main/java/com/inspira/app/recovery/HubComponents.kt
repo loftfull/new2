@@ -80,6 +80,7 @@ internal fun HubCollectionRow(item: LibraryCollection, label: String, entries: M
 internal fun HubPageHeader(
     title: String, modifier: Modifier = Modifier,
     back: (() -> Unit)? = null, backLabel: String = "Назад", supporting: String? = null,
+    titleSemantics: Modifier = Modifier,
     leading: @Composable (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -87,7 +88,7 @@ internal fun HubPageHeader(
         if (back != null) HubIcon("back", backLabel, back)
         leading?.invoke()
         Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-            Text(title, Modifier.semantics { heading() }, style = HubType.PageTitle,
+            Text(title, titleSemantics.semantics { heading() }, style = HubType.PageTitle,
                 color = HubPalette.Ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (supporting != null) Text(supporting, style = HubType.Metadata, color = HubPalette.Muted)
         }

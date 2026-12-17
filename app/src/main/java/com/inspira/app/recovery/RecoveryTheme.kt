@@ -30,6 +30,9 @@ internal object HubType {
     val CardTitle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
     val Body = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
     val Metadata = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
+    val ReaderTitle = TextStyle(fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold)
+    val ReaderHeading = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
+    val ReaderBody = TextStyle(fontSize = 16.sp, lineHeight = 24.sp)
     val Navigation = Metadata.copy(fontWeight = FontWeight.Medium)
 }
 
