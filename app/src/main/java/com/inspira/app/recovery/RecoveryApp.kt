@@ -56,6 +56,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.Serializable
 import java.util.UUID
 
 @Composable
@@ -74,7 +75,15 @@ fun RecoveryApp(pendingShare: Intent? = null, onShareHandled: () -> Unit = {}) {
 private sealed interface CatalogMotionDestination
 private data object CatalogHomeScreen : CatalogMotionDestination
 private data object OtherLibraryScreen : CatalogMotionDestination
-private data class CatalogMaterialScreen(val id: String, val ids: List<String>) : CatalogMotionDestination
+private data class CatalogMaterialScreen(val id: String, val ids: List<String>, val readerKey: String) : CatalogMotionDestination
+
+private data class ReaderReturn(
+    val initialId: String,
+    val ids: List<String>,
+    val token: String?,
+    val attachment: String?,
+    val fromCatalog: Boolean,
+) : Serializable
 
 @Composable
 private fun RecoveryLibrary(
@@ -90,13 +99,16 @@ private fun RecoveryLibrary(
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
     val tagAliases by store.tagAliases.collectAsState()
     val hiddenLegacyTags by store.hiddenLegacyTagKeys.collectAsState()
+    val relatedIndex by produceState<RelatedMaterials?>(null, all, tagAliases, hiddenLegacyTags) {
+        value = withContext(Dispatchers.Default) { RelatedMaterials(all, tagAliases, hiddenLegacyTags) }
+    }
     val prefs = remember(context, project.id) { topicCatalogPreferences(context, project.id) }
     val aiChatSession = rememberRecoveryAiChatSession(project.id)
     var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
     var nav by rememberSaveable{mutableStateOf("Библиотека")};var selected by rememberSaveable{mutableStateOf<String?>(null)}
     var detailIds by rememberSaveable{mutableStateOf(listOf<String>())}
-    var aiBackStack by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var aiOriginalScope by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var readerHistory by rememberSaveable { mutableStateOf(arrayListOf<ReaderReturn>()) }
+    var readerToken by rememberSaveable { mutableStateOf<String?>(null) }
     var initialCollectionAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
@@ -297,21 +309,34 @@ private fun RecoveryLibrary(
         draftCollectionDestinations = destinations
         createCollection = true
     }
+    fun readerKey(id: String, token: String?) = "detail:${token ?: id}"
+    fun clearReaderHistory() {
+        selected?.let { stateHolder.removeState(readerKey(it, readerToken)) }
+        readerHistory.forEach { stateHolder.removeState(readerKey(it.initialId, it.token)) }
+        readerHistory = arrayListOf()
+        readerToken = null
+    }
     fun closeDetail() {
-        selected?.let { stateHolder.removeState("detail:$it") }
+        selected?.let { stateHolder.removeState(readerKey(it, readerToken)) }
         initialFullscreenPosition = null
         initialFullscreenPlayback = null
         initialCollectionAttachment = null
-        val previous = aiBackStack.lastOrNull()
+        val previous = readerHistory.lastOrNull { it.initialId in materialById || it.ids.any(materialById::containsKey) }
         if (previous != null) {
-            aiBackStack = aiBackStack.dropLast(1)
-            detailIds = if (aiBackStack.isEmpty()) aiOriginalScope else listOf(previous)
-            selected = previous
+            readerHistory.drop(readerHistory.indexOf(previous) + 1).forEach {
+                stateHolder.removeState(readerKey(it.initialId, it.token))
+            }
+            readerHistory = ArrayList(readerHistory.takeWhile { it != previous })
+            detailIds = previous.ids
+            readerToken = previous.token
+            initialCollectionAttachment = previous.attachment
+            selectedFromCatalog = previous.fromCatalog
+            selected = previous.initialId
             return
         }
+        clearReaderHistory()
         selected = null
         selectedFromCatalog = false
-        aiOriginalScope = emptyList()
         if (returnToSearch) {
             returnToSearch = false
             searchResume = true
@@ -319,17 +344,23 @@ private fun RecoveryLibrary(
         }
     }
     fun returnFromAi() { aiMaterialId = null }
-    fun openAiMaterial(id: String) {
-        val previous = aiMaterialId ?: selected
-        if (previous == id) {
+    fun openReferencedMaterial(id: String) {
+        if (aiMaterialId == id) {
             aiMaterialId = null
             return
         }
+        if (id !in materialById) return
+        val previous = selected
         if (previous != null) {
-            if (aiBackStack.isEmpty()) aiOriginalScope = (detailIds + previous).distinct()
-            aiBackStack = (aiBackStack + previous).takeLast(12)
+            if (readerHistory.size == 12) {
+                val oldest = readerHistory.first()
+                stateHolder.removeState(readerKey(oldest.initialId, oldest.token))
+            }
+            readerHistory = ArrayList(readerHistory.takeLast(11) +
+                ReaderReturn(previous, detailIds, readerToken, initialCollectionAttachment, selectedFromCatalog))
         }
         aiMaterialId = null
+        readerToken = UUID.randomUUID().toString()
         initialCollectionAttachment = null
         initialFullscreenPosition = null
         initialFullscreenPlayback = null
@@ -574,17 +605,19 @@ private fun RecoveryLibrary(
         scope.launch { drawerState.close(); action() }
     }
     @Composable
-    fun DetailScreen(id: String, ids: List<String>, foreground: Boolean, playbackAllowed: Boolean = foreground) {
+    fun DetailScreen(id: String, ids: List<String>, key: String, foreground: Boolean, playbackAllowed: Boolean = foreground) {
         val entries = remember(ids, materialById) { ids.mapNotNull(materialById::get) }
-        if (entries.isNotEmpty()) stateHolder.SaveableStateProvider("detail:$id") {
+        if (entries.isNotEmpty()) stateHolder.SaveableStateProvider(key) {
             RecoveryDetail(
                 entries, id, store, onBack = ::closeDetail,
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
                 onAnalyze = { id -> aiMaterialId = id },
-                onOpenReference = ::openAiMaterial,
+                onOpenReference = ::openReferencedMaterial,
                 referenceLibrary = all,
+                relatedIndex = relatedIndex,
+                topicDisplayLabels = topicLabels,
                 foreground = foreground, playbackAllowed = playbackAllowed,
-                fromCollection = collection != null && !returnToSearch,
+                fromCollection = collection != null && !returnToSearch && readerHistory.isEmpty(),
                 initialFullscreenPosition = initialFullscreenPosition,
                 initialFullscreenPlayback = initialFullscreenPlayback,
                 onReturnFullscreenPlayback = if (reelsOpen && initialFullscreenPlayback != null) {
@@ -698,7 +731,7 @@ private fun RecoveryLibrary(
     }
     val catalogDestination = when {
         loading || aiMaterialId != null || reelsOpen || management != null || !inCatalog -> OtherLibraryScreen
-        selected != null && selectedFromCatalog -> CatalogMaterialScreen(selected!!, detailIds)
+        selected != null && selectedFromCatalog -> CatalogMaterialScreen(selected!!, detailIds, readerKey(selected!!, readerToken))
         selected == null -> CatalogHomeScreen
         else -> OtherLibraryScreen
     }
@@ -776,7 +809,7 @@ private fun RecoveryLibrary(
                                 togetherWith fadeOut(tween(CoverMotionMs / 2, easing = LinearEasing))).using(null)
                         } else (EnterTransition.None togetherWith ExitTransition.None).using(null)
                     },
-                    contentKey = { if (it is CatalogMaterialScreen) it.id else it },
+                    contentKey = { if (it is CatalogMaterialScreen) it.readerKey else it },
                 ) { destination ->
                     val foreground = destination == catalogDestination
                     LaunchedEffect(catalogTransition.isRunning, catalogDestination) {
@@ -803,7 +836,8 @@ private fun RecoveryLibrary(
                                 shared, this@AnimatedContent, animatedMaterial?.id, coverPreview)) {
                                 when (destination) {
                                     CatalogHomeScreen -> CatalogScreen()
-                                    is CatalogMaterialScreen -> DetailScreen(destination.id, destination.ids, foreground, foreground && !overlayOpen && !drawerVisible)
+                                    is CatalogMaterialScreen -> DetailScreen(destination.id, destination.ids, destination.readerKey, foreground,
+                                        foreground && !overlayOpen && !drawerVisible)
                                     OtherLibraryScreen -> Unit
                                 }
                             }
@@ -812,9 +846,10 @@ private fun RecoveryLibrary(
                             else if (selected != null) "detail" else management?.name ?: nav)) {
                             if(loading)Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator();Spacer(Modifier.height(12.dp));Text("Восстановление локальной библиотеки…",fontSize=14.sp)}
                             else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
-                                RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openAiMaterial)
+                                RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openReferencedMaterial)
                             }
-                            else if (selected != null) DetailScreen(selected!!, detailIds, foreground = true, playbackAllowed = !overlayOpen && !drawerVisible)
+                            else if (selected != null) DetailScreen(selected!!, detailIds, readerKey(selected!!, readerToken),
+                                foreground = true, playbackAllowed = !overlayOpen && !drawerVisible)
                             else if (reelsOpen) {
                                 val entries = remember(reelsIds, materialById) { reelsIds.mapNotNull(materialById::get) }
                                 var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }
@@ -888,7 +923,7 @@ private fun RecoveryLibrary(
                                         collectionChildren[collection].orEmpty(), collectionChildren, materialById) else collectionEntries
                                 }
                                 RecoveryAiCenter(scopeEntries, store, aiChatSession, onBack = { collectionAnalysis = null },
-                                    onOpenSaved = { id -> collectionAnalysis = null; openAiMaterial(id) },
+                                    onOpenSaved = { id -> collectionAnalysis = null; openReferencedMaterial(id) },
                                     initialMode = AiCenterMode.Research, scopeName = currentCollection?.name, collectionId = collection)
                             } else if (collection != null) stateHolder.SaveableStateProvider("collection:$collection") {
                                 var collectionFolders by rememberSaveable { mutableStateOf(false) }
@@ -914,7 +949,7 @@ private fun RecoveryLibrary(
                                         materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings)
                                 }
                                 "AI" -> stateHolder.SaveableStateProvider("ai-center") {
-                                    RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openAiMaterial)
+                                    RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openReferencedMaterial)
                                 }
                                 else -> CatalogScreen()
                             }
@@ -1127,6 +1162,11 @@ private fun RecoveryLibrary(
                 clearPickedFiles()
                 if (showingSharedDraft) onShareHandled()
                 showingSharedDraft = false
+                clearReaderHistory()
+                selectedFromCatalog = false
+                initialCollectionAttachment = null
+                initialFullscreenPosition = null
+                initialFullscreenPlayback = null
                 detailIds = listOf(id)
                 selected = id
             },
@@ -1154,8 +1194,11 @@ private fun RecoveryLibrary(
                 searchCatalogReturn = null
                 returnToSearch = false
                 selectedFromCatalog = false
+                clearReaderHistory()
                 selected = null
                 initialCollectionAttachment = null
+                initialFullscreenPosition = null
+                initialFullscreenPlayback = null
                 scope.launch {
                     snackbar.currentSnackbarData?.dismiss()
                     val location = if (destination == SaveDestination.Collections) "В коллекциях" else "В темах"

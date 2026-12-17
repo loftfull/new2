@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.semantics
@@ -87,6 +88,8 @@ internal fun displayText(raw: String): String =
     referenceLibrary: List<LibraryEntry> = entries,
     foreground: Boolean = true,
     playbackAllowed: Boolean = foreground,
+    relatedIndex: RelatedMaterials? = null,
+    topicDisplayLabels: Map<String, String> = emptyMap(),
 ) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val pager=rememberPagerState(initialPage=entries.indexOfFirst{it.id==initialId}.coerceAtLeast(0),pageCount={entries.size})
@@ -586,10 +589,13 @@ internal fun displayText(raw: String): String =
                 }
             }
             val references = e.aiCenterReferences()
+            val related = remember(relatedIndex, e, onOpenReference != null) {
+                if (onOpenReference == null) emptyList() else relatedIndex?.forEntry(e).orEmpty()
+            }
             val readerScroll = rememberLazyListState()
             var acceptedJump by rememberSaveable(e.id, requested) { mutableStateOf(false) }
             if (requestedBlock >= 0 && !acceptedJump) LaunchedEffect(readerScroll, requestedBlock) {
-                val trailingSections = if (references.isEmpty()) 1 else 2
+                val trailingSections = if (references.isEmpty()) 2 else 3
                 val total = snapshotFlow { readerScroll.layoutInfo.totalItemsCount }.first { it > blocks.size + trailingSections }
                 readerScroll.scrollToItem(total - blocks.size - trailingSections + requestedBlock)
                 acceptedJump = true
@@ -852,6 +858,11 @@ internal fun displayText(raw: String): String =
                     }
                 }
                 item { DetailActions() }
+                item(key = "related-materials") {
+                    if (related.isNotEmpty() && onOpenReference != null) {
+                        RelatedMaterialsSection(related, store, topicDisplayLabels[e.topic] ?: e.topic, onOpenReference)
+                    }
+                }
             }
         }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
@@ -1281,6 +1292,48 @@ internal fun displayText(raw: String): String =
     }
     if(confirmDelete)AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Удалить материал?")},text={Text("Запись будет скрыта. Сразу после удаления можно нажать «Отменить».")},confirmButton={TextButton(onClick={confirmDelete=false;onDelete(current.id)}){Text("Удалить")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Отмена")}})
     warning?.let{text->AlertDialog(onDismissRequest={warning=null},text={Text(text)},confirmButton={TextButton(onClick={warning=null}){Text("Понятно")}})}
+}
+
+@Composable
+private fun RelatedMaterialsSection(
+    results: List<RelatedMaterial>,
+    store: LibraryStore,
+    topicLabel: String,
+    onOpen: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp).testTag("related-materials"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Связанные материалы", Modifier.semantics { heading() },
+            style = HubType.Section, color = HubPalette.Ink)
+        for ((entry, commonTag) in results) {
+            val cover = remember(entry, store) { entry.localCover(store) }
+            val picture = remember(cover, store) {
+                cover?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile)
+                    ?.takeIf { it.length() > 0 }
+            }
+            val reason = commonTag?.let { "Общий тег #$it" } ?: "Тема · $topicLabel"
+            val shape = RoundedCornerShape(HubDimensions.FieldRadius)
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clip(shape).background(HubPalette.Surface)
+                .clickable(onClickLabel = "Открыть связанный материал") { onOpen(entry.id) }
+                .testTag("related-${entry.id}").padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val icon = filterChoiceIcons[entry.filterFormat()] ?: "article"
+                if (picture != null) {
+                    LocalPicture(picture, "", Modifier.size(52.dp, 44.dp).clip(RoundedCornerShape(8.dp))
+                        .clearAndSetSemantics {}, target = 160)
+                } else Box(Modifier.size(44.dp).background(HubPalette.Soft, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Glyph(icon, HubPalette.Accent, 20.dp)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(entry.readerTitle, style = HubType.CardTitle, color = HubPalette.Ink,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(reason, style = HubType.Metadata, color = HubPalette.Muted)
+                }
+                Glyph("next", HubPalette.Muted, 18.dp)
+            }
+        }
+    }
 }
 @Composable
 internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
