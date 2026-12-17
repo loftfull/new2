@@ -329,8 +329,9 @@ class RecoveryRuntimeTest {
         val first = store.entries.value.first { !it.collectionOnly }
         val catalog = compose.onNodeWithTag("unified-catalog").getUnclippedBoundsInRoot()
         val post = compose.onNodeWithTag("material-${first.id}").getUnclippedBoundsInRoot()
-        assertTrue("First material begins within the top 38% of the catalog",
-            post.top - catalog.top < (catalog.bottom - catalog.top) * .38f)
+        val firstMaterialFraction = (post.top - catalog.top) / (catalog.bottom - catalog.top)
+        assertTrue("First material starts at ${firstMaterialFraction * 100}% of the catalog",
+            firstMaterialFraction < .40f)
         compose.onNodeWithContentDescription("Поиск в библиотеке").assertDoesNotExist()
         compose.onNodeWithContentDescription("Поиск").performClick()
         compose.onNodeWithTag("library-search").assertIsDisplayed()

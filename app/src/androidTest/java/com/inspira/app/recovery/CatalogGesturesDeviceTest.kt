@@ -95,18 +95,21 @@ class CatalogGesturesDeviceTest {
         val resetLeft = reset.fetchSemanticsNode().boundsInRoot.left
         val youtubeFace = compose.onNodeWithTag("source-round-YouTube", useUnmergedTree = true)
         val unselectedFace = youtubeFace.captureToImage().toPixelMap()
+        val unselectedTab = youtube.captureToImage().toPixelMap()
         val round = compose.onNodeWithTag("source-round-Instagram", useUnmergedTree = true)
         round.assertWidthIsEqualTo(32.dp).assertHeightIsEqualTo(32.dp)
         instagram.performClick().assertIsSelected()
         youtube.performClick().assertIsSelected()
         instagram.assertIsSelected()
         val selectedFace = youtubeFace.captureToImage().toPixelMap()
+        val selectedTab = youtube.captureToImage().toPixelMap()
         val sampleX = selectedFace.width / 2
         val sampleY = selectedFace.height / 9
-        org.junit.Assert.assertTrue(
-            selectedFace[sampleX, sampleY].luminance() < unselectedFace[sampleX, sampleY].luminance() - .01f,
-        )
+        org.junit.Assert.assertEquals(unselectedFace[sampleX, sampleY], selectedFace[sampleX, sampleY])
         org.junit.Assert.assertEquals(unselectedFace[sampleX, selectedFace.height / 2], selectedFace[sampleX, selectedFace.height / 2])
+        val tabX = selectedTab.width / 2
+        val tabY = selectedTab.height / 8
+        org.junit.Assert.assertTrue(selectedTab[tabX, tabY].luminance() < unselectedTab[tabX, tabY].luminance() - .01f)
         round.assertWidthIsEqualTo(32.dp).assertHeightIsEqualTo(32.dp)
         count.assertTextEquals("12 материалов")
         reset.assertContentDescriptionEquals("Сбросить выбор источников")
@@ -119,9 +122,7 @@ class CatalogGesturesDeviceTest {
         val afterX = xFace.captureToImage().toPixelMap()
         val xColumn = afterX.width / 2
         val xRow = afterX.height * 8 / 9
-        org.junit.Assert.assertTrue(
-            afterX[xColumn, xRow].luminance() > beforeX[xColumn, xRow].luminance() + .025f,
-        )
+        org.junit.Assert.assertEquals(beforeX[xColumn, xRow], afterX[xColumn, xRow])
         x.performClick().assertIsNotSelected()
         compose.onNodeWithContentDescription("Прочее · источники").performClick()
         compose.onNode(hasText("Настройки источников") and hasAnyAncestor(isPopup())).performClick()
