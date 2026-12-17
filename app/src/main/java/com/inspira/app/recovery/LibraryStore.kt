@@ -31,9 +31,9 @@ internal fun hash(file: File): String = file.inputStream().use { input ->
     while (true) { val n = input.read(buffer); if (n < 0) break; d.update(buffer, 0, n) }
     d.digest().joinToString("") { "%02x".format(it) }
 }
-internal fun copyBounded(input: InputStream, out: OutputStream, limit: Long): Long {
+internal fun copyBounded(input: InputStream, out: OutputStream, limit: Long, checkActive: () -> Unit = {}): Long {
     var total = 0L; val buffer = ByteArray(65536)
-    while (true) { val n = input.read(buffer); if (n < 0) break; total += n
+    while (true) { checkActive(); val n = input.read(buffer); if (n < 0) break; total += n
         require(total <= limit) { "Файл превышает допустимый размер" }; out.write(buffer, 0, n) }
     return total
 }
@@ -219,6 +219,8 @@ internal class LibraryStore(
     private val mutable = MutableStateFlow<List<LibraryEntry>>(emptyList())
     val collections = MutableStateFlow<List<LibraryCollection>>(emptyList())
     val entries = mutable.asStateFlow()
+    private val mutableFileJobs = MutableStateFlow<List<ImportFileJob>>(emptyList())
+    val fileJobs = mutableFileJobs.asStateFlow()
     private var hasCatalogSnapshot = false
     private val catalogRowOrder = mutableMapOf<String, Long>()
     private val catalogOrder = compareByDescending<LibraryEntry> { it.savedAt }
@@ -262,6 +264,12 @@ internal class LibraryStore(
         super.onOpen(db)
         // Additive metadata lets older APKs keep opening the same schema-7 database.
         if (!db.isReadOnly) db.execSQL("CREATE TABLE IF NOT EXISTS pending_topic_restore(id INTEGER PRIMARY KEY CHECK(id=1), appearance TEXT NOT NULL)")
+        if (!db.isReadOnly) db.execSQL("""
+            CREATE TABLE IF NOT EXISTS local_import_jobs(
+                id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL,
+                draft TEXT NOT NULL, material_id TEXT, error TEXT, created_at INTEGER NOT NULL, copied INTEGER NOT NULL DEFAULT 0
+            )
+        """.trimIndent())
         mutableTagAliases.value = readTagPolicy(db) ?: TagAliases()
     }
 
@@ -907,8 +915,14 @@ internal class LibraryStore(
         }
     }
     @Synchronized fun setDeleted(id: String, deleted: Boolean) {
-        val activeImport = if (deleted) find(id)?.takeIf(LibraryEntry::needsImport) else null
+        val removed = if (deleted) find(id) else null
+        val activeImport = removed?.takeIf(LibraryEntry::needsImport)
         val values=ContentValues().apply { put("deleted", if (deleted) System.currentTimeMillis() else 0) }
+        if (removed?.importAiApproval != null) {
+            val payload = JSONObject(removed.json.toString())
+            revokeImportAiApproval(payload)
+            values.put("payload", payload.toString())
+        }
         if (!deleted) readableDatabase.rawQuery("SELECT payload,deleted FROM materials WHERE id=?", arrayOf(id)).use { cursor ->
             if (cursor.moveToFirst()) {
                 val record = JSONObject(cursor.getString(0)).put("recoveryEditedAt", System.currentTimeMillis())
@@ -924,6 +938,7 @@ internal class LibraryStore(
         if (!db.inTransaction()) {
             if (updated != 0) refreshMaterials(listOf(id))
             activeImport?.let { cancelImport(it.id, it.importRevision) }
+            removed?.let { cancelBackgroundImportAi(app, projectId, it) }
             if (!deleted) enqueuePendingImports(listOf(id))
         }
     }
@@ -964,9 +979,11 @@ internal class LibraryStore(
         val entry = find(id)?.takeIf(LibraryEntry::needsImport) ?: return false
         edit(id) {
             it.put("recoveryImportRevision", entry.importRevision + 1).put("state", "CANCELLED").remove("error")
+            revokeImportAiApproval(it)
             recordDownloadOutcome(entry, it, this)
         }
         cancelImport(id, entry.importRevision)
+        cancelBackgroundImportAi(app, projectId, entry)
         return true
     }
 
@@ -999,7 +1016,11 @@ internal class LibraryStore(
         val retryable = entry.state in setOf("PARTIAL", "FAILED", "ERROR") ||
             includeReady && entry.state in setOf("READY", "CANCELLED")
         if (entry.url.isBlank() || !retryable) return false
-        edit(id) { it.put("recoveryImportRevision", entry.importRevision + 1).put("state", "QUEUED").remove("error") }
+        edit(id) {
+            it.put("recoveryImportRevision", entry.importRevision + 1).put("state", "QUEUED").remove("error")
+            revokeImportAiApproval(it)
+        }
+        cancelBackgroundImportAi(app, projectId, entry)
         return true
     }
 
@@ -1347,6 +1368,7 @@ internal class LibraryStore(
         record.applyAutomaticOrganization(organizeLink("", sharedCaption = body))
         if (topicSection != null) applyTopicSection(record, topic, topicSection)
         val db = writableDatabase
+        val nested = db.inTransaction()
         db.beginTransaction()
         try {
             val target = collectionId ?: newCollectionName?.let(::resolveCollection)
@@ -1357,8 +1379,10 @@ internal class LibraryStore(
         } finally {
             db.endTransaction()
         }
-        if (newCollectionName != null || (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
-        else refreshMaterials(listOf(id))
+        if (!nested) {
+            if (newCollectionName != null || (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
+            else refreshMaterials(listOf(id), membershipMayHaveChanged = collectionIds.isNotEmpty())
+        }
         return id
     }
 
@@ -1378,6 +1402,150 @@ internal class LibraryStore(
             }
             null
         }
+    }
+
+    private fun readFileJob(cursor: android.database.Cursor) = ImportFileJob(
+        cursor.getString(0), ImportFileDraft.decode(JSONObject(cursor.getString(3))),
+        ImportFileState.valueOf(cursor.getString(2)), cursor.getLong(1),
+        cursor.getString(4), cursor.getString(5), cursor.getInt(6),
+    )
+
+    @Synchronized fun refreshFileJobs(): List<ImportFileJob> {
+        val jobs = readableDatabase.rawQuery("SELECT id,revision,state,draft,material_id,error,copied FROM local_import_jobs ORDER BY created_at DESC,rowid DESC", null)
+            .use { cursor -> buildList { while (cursor.moveToNext()) add(readFileJob(cursor)) } }
+        mutableFileJobs.value = jobs
+        return jobs
+    }
+
+    @Synchronized fun backgroundAiCandidates(): List<LibraryEntry> =
+        readableDatabase.rawQuery("SELECT payload FROM materials WHERE deleted=0 AND payload LIKE ?", arrayOf("%recoveryBackgroundImportAi%"))
+            .use { cursor -> buildList { while (cursor.moveToNext()) add(LibraryEntry(JSONObject(cursor.getString(0)))) } }
+
+    @Synchronized fun getFileJob(id: String): ImportFileJob? =
+        readableDatabase.rawQuery("SELECT id,revision,state,draft,material_id,error,copied FROM local_import_jobs WHERE id=?", arrayOf(id))
+            .use { cursor -> if (cursor.moveToFirst()) readFileJob(cursor) else null }
+
+    @Synchronized fun putFileJob(draft: ImportFileDraft): ImportFileJob {
+        require(draft.uris.size in 1..40 && draft.uris.distinct().size == draft.uris.size)
+        require(draft.uris.all { android.net.Uri.parse(it).scheme == "content" } && draft.ownedGrants.all { it in draft.uris })
+        val job = ImportFileJob(draft = draft)
+        writableDatabase.insertOrThrow("local_import_jobs", null, ContentValues().apply {
+            put("id", job.id)
+            put("revision", job.revision)
+            put("state", job.state.name)
+            put("draft", draft.encode().toString())
+            put("created_at", System.currentTimeMillis())
+        })
+        refreshFileJobs()
+        return job
+    }
+
+    private fun updateFileJob(job: ImportFileJob) {
+        writableDatabase.update("local_import_jobs", ContentValues().apply {
+            put("revision", job.revision)
+            put("state", job.state.name)
+            put("draft", job.draft.encode().toString())
+            put("material_id", job.materialId)
+            put("error", job.error)
+            put("copied", job.copied)
+        }, "id=?", arrayOf(job.id))
+    }
+
+    @Synchronized fun claimFileJob(id: String, revision: Long): ImportFileJob? {
+        val job = getFileJob(id)?.takeIf { it.revision == revision && it.pending } ?: return null
+        return job.copy(state = ImportFileState.COPYING).also { updateFileJob(it); refreshFileJobs() }
+    }
+
+    @Synchronized fun updateFileJobProgress(id: String, revision: Long, copied: Int) {
+        val job = getFileJob(id)?.takeIf { it.revision == revision && it.state == ImportFileState.COPYING } ?: return
+        if (copied > job.copied) {
+            updateFileJob(job.copy(copied = copied.coerceAtMost(job.draft.uris.size)))
+            refreshFileJobs()
+        }
+    }
+
+    @Synchronized fun requeueFileJob(id: String, revision: Long): Boolean {
+        val job = getFileJob(id)?.takeIf { it.revision == revision && it.state == ImportFileState.COPYING } ?: return false
+        updateFileJob(job.copy(state = ImportFileState.QUEUED))
+        refreshFileJobs()
+        return true
+    }
+
+    @Synchronized fun failFileJob(id: String, revision: Long, message: String) {
+        val job = getFileJob(id)?.takeIf { it.revision == revision && it.pending } ?: return
+        updateFileJob(job.copy(state = ImportFileState.FAILED, error = message))
+        refreshFileJobs()
+    }
+
+    @Synchronized fun restartFileJob(id: String): ImportFileJob? {
+        val job = getFileJob(id)?.takeIf { it.state == ImportFileState.FAILED } ?: return null
+        return job.copy(revision = job.revision + 1, state = ImportFileState.QUEUED, error = null, copied = 0)
+            .also { updateFileJob(it); refreshFileJobs() }
+    }
+
+    @Synchronized fun applyPendingImportOrganization(id: String, expected: ImportSuggestion,
+        selected: Set<String>, update: (LibraryEntry, JSONObject) -> Unit) {
+        val entry = find(id)?.takeIf { it.backgroundAiSuggestion == expected } ?: return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            edit(id) { update(entry, it) }
+            val manual = collectionRecords().filter { it.settings.rule == null }.mapTo(hashSetOf(), LibraryCollection::id)
+            selected.intersect(manual).forEach { setMembership(it, id, true) }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        refreshMaterials(listOf(id), membershipMayHaveChanged = selected.isNotEmpty())
+    }
+
+    @Synchronized fun stopFileJob(id: String): ImportFileJob? {
+        val job = getFileJob(id)?.takeIf { it.pending || it.state == ImportFileState.FAILED } ?: return null
+        updateFileJob(job.copy(revision = job.revision + 1, state = ImportFileState.CANCELLED, error = null))
+        refreshFileJobs()
+        return job
+    }
+
+    @Synchronized fun takeOwnershipOfFileGrant(raw: String): Boolean {
+        val job = refreshFileJobs().firstOrNull {
+            (it.pending || it.state == ImportFileState.FAILED) && raw in it.draft.uris
+        } ?: return false
+        if (raw !in job.draft.ownedGrants) updateFileJob(job.copy(draft = job.draft.copy(ownedGrants = job.draft.ownedGrants + raw)))
+        return true
+    }
+
+    @Synchronized fun forgetCompletedFileGrants(id: String, revision: Long) {
+        val job = getFileJob(id)?.takeIf { it.revision == revision && !it.pending && it.state != ImportFileState.FAILED } ?: return
+        updateFileJob(job.copy(draft = job.draft.copy(ownedGrants = emptySet(), uris = emptyList(), text = "",
+            edits = ImportEdits())))
+        refreshFileJobs()
+    }
+
+    fun fileImportScratch(id: String, revision: Long): File {
+        require(validLibraryProjectId(id) && id.isNotEmpty())
+        return File(File(app.filesDir, "local-import-staging"), "${projectId.ifBlank { "home" }}-$id-$revision")
+    }
+
+    @Synchronized fun finishFileJob(id: String, revision: Long, assets: JSONArray): ImportFileJob? {
+        val job = getFileJob(id)?.takeIf { it.revision == revision && it.state == ImportFileState.COPYING } ?: return null
+        val draft = job.draft
+        val db = writableDatabase
+        db.beginTransaction()
+        val completed = try {
+            val result = try {
+                val valid = collectionRecords().filter { it.settings.rule == null }.mapTo(hashSetOf(), LibraryCollection::id)
+                val material = saveSharedContent(draft.text, assets, draft.topic, draft.tags,
+                    collectionIds = draft.collections.intersect(valid), topicSection = draft.section,
+                    importEdits = draft.edits, preventDuplicateFiles = true)
+                job.copy(state = ImportFileState.READY, materialId = material)
+            } catch (duplicate: DuplicateImportException) {
+                job.copy(state = ImportFileState.DUPLICATE, materialId = duplicate.materialId)
+            }
+            updateFileJob(result)
+            db.setTransactionSuccessful()
+            result
+        } finally { db.endTransaction() }
+        completed.materialId?.let { refreshMaterials(listOf(it), membershipMayHaveChanged = true) }
+        refreshFileJobs()
+        return completed
     }
 
     @Synchronized
@@ -1483,7 +1651,7 @@ internal class LibraryStore(
             val visibleRecords=strictObjects(root.opt("entries"),"entries").map(::LibraryEntry)
             val deletedRecords=if(root.has("recoveryDeletedEntries"))strictObjects(root.opt("recoveryDeletedEntries"),"recoveryDeletedEntries")else emptyList()
             val records=visibleRecords+deletedRecords.map { LibraryEntry(it.getJSONObject("payload")) }
-            records.forEach { sanitizeDownloadHistory(it.json) }
+            records.forEach { sanitizeDownloadHistory(it.json); stripImportAiApproval(it.json) }
             val newCollections=if(root.has("recoveryCollections"))strictObjects(root.opt("recoveryCollections"),"recoveryCollections")else emptyList()
             val members=if(root.has("recoveryMembers"))strictObjects(root.opt("recoveryMembers"),"recoveryMembers")else emptyList()
             require(newCollections.size<=10000 && newCollections.all { it.text("id").isNotBlank() && it.text("name").isNotBlank() && it.text("name").length<=120 })
@@ -1846,6 +2014,7 @@ internal class LibraryStore(
                     budget(payload)
                     val entry = LibraryEntry(JSONObject(payload))
                     sanitizeDownloadHistory(entry.json)
+                    stripImportAiApproval(entry.json)
                     require(entry.id.isNotBlank() && entry.id == cursor.getString(0) && ids.add(entry.id)) { "Неверный идентификатор материала" }
                     strictObjects(entry.json.opt("attachments"),"attachments")
                     for (key in listOf("id","title","sourceUrl","note","topic","originalText")) {

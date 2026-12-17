@@ -18,6 +18,7 @@ internal data class ImportEdits(
     val semanticTagsOnly: Boolean = false,
     val modelTitle: Boolean = false,
     val knownTopics: Set<String>? = null,
+    val backgroundAi: ImportAiApproval? = null,
 ) {
     fun apply(record: JSONObject) {
         if (title.isNotBlank()) record.put("title", title.trim().take(140)).put("recoveryTitleOrigin", if (modelTitle) "import-ai" else "user")
@@ -25,7 +26,8 @@ internal data class ImportEdits(
         if (tagsEdited) record.put("recoveryTagsEdited", true)
         if (semanticTagsOnly) record.put("recoveryImportSemanticTagsOnly", true)
         knownTopics?.let { record.put("recoveryImportTopicCatalog", JSONArray(it.sorted())) }
-        if (classification != ImportAiState.NOT_STARTED) record.put("recoveryImportAi", classification.name)
+        if (classification != ImportAiState.NOT_STARTED) record.put(ImportAiStateKey, classification.name)
+        backgroundAi?.let { record.storeBackgroundAi(it) }
     }
 }
 
@@ -81,10 +83,32 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
         return ImportPreview("YouTube", "Видео", data.text("title"), data.text("author_name"), image = image)
     }
     if (unsupportedInstagramLink(url)) return null
-    val (bytes, mime, resolved) = PublicHttp.fetch(url, 1_500_000)
-    if (!mime.startsWith("text/html", ignoreCase = true) && !mime.startsWith("application/xhtml", ignoreCase = true)) return null
-    val page = extractPageBytes(bytes, mime, resolved, url)
-    if (page.title.isBlank() && page.description.isBlank() && page.author.isBlank()) return null
+    val current = runCatching {
+        val (bytes, mime, resolved) = PublicHttp.fetch(url, 1_500_000)
+        if (mime.startsWith("text/html", ignoreCase = true) || mime.startsWith("application/xhtml", ignoreCase = true)) {
+            val duration = bytes.inputStream().use { org.jsoup.Jsoup.parse(it, null, resolved) }
+                .selectFirst("meta[property=og:video:duration],meta[property=video:duration],meta[itemprop=duration]")
+                ?.attr("content")?.let(::importDurationMillis)
+            extractPageBytes(bytes, mime, resolved, url).copy(durationMs = duration)
+        } else null
+    }.getOrNull()
+    val instagram = instagramPostIdentity(url) != null
+    val sparse = current == null || current.title.isBlank() || current.title.equals("Instagram", true) ||
+        current.description.isBlank() && current.author.isBlank()
+    val embed = if (instagram && sparse) runCatching {
+        fetchInstagramEmbed(canonicalUrl(url), "embed/captioned/")
+    }.getOrNull()?.takeUnless(InstagramPublicMedia::restricted) else null
+    if (current == null && embed == null) return null
+    val base = current ?: ExtractedPage("", "", JSONArray(), "", null, url)
+    val page = if (embed == null) base else base.copy(
+        title = base.title.takeUnless { it.equals("Instagram", true) }.orEmpty().ifBlank { embed.author },
+        description = base.description.ifBlank { embed.caption },
+        author = base.author.ifBlank { embed.author },
+        instagramKind = base.instagramKind.ifBlank { embed.kind },
+        instagramExpectedAssets = maxOf(base.instagramExpectedAssets, embed.count),
+        cover = base.cover ?: embed.assets.firstOrNull { it.kind == "IMAGE" }?.url,
+    )
+    val resolved = page.resolved
     val title = page.title.takeUnless {
         it.equals("Instagram", true) || it.equals("YouTube", true) || it.equals("Log in", true)
     }.orEmpty()
@@ -99,7 +123,7 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
         youtubeVideoId(url) != null || page.instagramKind == "VIDEO" -> "Видео"
         page.instagramKind == "PHOTO" -> "Фото"
         else -> ""
-    }, title, page.author, page.description, slides, hashtags = hashtags, image = page.cover?.let { cover ->
+    }, title, page.author, page.description, slides, durationMs = page.durationMs, hashtags = hashtags, image = page.cover?.let { cover ->
         val host = URI(resolved).host
         importPreviewImage(context, cover) {
             URI(it).host == host || when (sourceName(resolved)) {
@@ -109,6 +133,13 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
             }
         }
     })
+}
+
+internal fun importDurationMillis(raw: String): Long? {
+    val seconds = raw.trim().toDoubleOrNull()
+    val duration = if (seconds == null) runCatching { java.time.Duration.parse(raw).toMillis() }.getOrNull()
+        else (seconds * 1000).toLong()
+    return duration?.takeIf { it in 1..86_400_000 }
 }
 
 private fun importPreviewImage(context: Context, url: String, allow: (String) -> Boolean): File? {

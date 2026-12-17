@@ -337,6 +337,7 @@ private fun RecoveryLibrary(
                     prefs.edit().putBoolean("recoverXPosts068", true).apply()
                 }
                 store.enqueuePendingImports()
+                recoverFileImports(context, projects.list())
             }
         } catch (e: CancellationException) {
             throw e
@@ -477,6 +478,18 @@ private fun RecoveryLibrary(
         }
         retainedFileGrants = retainedFileGrants.filter { Uri.parse(it) in keep }
         pendingFiles = emptyList()
+    }
+    fun markFilesQueued(transferred: Set<String>) {
+        retainedFileGrants = retainedFileGrants.filterNot { it in transferred }
+        clearPickedFiles()
+        addOpen = false
+        linkedArticle = null
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            if (snackbar.showSnackbar("Файлы добавлены в очередь", "Очередь") == SnackbarResult.ActionPerformed) {
+                management = LibraryManagement.Imports
+            }
+        }
     }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -885,7 +898,7 @@ private fun RecoveryLibrary(
                 sourcePreferences.mode = it
                 sourceDisplayMode = it
             })
-        if (importSettingsOpen) ImportSettingsSheet(project.id) { importSettingsOpen = false }
+        if (importSettingsOpen) ImportSettingsSheet(project.id, assignableTopics, collections) { importSettingsOpen = false }
         if (aiConnectionsOpen) RecoveryAiSettingsSheet(aiChatSession) { aiConnectionsOpen = false }
         if (showBackup) PostActionSheet("Резервная копия и перенос", { showBackup = false }) {
             Text("Текущий проект · ${project.name}", color = HubPalette.Muted)
@@ -1035,6 +1048,8 @@ private fun RecoveryLibrary(
             initialTopic = topic.takeIf { inCatalog && !showingSharedDraft && linkedArticle == null },
             initialSection = activeSection?.takeIf { inCatalog && it.isNotBlank() && !showingSharedDraft && linkedArticle == null },
             pickedFiles = pendingFiles,
+            ownedFileGrants = retainedFileGrants.toSet(),
+            onFilesQueued = ::markFilesQueued,
             availableTopics = assignableTopics,
             availableTags = remember(catalogEntries, tagAliases) { alphabeticalTags(tagAliases.display(catalogEntries.flatMap { it.tags })) },
             tagAliases = tagAliases,
@@ -1356,10 +1371,21 @@ internal fun readSharedAttachments(
     store: LibraryStore,
     uris: List<Uri>,
     mimeHint: String? = null,
+    stagingDirectory: File? = null,
+    checkActive: () -> Unit = {},
+    fileCopied: (Int) -> Unit = {},
 ): JSONArray {
     require(uris.size<=40){"Можно добавить до 40 файлов за раз"}
     val arrays=JSONArray()
-    for(uri in uris) {
+    for ((index, uri) in uris.withIndex()) {
+        checkActive()
+        val checkpoint = stagingDirectory?.resolve("$index.json")?.let(::androidAtomicFile)
+        val prior = checkpoint?.let { runCatching { JSONObject(it.readFully().decodeToString()) }.getOrNull() }
+        if (prior != null && store.localFile(prior)?.let { it.length() == prior.optLong("byteSize") } == true) {
+            arrays.put(prior)
+            fileCopied(index + 1)
+            continue
+        }
         val resolver = context.contentResolver
         val displayName = runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -1372,12 +1398,13 @@ internal fun readSharedAttachments(
         val mime = sequenceOf(resolver.getType(uri), types.getMimeTypeFromExtension(extension), mimeHint)
             .filterNotNull().firstOrNull {
                 !it.endsWith("/*") && (it.startsWith("image/") || it.startsWith("video/") || it == "application/pdf")
-            } ?: error("Формат файла не поддерживается")
-        val tmp = File(store.mediaRoot, ".incoming-${UUID.randomUUID()}")
+            } ?: throw IllegalArgumentException("Формат файла не поддерживается")
+        val tmp = if (stagingDirectory == null) File(store.mediaRoot, ".incoming-${UUID.randomUUID()}")
+            else stagingDirectory.resolve("$index.part")
         try {
             resolver.openInputStream(uri)?.use { input ->
                 java.io.FileOutputStream(tmp).use { out ->
-                    copyBounded(input, out, 64L * 1024 * 1024)
+                    copyBounded(input, out, 64L * 1024 * 1024, checkActive)
                     out.fd.sync()
                 }
             } ?: error("Нет доступа к файлу")
@@ -1404,11 +1431,23 @@ internal fun readSharedAttachments(
                     retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let{attachment.put("durationMs",it)}
                 }catch(_:RuntimeException){ /* Original bytes remain available for the platform player. */ }finally{retriever.release()}
             }
-            val target = File(store.mediaRoot, sha)
-            if (target.exists()) require(hash(target) == sha) { "Сохранённый файл повреждён" }
-            else require(tmp.renameTo(target)) { "Не удалось переместить файл в библиотеку" }
+            checkActive()
+            installVerifiedMediaDownload(tmp, store.mediaRoot)
+            if (checkpoint != null) {
+                val output = checkpoint.startWrite()
+                try {
+                    output.write(attachment.toString().toByteArray())
+                    checkpoint.finishWrite(output)
+                } catch (failure: Exception) {
+                    checkpoint.failWrite(output)
+                    throw failure
+                }
+            }
             arrays.put(attachment)
+            fileCopied(index + 1)
         }finally{tmp.delete()}
     }
     return arrays
 }
+
+private fun androidAtomicFile(file: File) = android.util.AtomicFile(file)

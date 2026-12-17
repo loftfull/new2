@@ -91,6 +91,7 @@ internal data class ExtractedPage(
     val iconCandidates: List<String> = emptyList(),
     val xExpectedAssets: Int = 0,
     val instagramPermalinkRoute: String = "",
+    val durationMs: Long? = null,
 )
 internal fun unsupportedInstagramLink(url: String): Boolean =
     sourceName(url) == "Instagram" && instagramPostIdentity(url) == null
@@ -697,7 +698,7 @@ private suspend fun refineInstagramFromLocalSpeech(context: Context, store: Libr
         audioEvidence = speech.evidenceExcerpt())
 }
 
-private fun fetchInstagramEmbed(canonicalPost: String, suffix: String): InstagramPublicMedia? {
+internal fun fetchInstagramEmbed(canonicalPost: String, suffix: String): InstagramPublicMedia? {
     val url = canonicalPost + suffix
     val path = URI(url).path
     val shortcode = instagramPostIdentity(canonicalPost)?.second ?: return null
@@ -1216,9 +1217,10 @@ internal fun cancelScheduledImport(context: Context, id: String, revision: Long,
 }
 
 internal fun scheduleImport(context: Context, id: String, revision: Long, projectId: String = "") {
+    val network = if (ImportPreferences(context, projectId).read().unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
     val work = OneTimeWorkRequestBuilder<PublicationImportWorker>()
         .setInputData(workDataOf("id" to id, "revision" to revision, "libraryProject" to projectId))
-        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
     val workName = importWorkName(id, revision, projectId)
     try {

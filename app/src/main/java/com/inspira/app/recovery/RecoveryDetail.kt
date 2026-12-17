@@ -105,7 +105,40 @@ internal fun displayText(raw: String): String =
         (requested ?: entry?.content?.firstOrNull { store.usableVideoFile(it) != null })?.text("id")
     }) }
     var menu by remember{mutableStateOf(false)};var confirmDelete by remember{mutableStateOf(false)};var versionEntry by remember{mutableStateOf<LibraryEntry?>(null)};var warning by remember{mutableStateOf<String?>(null)}
+    var importSuggestionId by rememberSaveable { mutableStateOf<String?>(null) }
     var linkedUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    val suggestedEntry = entries.firstOrNull { it.id == importSuggestionId }
+    val suggestion = suggestedEntry?.backgroundAiSuggestion
+    if (suggestedEntry != null && suggestion != null) {
+        val collections by store.collections.collectAsState()
+        var selectedCollections by rememberSaveable(importSuggestionId) { mutableStateOf(emptyList<String>()) }
+        AlertDialog(onDismissRequest = { importSuggestionId = null }, title = { Text("Предложение AI") },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    suggestion.title?.let { Text(it, style = HubType.CardTitle) }
+                    suggestion.topic?.let { Text("Тема · $it", style = HubType.Body) }
+                    if (suggestion.tags.isNotEmpty()) Text("Теги · ${suggestion.tags.joinToString()}", style = HubType.Body)
+                    collections.filter { it.settings.rule == null && it.id in suggestion.collections }.forEach { item ->
+                        CollectionCheck(item.name, item.id in selectedCollections) { checked ->
+                            selectedCollections = if (checked) selectedCollections + item.id else selectedCollections - item.id
+                        }
+                    }
+                    Text("Заданные вручную название, тема и теги сохранятся.", style = HubType.Metadata, color = HubPalette.Muted)
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                importSuggestionId = null
+                val selected = selectedCollections.toSet()
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { store.acceptBackgroundAi(suggestedEntry.id, suggestion, selected) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { warning = "Не удалось применить предложение AI" }
+                }
+            }) { Text("Применить") } },
+            dismissButton = { TextButton(onClick = { importSuggestionId = null }) { Text("Закрыть") } },
+        )
+    }
     var playbackStart by rememberSaveable { mutableLongStateOf(initialFullscreenPosition ?: 0) }
     val playbackPositions = rememberSaveable { mutableMapOf<String, Long>() }
     val resumedPlayback = rememberVideoPlaybackHistory()
@@ -416,6 +449,13 @@ internal fun displayText(raw: String): String =
             fun Header() {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(e.readerTitle, fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+                    importAiResultLabel(e)?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
+                    if (e.importAiApproval != null) TextButton(onClick = {
+                        scope.launch { withContext(Dispatchers.IO) { store.cancelMaterialImportAi(context, e.id) } }
+                    }) { Text("Отменить AI-анализ") }
+                    if (e.backgroundAiSuggestion != null) TextButton(onClick = { importSuggestionId = e.id }) {
+                        Text("Посмотреть предложение AI")
+                    }
                     val format = if (onlineVideo && video == null && !article && !videoHidden) "Видео в источнике" else e.format
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SourceIcon(e.catalogSourceKey(), Modifier.size(16.dp), originUrl = e.url.takeIf(String::isNotBlank),

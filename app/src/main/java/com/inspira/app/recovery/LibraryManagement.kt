@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -59,10 +60,30 @@ internal fun DownloadHistoryScreen(
     onRetry: (String) -> Unit,
 ) {
     var queue by rememberSaveable { mutableStateOf(false) }
+    val fileJobs by store.fileJobs.collectAsState()
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    fun stop(job: ImportFileJob) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val previous = store.stopFileJob(job.id) ?: return@withContext
+                runCatching { cancelFileImport(context, store.projectId, previous) }
+                store.getFileJob(job.id)?.let { releaseCompletedFileGrants(context, store, it) }
+            }
+        }
+    }
+    fun retry(job: ImportFileJob) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                store.restartFileJob(job.id)?.let { runCatching { scheduleFileImport(context, store.projectId, it) } }
+            }
+        }
+    }
     val pending = remember(entries) { entries.filter { !it.collectionOnly && it.needsImport } }
     BackHandler(queue) { queue = false }
     if (queue) {
-        ActiveImportQueue(pending, onBack = { queue = false }, onOpen = onOpen, onSource = onSource, onCancel = onCancel)
+        ActiveImportQueue(pending, fileJobs.filter { it.pending }, onBack = { queue = false }, onOpen = onOpen,
+            onSource = onSource, onCancel = onCancel, onStopFiles = ::stop)
         return
     }
     val history by produceState<List<DownloadHistoryRow>?>(null, entries, store) {
@@ -74,14 +95,18 @@ internal fun DownloadHistoryScreen(
             .padding(horizontal = 12.dp).heightIn(min = 48.dp).testTag("open-import-queue")) {
             Glyph("list", HubPalette.Accent, 16.dp)
             Spacer(Modifier.width(6.dp))
-            Text(if (pending.isEmpty()) "Очередь" else "Очередь · ${pending.size}")
+            val count = pending.size + fileJobs.count(ImportFileJob::pending)
+            Text(if (count == 0) "Очередь" else "Очередь · $count")
         }
         when {
             history == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            history.orEmpty().isEmpty() -> Text("Здесь будут результаты загрузок", Modifier.padding(16.dp), color = HubPalette.Muted)
+            history.orEmpty().isEmpty() && fileJobs.none { !it.pending } -> Text("Здесь будут результаты загрузок", Modifier.padding(16.dp), color = HubPalette.Muted)
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("import-history"),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(fileJobs.filterNot(ImportFileJob::pending), key = { "local-${it.id}" }) { job ->
+                FileImportRow(job, onOpen, ::stop, ::retry)
+            }
             items(history.orEmpty(), key = { "${it.entry.id}:${it.event.id}" }) { row ->
                 val asset = remember(row.entry, store) { downloadOpenableMedia(row.entry, store) }
                 val id = row.entry.id
@@ -105,15 +130,18 @@ internal fun DownloadHistoryScreen(
 @Composable
 private fun ActiveImportQueue(
     entries: List<LibraryEntry>,
+    fileJobs: List<ImportFileJob>,
     onBack: () -> Unit,
     onOpen: (String) -> Unit,
     onSource: (String) -> Unit,
     onCancel: (String) -> Unit,
+    onStopFiles: (ImportFileJob) -> Unit,
 ) {
     LibraryManagementScreen("Очередь загрузок", onBack) {
-        if (entries.isEmpty()) Text("Активных загрузок нет", Modifier.padding(16.dp), color = HubPalette.Muted)
+        if (entries.isEmpty() && fileJobs.isEmpty()) Text("Активных загрузок нет", Modifier.padding(16.dp), color = HubPalette.Muted)
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("import-queue"),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(fileJobs, key = { "local-${it.id}" }) { job -> FileImportRow(job, onOpen, onStopFiles, {}) }
             items(entries, key = LibraryEntry::id) { entry ->
                 val status = if (entry.state == "PROCESSING") "Загружается" else "В очереди"
                 DownloadRow(entry, status, "", "Открыть материал", { onOpen(entry.id) }) {
@@ -121,6 +149,26 @@ private fun ActiveImportQueue(
                     HubIcon("close", "Отменить загрузку", { onCancel(entry.id) })
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FileImportRow(job: ImportFileJob, onOpen: (String) -> Unit, onStop: (ImportFileJob) -> Unit,
+    onRetry: (ImportFileJob) -> Unit) {
+    Surface(Modifier.fillMaxWidth().testTag("file-import-${job.id}"), shape = RoundedCornerShape(12.dp), color = HubPalette.Surface) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Glyph("document", HubPalette.Accent, 22.dp)
+            Column(Modifier.weight(1f)) {
+                Text(job.draft.name.ifBlank { "Файлы с устройства" }, style = HubType.CardTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val status = if (job.state == ImportFileState.COPYING) "${job.state.label} · ${job.copied}/${job.draft.uris.size}" else job.state.label
+                Text(job.error ?: status, style = HubType.Metadata,
+                    color = if (job.error == null) HubPalette.Muted else HubPalette.Danger)
+            }
+            if (job.state == ImportFileState.FAILED) HubIcon("reset", "Повторить сохранение", { onRetry(job) })
+            if (job.pending || job.state == ImportFileState.FAILED) HubIcon("close", "Отменить сохранение", { onStop(job) })
+            job.materialId?.let { id -> HubIcon("next", "Открыть материал", { onOpen(id) }) }
         }
     }
 }
