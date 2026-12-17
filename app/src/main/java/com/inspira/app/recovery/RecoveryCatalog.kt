@@ -59,7 +59,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -934,7 +935,7 @@ internal fun MaterialTile(
     }
     val reel = entry.isReel()
     val format = entry.format
-    val localReel = if (reel) entry.localReelVideo(store) else null
+    val localReel = if (reel) entry.localInstagramVideo(store) else null
     var adjustCover by rememberSaveable(entry.id, cover?.text("id")) { mutableStateOf(false) }
     // Match the visible gallery order, not obsolete retained resolution variants.
     val visuals = galleryAssets(entry, null)
@@ -988,11 +989,10 @@ internal fun MaterialTile(
     val posterRatio = if (file != null) rememberPhotoRatio(cover, file) else null
     val sourceRatio = if (prefersVideoFrame) assetAspectRatio(video) ?: posterRatio else posterRatio
     val portrait = sourceRatio?.takeIf { it < 1f && (isVideo || kind in listOf("image", "stack", "scan") || instagramPosterOnly) }
-    val portraitFeed = feedView && portrait != null && LocalDensity.current.fontScale < 1.5f
-    val fitPreview = portrait != null || instagramPosterOnly || missingVideo
+    val fitPreview = (!feedView && portrait != null) || instagramPosterOnly || missingVideo
     val previewRatio = when {
-        portrait != null -> portrait.coerceAtLeast(if (compact) .84f else .72f)
         feedView -> 16f / 9f
+        portrait != null -> portrait.coerceAtLeast(if (compact) .84f else .72f)
         compact -> 1f
         else -> 5f / 4f
     }
@@ -1033,7 +1033,7 @@ internal fun MaterialTile(
 
     @Composable
     fun Preview(modifier: Modifier) {
-        val previewShape = if (row || portraitFeed) RoundedCornerShape(HubDimensions.FieldRadius)
+        val previewShape = if (row) RoundedCornerShape(HubDimensions.FieldRadius)
             else RoundedCornerShape(topStart = HubDimensions.CardRadius, topEnd = HubDimensions.CardRadius)
         val gestures = if (cover != null && file != null) Modifier.combinedClickable(
             onClick = ::open, onLongClickLabel = "Настроить кадр обложки", onLongClick = { adjustCover = true },
@@ -1080,10 +1080,10 @@ internal fun MaterialTile(
             if (searchExcerpt != null) {
                 Text(searchExcerpt, Modifier.testTag("material-search-excerpt-${entry.id}"),
                     style = HubType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Ink)
-            } else if (!compactList && (row || portraitFeed || showCatalogDescription(entry)) && excerpt.isNotBlank()) {
+            } else if (!compactList && (row || showCatalogDescription(entry)) && excerpt.isNotBlank()) {
                 Text(excerpt, Modifier.testTag("material-excerpt-${entry.id}"),
                     style = HubType.Body,
-                    maxLines = if (row || portraitFeed) 2 else 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Muted)
+                    maxLines = if (row) 2 else 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Muted)
             }
             searchHint?.takeIf(String::isNotBlank)?.let {
                 val visibleHint = it.removeSuffix(" · ${entry.sourceLabel()}")
@@ -1094,15 +1094,7 @@ internal fun MaterialTile(
             Metadata()
         }
     }
-    if (portraitFeed && portrait != null && hasPreview) {
-        BoxWithConstraints(card) {
-            val mediaHeight = minOf(216.dp, maxWidth * .60f)
-            Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
-                Preview(Modifier.width(mediaHeight * portrait.coerceAtLeast(.5f)).height(mediaHeight))
-                Words(Modifier.weight(1f).padding(top = 5.dp, bottom = 5.dp, end = 2.dp))
-            }
-        }
-    } else if (feedView) {
+    if (feedView) {
         Column(card) {
             if (hasPreview) Preview(Modifier.fillMaxWidth().aspectRatio(previewRatio))
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
@@ -1199,74 +1191,73 @@ internal fun MediaCornerBadge(
 
 @Composable
 internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
-    val density = LocalDensity.current
-    val destinations = listOf("Библиотека" to "home", "Коллекции" to "folder",
-        "Добавить" to "add", "Поиск" to "search", "AI" to "star")
-    val measurer = rememberTextMeasurer()
-    val widths = remember(measurer, density.fontScale) {
-        destinations.associate { (label, _) ->
-            label to with(density) { measurer.measure(label, style = HubType.Navigation, softWrap = false).size.width.toDp() }
+    val largeText = LocalDensity.current.fontScale >= 1.3f
+
+    @Composable
+    fun Destination(label: String, icon: String, modifier: Modifier = Modifier, stacked: Boolean = false) {
+        val primary = icon == "add"
+        val active = label == current
+        val activate = { onSelect(label) }
+        val tint by animateColorAsState(
+            if (active) HubPalette.Accent else HubPalette.Muted,
+            tween(SelectionMotionMs), label = "Navigation icon",
+        )
+        val fill by animateColorAsState(
+            if (active) HubPalette.Soft else Color.Transparent,
+            tween(SelectionMotionMs), label = "Navigation selection",
+        )
+        Column(
+            modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(HubDimensions.FieldRadius))
+                .then(if (primary) Modifier.clickable(role = Role.Button, onClick = activate)
+                else Modifier.selectable(active, role = Role.Tab, onClick = activate))
+                .semantics { contentDescription = label }
+                .padding(horizontal = 1.dp, vertical = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (primary) {
+                Box(Modifier.size(if (stacked) 44.dp else 50.dp)
+                    .catalogGlass(40.dp, 4.dp, active = true), contentAlignment = Alignment.Center) {
+                    Glyph("add", Color.White, if (stacked) 24.dp else 30.dp)
+                }
+            } else {
+                Box(Modifier.size(39.dp, 26.dp).background(fill, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center) { Glyph(icon, tint, 21.dp, active = active) }
+            }
+            if (!primary || stacked) {
+                BasicText(label, style = HubType.Navigation.copy(
+                    color = if (primary) HubPalette.Accent else tint, textAlign = TextAlign.Center),
+                    maxLines = if (stacked) 2 else 1, modifier = Modifier.fillMaxWidth(),
+                    overflow = TextOverflow.Ellipsis,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = HubType.Navigation.fontSize,
+                        stepSize = .5.sp))
+            }
         }
     }
-    Column(Modifier.fillMaxWidth().background(catalogFrost).navigationBarsPadding().testTag("bottom-navigation")
-        .padding(horizontal = 5.dp, vertical = 4.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().catalogGlass(26.dp, 5.dp)) {
-            fun minimumWidth(destination: String, showAddLabel: Boolean): Dp = maxOf(
-                HubDimensions.TouchTarget,
-                if (destination == "Добавить" && !showAddLabel) 50.dp else widths.getValue(destination) + 10.dp,
-            )
-            val split = destinations.fold(0.dp) { total, (destination, _) ->
-                total + minimumWidth(destination, false)
-            } + 8.dp > maxWidth
-            val rows = destinations.chunked(if (split) 3 else destinations.size)
-            Column(Modifier.selectableGroup()) {
-                rows.forEach { row ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        if (split && row.size == 2) Spacer(Modifier.weight(24f))
-                        row.forEach { (destination, icon) ->
-                            val label = destination
-                            val primary = icon == "add"
-                            val active = current == destination
-                            val activate = { onSelect(destination) }
-                            val tint by animateColorAsState(
-                                if (primary) Color.White else if (active) HubPalette.Accent else HubPalette.Muted,
-                                tween(SelectionMotionMs), label = "Navigation icon",
-                            )
-                            val fill by animateColorAsState(
-                                if (primary) HubPalette.Accent else if (active) HubPalette.Soft else Color.Transparent,
-                                tween(SelectionMotionMs), label = "Navigation selection",
-                            )
-                            Column(
-                                Modifier.weight(minimumWidth(destination, split).value)
-                                    .heightIn(min = 54.dp).clip(RoundedCornerShape(HubDimensions.FieldRadius))
-                                    .then(if (primary) Modifier.clickable(role = Role.Button, onClick = activate)
-                                    else Modifier.selectable(active, role = Role.Tab, onClick = activate))
-                                    .semantics { contentDescription = label }
-                                    .padding(horizontal = 4.dp, vertical = 3.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                if (primary) {
-                                    Box(Modifier.size(if (split) 36.dp else 42.dp)
-                                        .catalogGlass(40.dp, 4.dp, active = true), contentAlignment = Alignment.Center) {
-                                        Glyph(icon, Color.White, if (split) 22.dp else 26.dp)
-                                    }
-                                } else {
-                                    Box(Modifier.size(39.dp, 26.dp).background(fill, RoundedCornerShape(12.dp)),
-                                        contentAlignment = Alignment.Center) { Glyph(icon, tint, 21.dp, active = active) }
-                                }
-                                if (!primary || split) {
-                                    Text(label, style = HubType.Navigation.copy(
-                                        color = if (primary) HubPalette.Accent else tint, textAlign = TextAlign.Center),
-                                        maxLines = if (split) 2 else 1,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                        if (split && row.size == 2) Spacer(Modifier.weight(24f))
+
+    Column(Modifier.fillMaxWidth().background(catalogFrost)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+        .testTag("bottom-navigation").padding(horizontal = 5.dp, vertical = 4.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().catalogGlass(26.dp, 5.dp).testTag("bottom-navigation-surface")) {
+            val stacked = (largeText && maxWidth < 520.dp) || maxWidth < 280.dp
+            Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (stacked) {
+                    Column(Modifier.weight(1f)) {
+                        Destination("Библиотека", "home", Modifier.fillMaxWidth(), stacked = true)
+                        Destination("Коллекции", "folder", Modifier.fillMaxWidth(), stacked = true)
                     }
+                    Destination("Добавить", "add", Modifier.width(92.dp), stacked = true)
+                    Column(Modifier.weight(1f)) {
+                        Destination("Поиск", "search", Modifier.fillMaxWidth(), stacked = true)
+                        Destination("AI", "star", Modifier.fillMaxWidth(), stacked = true)
+                    }
+                } else {
+                    Destination("Библиотека", "home", Modifier.weight(1f))
+                    Destination("Коллекции", "folder", Modifier.weight(1f))
+                    Destination("Добавить", "add", Modifier.weight(1f))
+                    Destination("Поиск", "search", Modifier.weight(1f))
+                    Destination("AI", "star", Modifier.weight(1f))
                 }
             }
         }

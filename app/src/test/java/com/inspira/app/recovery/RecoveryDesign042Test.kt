@@ -16,7 +16,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -25,6 +27,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.github.takahirom.roborazzi.captureRoboImage
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -50,11 +53,25 @@ class RecoveryDesign042Test {
         }
     }
 
-    @Test fun narrowNavigationKeepsAllFiveVisibleLabelsAt200Percent() {
+    @Test fun navigationUsesEqualCenteredSlotsAtPhoneWidth() {
+        compose.setContent { RecoveryTheme { RecoveryBottomBar("Библиотека") {} } }
+        val bar = compose.onNodeWithTag("bottom-navigation-surface").getUnclippedBoundsInRoot()
+        val actions = listOf("Библиотека", "Коллекции", "Добавить", "Поиск", "AI").map {
+            compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot()
+        }
+        assertEquals((bar.left + bar.right).value / 2, (actions[2].left + actions[2].right).value / 2, .5f)
+        assertTrue(actions.all { it.top == actions[0].top && it.bottom == actions[0].bottom })
+        val widths = actions.map { (it.right - it.left).value }
+        assertTrue(widths.max() - widths.min() <= 1f)
+        compose.onRoot().captureRoboImage("recovery-navigation-centered.png")
+    }
+
+    @Test fun narrowNavigationKeepsAllFiveVisibleLabelsAt130And200Percent() {
         var selected: String? = null
+        val fontScale = mutableStateOf(1.3f)
         compose.setContent {
             val density = LocalDensity.current.density
-            CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale.value)) {
                 RecoveryTheme {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                         RecoveryBottomBar("Библиотека") { selected = it }
@@ -62,22 +79,25 @@ class RecoveryDesign042Test {
                 }
             }
         }
-        listOf("Библиотека", "Коллекции", "Добавить", "Поиск", "AI").forEach { title ->
-            val action = compose.onNodeWithContentDescription(title)
-            val bounds = action.getUnclippedBoundsInRoot()
-            assertTrue("$title touch width", bounds.right - bounds.left >= 48.dp)
-            assertTrue("$title touch height", bounds.bottom - bounds.top >= 48.dp)
-            action.assertHasClickAction()
-            compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed()
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get ->
-                    val results = mutableListOf<TextLayoutResult>()
-                    get(results)
-                    val layout = results.single()
-                    assertTrue(title, layout.lineCount in 1..2)
-                    val lastLine = layout.lineCount - 1
-                    assertTrue(title, !layout.isLineEllipsized(lastLine))
-                    assertEquals(title, title.length, layout.getLineEnd(lastLine, visibleEnd = true))
-                }
+        for (scale in listOf(1.3f, 2f)) {
+            compose.runOnIdle { fontScale.value = scale }
+            listOf("Библиотека", "Коллекции", "Добавить", "Поиск", "AI").forEach { title ->
+                val action = compose.onNodeWithContentDescription(title)
+                val bounds = action.getUnclippedBoundsInRoot()
+                assertTrue("$title touch width", bounds.right - bounds.left >= 48.dp)
+                assertTrue("$title touch height", bounds.bottom - bounds.top >= 48.dp)
+                action.assertHasClickAction()
+                compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get ->
+                        val results = mutableListOf<TextLayoutResult>()
+                        get(results)
+                        val layout = results.single()
+                        assertTrue(title, layout.lineCount in 1..2)
+                        val lastLine = layout.lineCount - 1
+                        assertTrue(title, !layout.isLineEllipsized(lastLine))
+                        assertEquals(title, title.length, layout.getLineEnd(lastLine, visibleEnd = true))
+                    }
+            }
         }
         compose.onNodeWithText("Коллекции").performClick()
         compose.runOnIdle { assertEquals("Коллекции", selected) }

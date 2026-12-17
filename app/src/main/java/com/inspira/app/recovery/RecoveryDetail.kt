@@ -86,6 +86,7 @@ internal fun displayText(raw: String): String =
     onOpenReference: ((String) -> Unit)? = null,
     referenceLibrary: List<LibraryEntry> = entries,
     foreground: Boolean = true,
+    playbackAllowed: Boolean = foreground,
 ) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val pager=rememberPagerState(initialPage=entries.indexOfFirst{it.id==initialId}.coerceAtLeast(0),pageCount={entries.size})
@@ -410,7 +411,7 @@ internal fun displayText(raw: String): String =
             }
             val visuals = e.visualAttachments
             val originalIds = e.content.map { it.text("id") }.toSet()
-            val video = if (e.isReel()) e.localReelVideo(store)
+            val video = if (instagram) e.localInstagramVideo(store)
                 else visuals.firstOrNull { store.usableVideoFile(it) != null }
             val socialMedia = supportsExternalMedia(e.url)
             val originalPhoto = visuals.firstOrNull {
@@ -426,7 +427,10 @@ internal fun displayText(raw: String): String =
                 socialMedia && video == null -> originalPhoto ?: e.cover
                 else -> e.localCover(store)
             }
-            val inlineVideo = blocks.any { it.text("kind") == "VIDEO" && it.text("attachmentId") == video?.text("id") }
+            val article = e.format == "Статья"
+            val inlineVideo = article && video != null && blocks.any {
+                it.text("kind") in setOf("VIDEO", "EMBED") && it.text("attachmentId") == video.text("id")
+            }
             val heroVideo = video.takeUnless { inlineVideo || firstIsPhoto }
             val onlineVideo = youtubeVideoId(e.url) != null || e.expectsInstagramVideo() || isDirectVideoUrl(e.url)
             val offlineMedia = socialMedia && (video != null || !onlineVideo && originalPhoto != null)
@@ -455,7 +459,6 @@ internal fun displayText(raw: String): String =
                 ), fit = true, target = 1200, framing = e.imageFraming(asset),
                     catalogCover = catalogCoverKey(e, asset).takeIf { isCover }, coverShape = RectangleShape)
             }
-            val article = e.format == "Статья"
             @Composable
             fun Header() {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -515,7 +518,9 @@ internal fun displayText(raw: String): String =
                 val candidates = if (article) listOfNotNull(cover)
                 else galleryAssets(e, requested ?: galleryStart?.text("id") ?: heroVideo?.text("id"))
                     .ifEmpty { listOfNotNull(heroVideo ?: cover) }
-                candidates.filter { store.playableLocalMedia(it) != null }
+                val playable = candidates.filter { store.playableLocalMedia(it) != null }
+                if (!article && requested == null && heroVideo != null && playable.none { it.text("id") == heroVideo.text("id") }) listOf(heroVideo) + playable
+                else playable
             }
             val inlineCoverIndex = if (article) blocks.indexOfFirst { block ->
                 block.text("kind") == "IMAGE" && e.visualAttachments.any {
@@ -533,7 +538,7 @@ internal fun displayText(raw: String): String =
                         resumedPlayback = resumedPlayback,
                         onPlaybackEnd = { asset, playback -> resumedPlayback.storePlayback(videoPlaybackKey(e.id, asset), playback) },
                         onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
-                        active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
+                        active = playbackAllowed && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
                             !modalOpen && operation == null,
                         playingId = playingId, onPlay = { playingId = it },
                         maxHeight = if (article) 240 else 720,
@@ -558,12 +563,12 @@ internal fun displayText(raw: String): String =
                     Box(
                         Modifier.fillMaxWidth().height(height).clip(corners)
                             .background(mediaBackdrop.brush())
-                            .combinedClickable(onClickLabel = if (sourcePlayback) "Источник видео" else "Открыть медиа",
+                            .combinedClickable(onClickLabel = if (sourcePlayback) "Смотреть в источнике" else "Открыть медиа",
                                 onLongClickLabel = "Настроить ракурс изображения",
                                 onLongClick = if (cover != null && file != null && cover.text("mimeType").startsWith("image/"))
                                     ({ frameImage(cover, maxWidth.value / height.value) }) else null,
                                 onClick = {
-                                    if (sourcePlayback) sourceActions = e.url
+                                    if (sourcePlayback) openSource()
                                     else openMedia(heroVideo?.text("id") ?: cover?.text("id"))
                                 }),
                         contentAlignment = Alignment.Center,
@@ -780,6 +785,7 @@ internal fun displayText(raw: String): String =
                         val embedUrl = block.text("embedOriginUrl")
                         val sameVideo = youtubeVideoId(e.url)?.let { it == youtubeVideoId(embedUrl) } == true ||
                             instagramPostIdentity(e.url)?.let { it == instagramPostIdentity(embedUrl) } == true
+                        val alreadyShown = !article && local != null && heroAssets.any { it.text("id") == local.text("id") }
                         val redundantEmbed = block.text("kind") == "EMBED" &&
                             ((sameVideo && video != null && local == null) ||
                                 (sourcePlayback && file != null && local == null))
@@ -790,7 +796,7 @@ internal fun displayText(raw: String): String =
                                 resumedPlayback = resumedPlayback,
                                 onPlaybackEnd = { asset, playback -> resumedPlayback.storePlayback(videoPlaybackKey(e.id, asset), playback) },
                                 onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
-                                active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
+                                active = playbackAllowed && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
                                     !modalOpen && operation == null,
                                 playingId = playingId, onPlay = { playingId = it },
                                 maxHeight = 360,
@@ -800,7 +806,7 @@ internal fun displayText(raw: String): String =
                                 onFrame = { asset, position -> capture(e, asset, position) },
                                 onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
                                 onRemove = { confirmMediaRemoval(e, it) }, viewportHeight = playerViewportHeight)
-                        } else if (!redundantEmbed) {
+                        } else if (!alreadyShown && !redundantEmbed) {
                             val source = embedUrl.ifBlank { block.text("videoOriginUrl") }.ifBlank { e.url }
                             if (local != null) TextButton(onClick = { openMedia(local.text("id")) }) {
                                 Text("Воспроизвести сохранённое видео")
@@ -879,7 +885,7 @@ internal fun displayText(raw: String): String =
                 },
                     onFrame = { asset, time -> capture(entry, asset, time) },
                     initialMs = playbackStart, initialPlayback = playbackStartState, resumedPlayback = resumedPlayback,
-                    playingAllowed = foreground && operation == null && !modalOpen,
+                    playingAllowed = playbackAllowed && operation == null && !modalOpen,
                     onPlaybackReturn = { asset, playback ->
                         resumedPlayback.storePlayback(videoPlaybackKey(entry.id, asset), playback)
                         onReturnFullscreenPlayback?.invoke(entry, asset, playback)

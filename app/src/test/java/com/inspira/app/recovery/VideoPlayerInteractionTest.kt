@@ -87,9 +87,9 @@ class VideoPlayerInteractionTest {
             val picture = compose.onNodeWithTag("video-picture")
             val expand = compose.onNodeWithContentDescription("Развернуть видео").assertIsDisplayed()
             val bounds = picture.getUnclippedBoundsInRoot()
-            val corner = expand.getUnclippedBoundsInRoot()
-            assertEquals(bounds.right, corner.right)
-            assertEquals(bounds.bottom, corner.bottom)
+            val button = expand.getUnclippedBoundsInRoot()
+            val tools = compose.onNodeWithTag("video-controls").getUnclippedBoundsInRoot()
+            assertTrue(button.top >= bounds.bottom && button.bottom <= tools.bottom)
             expand.performTouchInput { click() }
             compose.onNodeWithContentDescription("Вернуть обычный вид").assertIsDisplayed()
             compose.onNodeWithContentDescription("Развернуть видео").assertDoesNotExist()
@@ -130,7 +130,7 @@ class VideoPlayerInteractionTest {
             try {
                 imageFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             } finally { bitmap.recycle() }
-            videoFile.writeBytes(byteArrayOf())
+            videoFile.writeBytes(byteArrayOf(1))
             val photo = JSONObject().put("id", "photo").put("sha256", imageHash)
                 .put("mimeType", "image/png").put("width", 120).put("height", 150).put("role", "CONTENT")
             val video = JSONObject().put("id", "video").put("sha256", videoHash)
@@ -289,7 +289,7 @@ class VideoPlayerInteractionTest {
                 val picture = compose.onNodeWithTag("video-picture")
                 val originalBounds = picture.getUnclippedBoundsInRoot()
                 val actions = compose.onNodeWithTag("video-touch-surface").fetchSemanticsNode().config[SemanticsActions.CustomActions]
-                compose.runOnIdle { assertTrue(actions.single().action()) }
+                compose.runOnIdle { assertTrue(actions.first { it.label == "Показать или скрыть инструменты" }.action()) }
                 compose.mainClock.advanceTimeBy(500)
                 compose.onNodeWithTag("video-controls").assertIsDisplayed()
                 badge.assertDoesNotExist()
@@ -300,8 +300,8 @@ class VideoPlayerInteractionTest {
                 compose.onNodeWithTag("video-progress").assertIsDisplayed()
                 val corner = compose.onNodeWithTag("video-screen-mode").getUnclippedBoundsInRoot()
                 val controls = compose.onNodeWithTag("video-controls").getUnclippedBoundsInRoot()
-                assertEquals(originalBounds.right, corner.right)
-                assertTrue(corner.bottom <= controls.top)
+                assertTrue(corner.top >= controls.top && corner.bottom <= controls.bottom)
+                assertTrue(corner.right <= originalBounds.right)
                 compose.onRoot().captureRoboImage("recovery-reels-controls.png")
             } finally {
                 videoFile.delete()

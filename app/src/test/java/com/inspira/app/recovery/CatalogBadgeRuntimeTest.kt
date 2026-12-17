@@ -81,9 +81,9 @@ class CatalogBadgeRuntimeTest {
             .captureToImage().asAndroidBitmap()
         val y = bitmap.height / 2
         assertEquals(android.graphics.Color.RED, bitmap.getPixel(bitmap.width / 2, y))
-        assertEquals(android.graphics.Color.RED, bitmap.getPixel(bitmap.width / 8, y))
-        assertTrue("The whole downloaded poster is visible at its original proportions",
-            kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - 90f / 160f) < .02f)
+        assertTrue(bitmap.getPixel(bitmap.width / 8, y) != android.graphics.Color.RED)
+        assertTrue("The cover fills the feed width while the download-only poster fits inside",
+            kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - 16f / 9f) < .02f)
         compose.onRoot().captureRoboImage("recovery-instagram-whole-poster.png")
     }
 
@@ -99,7 +99,7 @@ class CatalogBadgeRuntimeTest {
             }
         }
         val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
-        for ((view, expectedRatio) in listOf(0 to 90f / 160f, 1 to .72f, 2 to .72f, 3 to .84f)) {
+        for ((view, expectedRatio) in listOf(0 to 16f / 9f, 1 to .72f, 2 to .72f, 3 to .84f)) {
             compose.runOnIdle { mode.intValue = view }
             settledPreview(entry)
             val bitmap = preview.captureToImage().asAndroidBitmap()
@@ -108,7 +108,13 @@ class CatalogBadgeRuntimeTest {
             assertEquals(view == 0, bitmap.getPixel(bitmap.width / 16, bitmap.height / 2) == android.graphics.Color.BLUE)
             val card = compose.onNodeWithTag("material-${entry.id}").getUnclippedBoundsInRoot()
             val menu = compose.onNodeWithTag("material-edit-${entry.id}", useUnmergedTree = true).getUnclippedBoundsInRoot()
-            assertEquals(if (view == 0) 6.dp else 2.dp, card.right - menu.right)
+            assertEquals(2.dp, card.right - menu.right)
+            if (view == 0) {
+                val cover = preview.getUnclippedBoundsInRoot()
+                assertEquals(card.left, cover.left)
+                assertEquals(card.right, cover.right)
+                assertTrue("The heading is below the preview", menu.top >= cover.bottom)
+            }
             assertEquals(48.dp, menu.right - menu.left)
             assertEquals(48.dp, menu.bottom - menu.top)
             if (view == 1) {

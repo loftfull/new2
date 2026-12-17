@@ -465,7 +465,8 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     var fillFrame by rememberSaveable(file) { mutableStateOf(false) }
     val zoomCallback by rememberUpdatedState(onZoom)
     val visibleChrome = if (onToggleChrome != null) chromeVisible else localChrome
-    val modeButtonVisible = !fullscreen && onFull != null && (visibleChrome || !wantsPlayback)
+    val canExpand = !fullscreen && onFull != null
+    val modeButtonVisible = canExpand && !visibleChrome
     fun toggleControls() { if (onToggleChrome != null) toggleChrome?.invoke() else localChrome = !localChrome }
     fun setControls(visible: Boolean) {
         if (!visible) {
@@ -626,6 +627,8 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             }
             onSaveVideo?.let { VideoAction("download", "Скачать видео", tint, accent, onClick = it) }
             onShareVideo?.let { VideoAction("share", "Поделиться видео", tint, accent, onClick = it) }
+            if (canExpand) VideoAction("fullscreen", "Развернуть видео", tint, accent,
+                tag = "video-screen-mode", onClick = ::enterFullscreen)
             val canFrameCover = onAdjustCover != null && !wantsPlayback
             if (canFrameCover) {
                 VideoAction("crop", "Настроить ракурс обложки", tint, accent, onClick = requireNotNull(onAdjustCover))
@@ -759,7 +762,10 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                         tapPlayback()
                         true
                     }
-                    customActions = listOf(CustomAccessibilityAction("Показать или скрыть инструменты") { toggleControls(); true })
+                    customActions = buildList {
+                        add(CustomAccessibilityAction("Показать или скрыть инструменты") { toggleControls(); true })
+                        if (canExpand) add(CustomAccessibilityAction("Развернуть видео") { enterFullscreen(); true })
+                    }
                 }
                 .pointerInput(file, widthPx, heightPx, videoWidth, videoHeight, fitScale) {
                     fun videoTouchBounds() = videoGestureBounds(viewport, fitScale, videoWidth, videoHeight, widthPx, heightPx)
@@ -821,7 +827,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 }
             }
             if (modeButtonVisible) {
-                VideoModeButton(expanded = false, onClick = ::enterFullscreen, modifier = Modifier.align(Alignment.BottomEnd))
+                VideoModeButton(onClick = ::enterFullscreen, modifier = Modifier.align(Alignment.BottomEnd))
             }
         }
     }
@@ -1014,7 +1020,12 @@ internal fun LibraryStore.playableLocalMedia(asset: JSONObject): File? =
     resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
 ) {
     val assets = remember(entry, requestedId, store) {
-        galleryAssets(entry, requestedId).filter { store.playableLocalMedia(it) != null }
+        val visible = galleryAssets(entry, requestedId).filter { store.playableLocalMedia(it) != null }
+        val requestedVideo = entry.content.firstOrNull {
+            it.text("id") == requestedId && store.usableVideoFile(it) != null
+        }
+        if (requestedVideo != null && visible.none { it.text("id") == requestedId }) listOf(requestedVideo) + visible
+        else visible
     }
     if (assets.isEmpty()) {
         PostActionSheet("Просмотр материала", onDismiss) {

@@ -191,15 +191,15 @@ internal fun BoxScope.CompactVideoBadge(reel: Boolean, duration: String?) {
 }
 
 @Composable
-internal fun VideoModeButton(expanded: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val label = if (expanded) "Вернуть обычный вид" else "Развернуть видео"
-    Box(modifier.size(48.dp).testTag("video-screen-mode").clip(CircleShape)
+internal fun VideoModeButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(10.dp)
+    Box(modifier.size(HubDimensions.TouchTarget).testTag("video-screen-mode").clip(shape)
         .clickable(role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = label },
+        .semantics { contentDescription = "Развернуть видео" },
         contentAlignment = Alignment.Center) {
-        Box(Modifier.size(30.dp).background(Color(0xB31B2432), CircleShape),
+        Box(Modifier.size(34.dp).background(HubPalette.Surface.copy(alpha = .96f), shape),
             contentAlignment = Alignment.Center) {
-            Glyph(if (expanded) "fullscreen-exit" else "fullscreen", Color.White, 19.dp)
+            Glyph("fullscreen", HubPalette.Accent, 21.dp)
         }
     }
 }

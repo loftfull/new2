@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.toPixelMap
@@ -78,19 +79,25 @@ class RecoveryPlaybackTest {
             .put("sourceUrl", "https://www.instagram.com/reel/ExampleQa/")
             .put("attachments", JSONArray().put(asset)))
         val position = java.util.concurrent.atomic.AtomicLong()
-        val resumed = mapOf(videoPlaybackKey(entry.id, asset) to VideoPlayback(8_000, false))
+        val key = videoPlaybackKey(entry.id, asset)
+        val resumed = mutableStateOf(mapOf(key to VideoPlayback(8_000, false)))
         val reelsMode = mutableStateOf(false)
+        val showReels = mutableStateOf(true)
         try {
             compose.setContent {
                 RecoveryTheme {
                     Box(Modifier.width(320.dp).height(480.dp).testTag("portrait-reader-viewport")) {
-                        if (reelsMode.value) ReelsViewer(listOf(entry), store, {}, {}, resumedPlayback = resumed)
-                        else LazyColumn {
+                        val stateHolder = rememberSaveableStateHolder()
+                        if (reelsMode.value) {
+                            if (showReels.value) stateHolder.SaveableStateProvider("reels") {
+                                ReelsViewer(listOf(entry), store, {}, {}, resumedPlayback = resumed.value)
+                            }
+                        } else LazyColumn {
                             item {
                                 DetailMedia(entry, store, listOf(asset), true, null, {}, 720,
                                     onFull = { _, _ -> }, onEdit = {}, onScan = {}, onFrame = { _, _ -> },
                                     onSave = {}, onShare = {}, onCollect = {}, onRemove = {},
-                                    resumedPlayback = resumed, viewportHeight = 480.dp,
+                                    resumedPlayback = resumed.value, viewportHeight = 480.dp,
                                     onPlaybackPosition = { _, ms -> position.set(ms) })
                             }
                         }
@@ -133,14 +140,31 @@ class RecoveryPlaybackTest {
                     androidx.compose.ui.geometry.Offset(width * .70f, centerY + height * .30f))
             }
             compose.waitUntil(10_000) { position.get() in 15_000L..19_000L }
+            val start = position.get()
             surface.performTouchInput { click(center) }
             surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Воспроизведение"))
+            compose.waitUntil(15_000) { position.get() > start + 700L }
             surface.performTouchInput { click(center) }
             surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Пауза"))
             compose.runOnIdle { reelsMode.value = true }
             assertPanelFits()
             compose.onNodeWithContentDescription("Шаг перемотки").assert(
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1 с"))
+            val progress = compose.onNodeWithTag("video-progress")
+            fun reelPosition() = progress.fetchSemanticsNode().config
+                .getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current ?: 0f
+            compose.waitUntil(30_000) { reelPosition() in 7_500f..8_500f }
+            surface.performTouchInput { click(center) }
+            compose.waitUntil(15_000) { reelPosition() > 10_000f }
+            surface.performTouchInput { click(center) }
+            compose.runOnIdle { showReels.value = false }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                resumed.value = mapOf(key to VideoPlayback(15_000, false, muted = true, speed = 1.5f))
+                showReels.value = true
+            }
+            compose.waitUntil(30_000) { reelPosition() in 14_500f..15_500f }
+            compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed()
         } finally {
             preferences.edit().putInt("seek_seconds", previousStep).commit()
             if (ownsFile) mediaFile.delete()

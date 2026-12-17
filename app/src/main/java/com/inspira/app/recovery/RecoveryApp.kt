@@ -537,7 +537,7 @@ private fun RecoveryLibrary(
         scope.launch { drawerState.close(); action() }
     }
     @Composable
-    fun DetailScreen(id: String, ids: List<String>, foreground: Boolean) {
+    fun DetailScreen(id: String, ids: List<String>, foreground: Boolean, playbackAllowed: Boolean = foreground) {
         val entries = remember(ids, materialById) { ids.mapNotNull(materialById::get) }
         if (entries.isNotEmpty()) stateHolder.SaveableStateProvider("detail:$id") {
             RecoveryDetail(
@@ -546,7 +546,7 @@ private fun RecoveryLibrary(
                 onAnalyze = { id -> aiMaterialId = id },
                 onOpenReference = ::openAiMaterial,
                 referenceLibrary = all,
-                foreground = foreground,
+                foreground = foreground, playbackAllowed = playbackAllowed,
                 fromCollection = collection != null && !returnToSearch,
                 initialFullscreenPosition = initialFullscreenPosition,
                 initialFullscreenPlayback = initialFullscreenPlayback,
@@ -761,7 +761,7 @@ private fun RecoveryLibrary(
                                 shared, this@AnimatedContent, animatedMaterial?.id, coverPreview)) {
                                 when (destination) {
                                     CatalogHomeScreen -> CatalogScreen()
-                                    is CatalogMaterialScreen -> DetailScreen(destination.id, destination.ids, foreground && !overlayOpen)
+                                    is CatalogMaterialScreen -> DetailScreen(destination.id, destination.ids, foreground, foreground && !overlayOpen && !drawerVisible)
                                     OtherLibraryScreen -> Unit
                                 }
                             }
@@ -772,7 +772,7 @@ private fun RecoveryLibrary(
                             else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
                                 RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openAiMaterial)
                             }
-                            else if (selected != null) DetailScreen(selected!!, detailIds, foreground = !overlayOpen)
+                            else if (selected != null) DetailScreen(selected!!, detailIds, foreground = true, playbackAllowed = !overlayOpen && !drawerVisible)
                             else if (reelsOpen) {
                                 val entries = remember(reelsIds, materialById) { reelsIds.mapNotNull(materialById::get) }
                                 var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }
@@ -781,6 +781,7 @@ private fun RecoveryLibrary(
                                         onDetails = { id -> detailIds = reelsIds; selected = id },
                                         onSave = ::saveMediaFile, onShare = ::send,
                                         resumedPlayback = reelsFullscreenPlayback,
+                                        playingAllowed = !overlayOpen && !drawerVisible && frameRequest == null,
                                         onPlaybackEnd = { id, asset, playback ->
                                             reelsFullscreenPlayback.storePlayback(videoPlaybackKey(id, asset), playback)
                                         },

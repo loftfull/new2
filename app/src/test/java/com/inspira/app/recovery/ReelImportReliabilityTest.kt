@@ -66,6 +66,22 @@ class ReelImportReliabilityTest {
         assertNotNull(store.usableVideoFile(asset)) // Cheap UI check; import explicitly verifies the hash.
         assertNull(store.usableVideoFile(asset,true))
     }
+
+    @Test fun instagramPlayerChoosesTheCurrentOriginalBeforeAnOlderLocalVideo() {
+        val older = storedVideo().put("id", "older")
+        val current = storedVideo(byteArrayOf(4, 5, 6)).put("id", "current")
+        for (kind in listOf("p", "reel")) {
+            val entry = LibraryEntry(JSONObject()
+                .put("sourceUrl", "https://www.instagram.com/$kind/CurrentClip/")
+                .put("attachments", JSONArray().put(older).put(current))
+                .put("webPublication", JSONObject().put("instagramOriginalIds", JSONArray().put("current"))))
+            assertEquals("current", entry.localInstagramVideo(store)?.text("id"))
+            val currentFile = checkNotNull(store.localFile(current))
+            currentFile.writeBytes(byteArrayOf())
+            assertEquals("older", entry.localInstagramVideo(store)?.text("id"))
+            currentFile.writeBytes(byteArrayOf(4, 5, 6))
+        }
+    }
     @Test fun verifiedDownloadAtomicallyRepairsItsCorruptContentAddressedFile() {
         val original=storedVideo();val target=store.localFile(original)!!
         target.writeBytes(byteArrayOf(7,8,9))

@@ -481,7 +481,7 @@ class MediaAndCalendarRuntimeTest {
         val photo = org.json.JSONObject().put("id", "photo").put("sha256", digest)
             .put("mimeType", "image/png").put("role", "CONTENT").put("width", 320).put("height", 420)
         val videoHash = "d".repeat(64)
-        val clip = store.mediaRoot.resolve(videoHash).apply { writeBytes(byteArrayOf()) }
+        val clip = store.mediaRoot.resolve(videoHash).apply { writeBytes(byteArrayOf(1)) }
         val video = org.json.JSONObject().put("id", "video").put("sha256", videoHash)
             .put("mimeType", "video/mp4").put("role", "CONTENT").put("width", 1080).put("height", 1920)
         val entry = LibraryEntry(org.json.JSONObject().put("id", "mixed").put("title", "Карусель")

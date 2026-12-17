@@ -139,7 +139,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                 val asset = assets.getOrNull(index) ?: return@HorizontalPager
                 val id = asset.text("id")
                 val video = asset.text("mimeType").startsWith("video/")
-                val file = store.localFile(asset)
+                val file = store.playableLocalMedia(asset)
                 val poster = entry.cover?.takeIf { video && assets.size == 1 }
                 val posterFile = poster?.let(store::localFile)
                 val mediaBackdrop = rememberMediaBackdrop(background, image = if (video) posterFile else file,
