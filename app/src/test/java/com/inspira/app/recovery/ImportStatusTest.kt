@@ -78,6 +78,19 @@ class ImportStatusTest {
         assertNull(announced())
     }
 
+    @Test fun everyOutcomeHasItsOwnHeadline() {
+        // The state of the material decides what the user is told. Two
+        // outcomes may never share a headline, otherwise the user cannot
+        // tell a finished import from a continuing one.
+        val headlines = listOf("READY", "PARTIAL", "QUEUED", "CANCELLED", "FAILED", "ERROR")
+            .map { importOutcomeHeadline(it) }
+        assertTrue(headlines.all { it != null })
+        assertEquals(headlines.size, headlines.distinct().size)
+        // A running import has no summary at all.
+        assertNull(importOutcomeHeadline("PROCESSING"))
+        assertNull(importOutcomeHeadline(""))
+    }
+
     @Test fun nothingIsAnnouncedWhenTheUserDoesNotWantIt() {
         ImportStatus(context, notify = false).finished("Материал", "READY")
         assertNull(announced())

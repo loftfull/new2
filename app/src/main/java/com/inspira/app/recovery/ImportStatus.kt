@@ -16,6 +16,24 @@ internal const val ImportForegroundNotificationId = 4201
 internal const val ImportFinishedNotificationId = 4202
 
 /**
+ * The headline of the summary that closes a background import.
+ *
+ * The state of the material decides what the user is told. A retryable
+ * failure puts the material back into the queue: the import did not stop, it
+ * continues, and the user has to see that - otherwise a material that is
+ * still being fetched looks abandoned. A running import has no summary at
+ * all, the ongoing notification says so.
+ */
+internal fun importOutcomeHeadline(state: String): String? = when (state) {
+    "READY" -> "Импорт завершён"
+    "PARTIAL" -> "Импорт завершён частично"
+    "QUEUED" -> "Импорт будет повторён"
+    "CANCELLED" -> "Импорт отменён"
+    "FAILED", "ERROR" -> "Импорт не удался"
+    else -> null
+}
+
+/**
  * The visible half of a background import.
  *
  * Until now the import was completely invisible: the work happened in the
@@ -57,18 +75,7 @@ internal class ImportStatus(context: Context, private val notify: Boolean) {
     fun finished(title: String, state: String) {
         if (!notify) return
         val service = notifications ?: return
-        val headline = when (state) {
-            "READY" -> "Импорт завершён"
-            "PARTIAL" -> "Импорт завершён частично"
-            // The work goes back into the queue. The import did not stop, it
-            // continues - the user has to see that, otherwise the material
-            // looks abandoned while it is still being fetched.
-            "QUEUED" -> "Импорт будет повторён"
-            "CANCELLED" -> "Импорт отменён"
-            "FAILED", "ERROR" -> "Импорт не удался"
-            // The work is still running: the ongoing notification says so.
-            else -> return
-        }
+        val headline = importOutcomeHeadline(state) ?: return
         // A device that revoked the permission shows nothing. The import
         // still finishes; only the status is missing.
         if (!notificationsAllowed()) return

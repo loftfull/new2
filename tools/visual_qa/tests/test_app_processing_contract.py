@@ -113,6 +113,26 @@ def test_a_retry_is_announced_as_a_continuation() -> None:
     assert '"PROCESSING"' not in status.split("fun finished(")[1].split("private fun build(")[0]
 
 
+def test_a_retryable_failure_reaches_the_queue_and_the_notification() -> None:
+    """The retry and the summary have to be one chain, not two intentions.
+
+    A retryable failure puts the material back into the queue, the worker
+    reports the state that is stored afterwards, and the summary turns that
+    state into the sentence the user reads.
+    """
+    importer = _source("PublicationImport.kt")
+    # The failure path writes the queue state and asks for a retry.
+    assert 'put("state", if (retry) "QUEUED" else "PARTIAL")' in importer
+    assert "Result.retry()" in importer
+    # The worker closes the work with the state that is really stored.
+    assert "status.finished(entry.title, store.find(entry.id)?.state.orEmpty())" in importer
+    # The queue state is the one the summary knows.
+    status = _source("ImportStatus.kt")
+    assert 'internal fun importOutcomeHeadline(state: String): String?' in status
+    assert '"QUEUED" -> "Импорт будет повторён"' in status
+    assert "importOutcomeHeadline(state) ?: return" in status
+
+
 def test_the_notification_contract_is_covered_by_a_test() -> None:
     """The retry and the degradation need an executable proof."""
     test = ROOT / "app/src/test/java/com/inspira/app/recovery/ImportStatusTest.kt"
@@ -122,6 +142,8 @@ def test_the_notification_contract_is_covered_by_a_test() -> None:
     assert "setNotificationsEnabled(false)" in source
     assert "FOREGROUND_SERVICE_TYPE_DATA_SYNC" in source
     assert "claimImport(" in source
+    # The outcome mapping itself is covered, not only the notification.
+    assert "importOutcomeHeadline(" in source
 
 
 # ------------------------------------------------------------------ catalogue

@@ -108,7 +108,9 @@ WorkManager network constraint (`NetworkType.UNMETERED`).
 foreground notification while the work runs and a short summary afterwards.
 The summary follows the real state of the material: a finished import, a
 partial one, a retry that will continue (`QUEUED`), a cancelled one and a
-failed one are told apart, so a retried import does not look abandoned.
+failed one are told apart, so a retried import does not look abandoned. The
+mapping lives in one function, `importOutcomeHeadline`, so the worker, the
+notification and the test speak about the same outcomes.
 
 Both are best-effort. A device that refuses the foreground service, blocks
 notifications or does not know the service type still finishes the import -
