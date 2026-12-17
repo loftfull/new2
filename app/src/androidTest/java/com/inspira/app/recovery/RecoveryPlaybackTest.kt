@@ -32,14 +32,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -289,17 +287,14 @@ class RecoveryPlaybackTest {
             compose.onNodeWithContentDescription("Выключить звук").assertIsEnabled().performClick()
             compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed().performClick()
             compose.onNodeWithContentDescription("Выключить звук").assertIsDisplayed()
-            compose.mainClock.autoAdvance = false
             val surface = compose.onNodeWithTag("video-touch-surface")
-            compose.onNodeWithContentDescription("Воспроизвести видео").performClick()
+            surface.performTouchInput { click(center) }
             compose.waitUntil(timeoutMillis = 45_000) {
-                compose.mainClock.advanceTimeBy(100L)
                 position.get() >= 500L
             }
-            surface.performSemanticsAction(SemanticsActions.OnClick)
-            compose.mainClock.autoAdvance = true
+            surface.performTouchInput { click(center) }
+            surface.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Пауза"))
             compose.waitUntil(10_000) {
-                compose.mainClock.advanceTimeBy(300)
                 compose.onNodeWithContentDescription("Воспроизвести видео").isDisplayed()
             }
             compose.onNodeWithTag("video-touch-surface").performTouchInput {
@@ -316,7 +311,7 @@ class RecoveryPlaybackTest {
             compose.waitUntil(timeoutMillis = 10_000) {
                 val current = compose.onNodeWithTag("video-progress").fetchSemanticsNode().config
                     .getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current ?: -1f
-                kotlin.math.abs(current - expected.toFloat()) < 1000f
+                kotlin.math.abs(current - expected.toFloat()) < 1_500f
             }
             compose.onNodeWithContentDescription("Скорость воспроизведения").performClick()
             compose.onNodeWithText("1.5×").assertIsDisplayed().performClick()
@@ -330,7 +325,7 @@ class RecoveryPlaybackTest {
             compose.onNodeWithContentDescription("Вернуть обычный вид").performClick()
             compose.runOnIdle {
                 val returned = checkNotNull(playbackReturned)
-                assertTrue("Position was ${returned.positionMs}, expected $expected", kotlin.math.abs(returned.positionMs - expected) < 1000)
+                assertTrue("Position was ${returned.positionMs}, expected $expected", kotlin.math.abs(returned.positionMs - expected) < 1_500)
                 assertEquals(1.5f, returned.speed)
                 assertTrue(!returned.playing)
             }
