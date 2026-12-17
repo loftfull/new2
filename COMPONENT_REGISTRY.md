@@ -2,6 +2,20 @@
 
 Срез `3a73854` (`0.88.0-recovery`). Названия в столбце «Контракт» описывают роль. Рабочие Kotlin-компоненты указаны отдельно, чтобы миграция расширяла их там, где они подходят. Дополняет [DESIGN.md](DESIGN.md), [реестр экранов](SCREEN_REGISTRY.md) и [матрицу миграции](docs/DESIGN_MIGRATION.md).
 
+## Обновление реестра для 0.92
+
+| Компонент | Место переиспользования | Доказательство |
+| --- | --- | --- |
+| Поле ссылки | Состояния URL в [AddMaterialSheet.kt](app/src/main/java/com/inspira/app/recovery/AddMaterialSheet.kt). Полное значение и взаимоисключающие действия, перенос на строки. Системное добавление и Android Share. | NOT RUN |
+| Карточка предпросмотра | Основная форма и поддерживаемые входы. Формат и доступность, источник, заголовок, автор, раскрытие описания, обложка и открытие оригинала. Изменяемые размеры превью согласуются с общим каталогом. | NOT RUN |
+| Строка AI | Компактное состояние системы в форме. На остальных экранах применяется тот же словарь статусов при соответствующих условиях. | NOT RUN |
+| `RecoverySheet`, `RecoverySheetHeader`, `HubPrimaryButton` | Общий контейнер, заголовок, системные отступы и основное действие [RecoverySheet.kt](app/src/main/java/com/inspira/app/recovery/RecoverySheet.kt), [HubComponents.kt](app/src/main/java/com/inspira/app/recovery/HubComponents.kt). | NOT RUN |
+| `HubSelectionRow`, `HubSearchField` | Выбор тем, коллекций, поиск и поля профиля. Роли радио и чекбокса, полное доступное имя, состояние выбора. [HubComponents.kt](app/src/main/java/com/inspira/app/recovery/HubComponents.kt), [RecoverySearch.kt](app/src/main/java/com/inspira/app/recovery/RecoverySearch.kt). | NOT RUN |
+| `TagChip`, `TagPicker` | Добавление, редактирование материала, карусели, поиск, фильтры и менеджер. Согласованные состояния, голосовой доступ к полному имени, явный выбор кандидата. [TagPicker.kt](app/src/main/java/com/inspira/app/recovery/TagPicker.kt). | NOT RUN |
+| Личное поле заметки | Раскрываемый ввод при добавлении. Сопоставление отступов, типографики и состояний с редактором заметки в материале. | NOT RUN |
+
+Глобальное покрытие остаётся поэкранным. [Матрица 0.92](docs/IMPORT_092_ACCEPTANCE.md).
+
 ## Токены и общие правила
 
 | Слой | Текущее место | Действие | Приёмка и доказательство |

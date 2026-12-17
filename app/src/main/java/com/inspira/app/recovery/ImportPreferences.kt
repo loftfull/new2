@@ -101,7 +101,7 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
                             policy.preview) { update(policy.copy(preview = it)) }
                         ImportPreference("Автоматическая тема", "Определять тему по локальным правилам. При сомнении материал остаётся во «Входящих».",
                             policy.classifyLocally) { update(policy.copy(classifyLocally = it)) }
-                        ImportPreference("Автоматические теги", "Добавлять смысловые теги из доступных данных публикации.",
+                        ImportPreference("Рекомендации тегов", "Предлагать смысловые теги. Сохраняются выбранные вами теги.",
                             policy.autoTags) { update(policy.copy(autoTags = it)) }
                         val topicLabel = when (defaultTopic) {
                             "Без темы" -> "Входящие"

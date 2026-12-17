@@ -35,7 +35,7 @@ class AutomaticOrganizationTest {
         val id = store.saveUrl(reel)
         assertEquals(id, store.saveLinks(listOf(reel), sharedText = "Промпты для ChatGPT и DeepSeek #Промпты\n$reel").single())
         assertEquals("Нейросети", store.find(id)?.topic)
-        assertTrue(store.find(id)!!.tags.containsAll(listOf("Instagram", "Reels", "ChatGPT", "DeepSeek", "Промпты")))
+        assertTrue(store.find(id)!!.tags.isEmpty())
         assertEquals(setOf(id), store.search("DeepSeek"))
     }
 
@@ -83,12 +83,13 @@ class AutomaticOrganizationTest {
         assertEquals(short, store.find(shortNote)?.readerBody)
     }
 
-    @Test fun weakRetryDoesNotChangeExistingTopicOrDropTheCaptionTags() = runBlocking {
+    @Test fun weakRetryDoesNotChangeExistingTopicOrDropTheSourceCaption() = runBlocking {
         val id = store.saveLinks(listOf(reel), sharedText = "Промпты для ChatGPT и DeepSeek #Практика\n$reel").single()
         applyImportedPage(store, store.find(id)!!,
             "<meta property=\"og:title\" content=\"Новости кино\">".toByteArray(), "text/html", reel) { _, _ -> error("Unexpected file") }
         assertEquals("Нейросети", store.find(id)?.topic)
-        assertTrue("Практика" in store.find(id)!!.tags)
+        assertTrue(store.find(id)!!.tags.isEmpty())
+        assertTrue("#Практика" in store.find(id)!!.sharedCaption)
     }
 
     @Test fun instagramIgnoresHashtagsRepeatedTermsAndUnavailableTopics() {

@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -20,14 +22,22 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private const val TagSuggestionsPage = 12
 private const val MaxTagLength = 80
+private const val RelevantTagLimit = 5
+private val tagSpaces = Regex("\\s+")
+private val hashtagSeparators = Regex("[_\\s]+")
+private fun pickerTagKey(tag: String): String = tagKey(tag).replace(tagSpaces, " ")
+private fun TagAliases.pickerIdentity(tag: String): String = pickerTagKey(canonical(tag))
+private fun TagAliases.matchesPickerTag(tag: String, query: String): Boolean =
+    matches(tag, query) || pickerIdentity(tag).contains(pickerTagKey(query))
 private fun typedTags(input: String, editing: String? = null) =
-    cleanTags(if (input == editing) listOf(input) else input.split(','))
+    cleanTags(if (input == editing) listOf(input) else input.split(',').map { it.trim().replace(tagSpaces, " ") })
 internal fun tagInputCanSave(input: String): Boolean =
     input.isBlank() || typedTags(input).let { it.isNotEmpty() && it.all { tag -> tag.length <= MaxTagLength } }
 
@@ -40,7 +50,7 @@ internal fun applyTagInput(
     val typed = typedTags(if (picked == null) input else input.substringBeforeLast(',', ""), editing)
     if (picked == null && (typed.isEmpty() || typed.any { it.length > MaxTagLength })) return tags
     if (typed.any { it.length > MaxTagLength }) return tags
-    fun identity(label: String) = tagKey(aliases.canonical(label))
+    fun identity(label: String) = aliases.pickerIdentity(label)
     val existing = suggestions.associateBy(::identity)
     val additions = typed.map { tag ->
         if (editing != null && tagKey(tag) == tagKey(editing)) tag
@@ -60,12 +70,12 @@ internal data class TagSuggestionSources(
     val local: List<String> = emptyList(),
     val recent: List<String> = emptyList(),
     val hashtags: List<String> = emptyList(),
-    val aiUnavailable: Boolean = false,
-    val selectedAi: Boolean = false,
+    val legacy: List<String> = emptyList(),
 )
 
 internal enum class TagSuggestionOrigin(val title: String) {
-    Ai("Рекомендации AI"), Local("Локальные правила"), Recent("Недавние теги"), Catalog("Каталог тегов"),
+    Ai("Рекомендации AI"), Local("Локальные рекомендации"), Legacy("Ранее добавленные"),
+    Recent("Недавние теги"), Catalog("Каталог тегов"),
 }
 
 internal data class TagSuggestionGroup(val origin: TagSuggestionOrigin, val tags: List<String>)
@@ -77,25 +87,45 @@ internal fun tagSuggestionGroups(
     aliases: TagAliases,
     query: String,
 ): List<TagSuggestionGroup> {
-    val seen = selected.mapTo(hashSetOf()) { tagKey(aliases.canonical(it)) }
+    val seen = selected.mapTo(hashSetOf(), aliases::pickerIdentity)
     val matches = tagKey(query)
+    val userTags = alphabeticalTags(aliases.display(catalog))
+    val userTagsByKey = userTags.associateBy(aliases::pickerIdentity)
+    val recommendations = listOf(
+        TagSuggestionOrigin.Ai to sources.ai,
+        TagSuggestionOrigin.Local to sources.local,
+    ).flatMap { (origin, candidates) ->
+        aliases.display(candidates.filter(::isImportSemanticTag)).filter(::isImportSemanticTag)
+            .map { origin to (userTagsByKey[aliases.pickerIdentity(it)] ?: it) }
+    }.distinctBy { aliases.pickerIdentity(it.second) }
+        .filter { (_, label) -> aliases.pickerIdentity(label) !in seen && aliases.matchesPickerTag(label, matches) }
+        .sortedBy { (_, label) -> aliases.pickerIdentity(label) !in userTagsByKey }
+        .take(RelevantTagLimit)
+        .groupBy({ it.first }, { it.second })
     return listOf(
-        TagSuggestionOrigin.Ai to sources.ai.filter(::isImportSemanticTag),
-        TagSuggestionOrigin.Local to sources.local.filter(::isImportSemanticTag),
+        TagSuggestionOrigin.Ai to recommendations[TagSuggestionOrigin.Ai].orEmpty(),
+        TagSuggestionOrigin.Local to recommendations[TagSuggestionOrigin.Local].orEmpty(),
+        TagSuggestionOrigin.Legacy to sources.legacy,
         TagSuggestionOrigin.Recent to sources.recent,
-        TagSuggestionOrigin.Catalog to alphabeticalTags(aliases.display(catalog)),
+        TagSuggestionOrigin.Catalog to userTags,
     ).mapNotNull { (origin, candidates) ->
-        val tags = aliases.display(candidates).filter {
-            ((origin != TagSuggestionOrigin.Ai && origin != TagSuggestionOrigin.Local) || isImportSemanticTag(it)) &&
-                aliases.matches(it, matches) && seen.add(tagKey(it))
-        }
+        val tags = aliases.display(candidates).filter { aliases.matchesPickerTag(it, matches) && seen.add(aliases.pickerIdentity(it)) }
         tags.takeIf { it.isNotEmpty() }?.let { TagSuggestionGroup(origin, it) }
     }
 }
 
-/** Source spellings are independent of aliases, and informational chips cannot change selected tags. */
+/** Keep the author's spelling when rendering source hashtags. */
 internal fun visibleSourceHashtags(hashtags: List<String>, query: String): List<String> =
     cleanTags(hashtags).filter { tagKey(it).contains(tagKey(query)) }.map { "#$it" }
+
+internal fun matchingHashtagTag(hashtag: String, catalog: List<String>, aliases: TagAliases): String? {
+    val label = aliases.canonical(hashtag.removePrefix("#"))
+    val key = tagKey(label)
+    val readableKey = key.replace(hashtagSeparators, " ")
+    val names = aliases.display(catalog)
+    return names.firstOrNull { tagKey(it) == key }
+        ?: names.singleOrNull { tagKey(it).replace(hashtagSeparators, " ") == readableKey }
+}
 
 @Composable
 internal fun TagChip(
@@ -107,6 +137,7 @@ internal fun TagChip(
     onRemove: (() -> Unit)? = null,
     removeLabel: String = "Удалить тег",
     rename: Boolean = false,
+    trailingGlyph: String = "close",
 ) {
     val shape = RoundedCornerShape(HubDimensions.FieldRadius)
     val ink = if (picked) HubPalette.Accent else HubPalette.Ink
@@ -119,22 +150,29 @@ internal fun TagChip(
     ) {
         Box(Modifier.matchParentSize().padding(vertical = 7.dp).background(fill, shape).border(1.dp, border, shape))
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (picked) Box(Modifier.padding(start = 9.dp).size(14.dp), contentAlignment = Alignment.Center) {
+                Glyph("check", ink, 14.dp)
+            }
             Box(
                 Modifier.weight(1f, fill = false).heightIn(min = HubDimensions.TouchTarget)
                     .then(if (onClick != null && onRemove != null)
                     Modifier.widthIn(min = HubDimensions.TouchTarget).clickable(enabled, role = Role.Button, onClick = onClick)
-                        .semantics { if (rename) contentDescription = "Изменить тег $tag" }
-                    else Modifier).padding(start = 9.dp, end = if (onRemove == null) 9.dp else 0.dp),
+                        .semantics {
+                            if (rename) contentDescription = "Изменить тег $tag"
+                            if (picked) selected = true
+                        }
+                    else Modifier).padding(start = if (picked) 4.dp else 9.dp, end = if (onRemove == null) 9.dp else 0.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(tag, style = HubType.Metadata, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(tag, style = HubType.Metadata, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = if (picked && onClick == null) Modifier.semantics { stateDescription = "Выбран" } else Modifier)
             }
             if (onRemove != null) {
                 Box(
                     Modifier.size(HubDimensions.TouchTarget).clickable(enabled, role = Role.Button, onClick = onRemove)
                         .semantics { contentDescription = "$removeLabel $tag" },
                     contentAlignment = Alignment.Center,
-                ) { Glyph("close", ink, 14.dp) }
+                ) { Glyph(trailingGlyph, ink, 14.dp) }
             }
         }
     }
@@ -164,59 +202,122 @@ internal fun TagPicker(
     suggestions: List<String>, aliases: TagAliases, enabled: Boolean,
     modifier: Modifier = Modifier, editing: String? = null, onEdit: ((String?) -> Unit)? = null,
     sources: TagSuggestionSources = TagSuggestionSources(),
+    dismissedHashtags: Set<String> = emptySet(),
+    onDismissHashtag: ((String) -> Unit)? = null,
 ) {
-    var limit by rememberSaveable(input) { mutableIntStateOf(TagSuggestionsPage) }
+    var catalogOpen by rememberSaveable { mutableStateOf(false) }
+    var hashtagLimit by rememberSaveable { mutableIntStateOf(TagSuggestionsPage) }
+    var localEditing by rememberSaveable { mutableStateOf<String?>(null) }
+    var editedHashtag by rememberSaveable { mutableStateOf<String?>(null) }
+    var mappingHashtag by rememberSaveable { mutableStateOf<String?>(null) }
+    var localDismissedHashtags by rememberSaveable(sources.hashtags) { mutableStateOf(emptyList<String>()) }
+    val editingTag = if (onEdit == null) localEditing else editing
+    val editingCandidate = editedHashtag != null
     val focus = remember { FocusRequester() }
     val query = input.substringAfterLast(',')
-    val catalog = remember(suggestions, sources, aliases) {
-        aliases.display(suggestions + sources.ai + sources.local + sources.recent)
+    var limit by rememberSaveable(query) { mutableIntStateOf(TagSuggestionsPage) }
+    val catalog = remember(suggestions, aliases) { aliases.display(suggestions) }
+    val groups = remember(tags, suggestions, sources, aliases, query, mappingHashtag) {
+        if (mappingHashtag == null) tagSuggestionGroups(tags, suggestions, sources, aliases, query)
+        else tagSuggestionGroups(emptyList(), suggestions, TagSuggestionSources(), aliases, query)
     }
-    val groups = remember(tags, suggestions, sources, aliases, query) {
-        tagSuggestionGroups(tags, suggestions, sources, aliases, query)
+    val displaySelected = remember(tags, aliases) { tags.distinctBy(aliases::pickerIdentity) }
+    val selectedKeys = remember(displaySelected, aliases) { displaySelected.mapTo(hashSetOf(), aliases::pickerIdentity) }
+    val hashtags = visibleSourceHashtags(sources.hashtags, query).filter { hashtag ->
+        val identity = aliases.pickerIdentity(matchingHashtagTag(hashtag, catalog, aliases) ?: hashtag)
+        tagKey(hashtag) !in dismissedHashtags && tagKey(hashtag) !in localDismissedHashtags && identity !in selectedKeys
     }
-    val hashtags = remember(sources.hashtags, query) { visibleSourceHashtags(sources.hashtags, query) }
-    val displaySelected = remember(tags, aliases) { tags.distinctBy { tagKey(aliases.canonical(it)) } }
-    val invalidInput = input != editing && !tagInputCanSave(input)
+    val invalidInput = input != editingTag && !tagInputCanSave(input)
     val validInput = input.isNotBlank() && !invalidInput
-    fun submit(picked: String? = null) {
-        onTags(applyTagInput(tags, input, editing, catalog, aliases, picked))
+    fun setEdit(tag: String?) {
+        if (onEdit == null) localEditing = tag else onEdit(tag)
+    }
+    fun dismissHashtag(tag: String) {
+        val key = tagKey(tag)
+        if (onDismissHashtag == null) localDismissedHashtags = localDismissedHashtags + key else onDismissHashtag(key)
+    }
+    fun resetInput() {
         onInput("")
-        onEdit?.invoke(null)
+        setEdit(null)
+        editedHashtag = null
+        mappingHashtag = null
+    }
+    fun submit(picked: String? = null) {
+        val revised = applyTagInput(tags, if (mappingHashtag == null) input else "", editingTag, catalog, aliases, picked)
+        (editedHashtag ?: mappingHashtag)?.takeIf { revised != tags || mappingHashtag != null && picked != null }
+            ?.let(::dismissHashtag)
+        onTags(revised)
+        resetInput()
     }
     fun remove(tag: String) {
-        val identity = tagKey(aliases.canonical(tag))
-        onTags(tags.filterNot { tagKey(aliases.canonical(it)) == identity })
-        if (tag == editing) { onInput(""); onEdit?.invoke(null) }
+        val identity = aliases.pickerIdentity(tag)
+        onTags(tags.filterNot { aliases.pickerIdentity(it) == identity })
+        if (tag == editingTag) resetInput()
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        HubSearchField(input, onInput, if (editing == null) "Найти или создать тег" else "Изменить тег",
+        val fieldLabel = when {
+            mappingHashtag != null -> "Найти существующий тег"
+            editingCandidate -> "Исправить хештег"
+            editingTag != null -> "Изменить тег"
+            else -> "Найти или создать тег"
+        }
+        HubSearchField(input, onInput, fieldLabel,
             modifier = Modifier.focusRequester(focus).onPreviewKeyEvent { event ->
                 if (!enabled || event.type != KeyEventType.KeyDown || event.nativeKeyEvent.repeatCount > 0) false
                 else when {
-                    event.key == Key.Enter && validInput -> { submit(); true }
-                    event.key == Key.Backspace && input.isEmpty() && editing == null && tags.isNotEmpty() -> {
+                    event.key == Key.Enter && validInput && mappingHashtag == null -> { submit(); true }
+                    event.key == Key.Backspace && input.isEmpty() && editingTag == null && editedHashtag == null &&
+                        mappingHashtag == null && tags.isNotEmpty() -> {
                         remove(tags.last()); true
                     }
                     else -> false
                 }
             }.testTag("tag-picker-input"), enabled = enabled, invalid = invalidInput, imeAction = ImeAction.Done,
-            onSearch = { if (enabled && validInput) submit() },
+            onSearch = { if (enabled && validInput && mappingHashtag == null) submit() },
             trailingAction = {
-                HubIcon(if (editing == null) "add" else "check", if (editing == null) "Добавить тег" else "Применить имя тега",
+                val confirmingEdit = editingTag != null || editingCandidate
+                if (mappingHashtag == null) HubIcon(if (confirmingEdit) "check" else "add",
+                    if (confirmingEdit) "Применить имя тега" else "Добавить тег",
                     { submit() }, enabled = enabled && validInput, glyphSize = 18.dp)
             })
+        if (mappingHashtag != null || editingCandidate) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(mappingHashtag ?: editedHashtag.orEmpty(), Modifier.weight(1f), style = HubType.Metadata,
+                    color = HubPalette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = ::resetInput, enabled = enabled) { Text("Отмена") }
+            }
+        }
         if (invalidInput) Text(
             if (typedTags(input).isEmpty()) "Введите название тега" else "До $MaxTagLength символов в теге",
             style = HubType.Metadata, color = HubPalette.Danger,
         )
-        Text("Выбрано · ${displaySelected.size}${if (sources.selectedAi && displaySelected.isNotEmpty()) " · AI" else ""}",
+        Text("Выбрано · ${displaySelected.size}",
             style = HubType.CardTitle, modifier = Modifier.testTag("tag-selected-group").semantics { heading() })
-        SelectedTagChips(displaySelected, ::remove, enabled = enabled, onRename = onEdit?.let { change ->
-            { tag -> change(tag); onInput(tag); focus.requestFocus() }
+        SelectedTagChips(displaySelected, ::remove, enabled = enabled, onRename = { tag ->
+            resetInput(); setEdit(tag); onInput(tag); focus.requestFocus()
         })
-        if (sources.aiUnavailable) Text("AI недоступен", style = HubType.Metadata, color = HubPalette.Muted)
+        if (mappingHashtag == null && !editingCandidate && hashtags.isNotEmpty()) {
+            Text("Хештеги публикации", style = HubType.CardTitle, modifier = Modifier.semantics { heading() })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                hashtags.take(hashtagLimit).forEach { hashtag ->
+                    val matching = matchingHashtagTag(hashtag, catalog, aliases)
+                    SourceHashtagChip(hashtag, enabled = enabled, canMap = catalog.isNotEmpty(),
+                        selectable = matching != null || hashtag.length <= MaxTagLength + 1,
+                        onSelect = { onTags(applyTagInput(tags, "", suggestions = catalog, aliases = aliases,
+                            picked = matching ?: hashtag.removePrefix("#"))) },
+                        onDismiss = { dismissHashtag(hashtag) },
+                        onEdit = { setEdit(null); editedHashtag = hashtag; onInput(hashtag.removePrefix("#")); focus.requestFocus() },
+                        onMap = { setEdit(null); mappingHashtag = hashtag; onInput(""); focus.requestFocus() })
+                }
+            }
+            if (hashtags.size > hashtagLimit) TextButton(onClick = { hashtagLimit += TagSuggestionsPage }, enabled = enabled) {
+                Text("Ещё хештеги")
+            }
+        }
         for ((origin, labels) in groups) {
             val catalogGroup = origin == TagSuggestionOrigin.Catalog
+            if (!catalogGroup && (mappingHashtag != null || editingCandidate)) continue
+            if (catalogGroup && !catalogOpen && query.isBlank() && mappingHashtag == null) continue
             Text(origin.title, style = HubType.CardTitle, modifier = Modifier.semantics { heading() })
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 labels.take(if (catalogGroup) limit else TagSuggestionsPage).forEach { tag ->
@@ -229,11 +330,31 @@ internal fun TagPicker(
                 TextButton(onClick = { limit += TagSuggestionsPage }, enabled = enabled) { Text("Показать ещё") }
             }
         }
-        if (hashtags.isNotEmpty()) {
-            Text("Хештеги публикации", style = HubType.CardTitle, modifier = Modifier.semantics { heading() })
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                hashtags.forEach { TagChip(it) }
+        if (mappingHashtag != null && groups.none { it.origin == TagSuggestionOrigin.Catalog }) {
+            Text("Подходящие теги не найдены", style = HubType.Metadata, color = HubPalette.Muted)
+        }
+        if (catalog.isNotEmpty() && query.isBlank() && mappingHashtag == null && !editingCandidate) {
+            TextButton(onClick = { catalogOpen = !catalogOpen; limit = TagSuggestionsPage }, enabled = enabled) {
+                Text(if (catalogOpen) "Свернуть каталог" else "Все теги")
             }
+        }
+    }
+}
+
+@Composable
+private fun SourceHashtagChip(
+    hashtag: String, enabled: Boolean, canMap: Boolean, selectable: Boolean, onSelect: () -> Unit,
+    onDismiss: () -> Unit, onEdit: () -> Unit, onMap: () -> Unit,
+) {
+    var actionsOpen by rememberSaveable(hashtag) { mutableStateOf(false) }
+    Box {
+        TagChip(hashtag, modifier = Modifier.testTag("tag-hashtag-$hashtag"), enabled = enabled, onClick = onSelect.takeIf { selectable },
+            onRemove = { actionsOpen = true }, removeLabel = "Действия для", trailingGlyph = "more")
+        DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+            DropdownMenuItem(text = { Text("Изменить") }, onClick = { actionsOpen = false; onEdit() })
+            DropdownMenuItem(text = { Text("Выбрать существующий тег") }, enabled = canMap,
+                onClick = { actionsOpen = false; onMap() })
+            DropdownMenuItem(text = { Text("Отклонить") }, onClick = { actionsOpen = false; onDismiss() })
         }
     }
 }

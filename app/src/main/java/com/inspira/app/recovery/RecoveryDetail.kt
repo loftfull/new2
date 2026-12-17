@@ -111,13 +111,21 @@ internal fun displayText(raw: String): String =
     if (suggestedEntry != null && suggestion != null) {
         val collections by store.collections.collectAsState()
         var selectedCollections by rememberSaveable(importSuggestionId) { mutableStateOf(emptyList<String>()) }
+        var selectedTags by rememberSaveable(importSuggestionId) { mutableStateOf(emptyList<String>()) }
         AlertDialog(onDismissRequest = { importSuggestionId = null }, title = { Text("Предложение AI") },
             text = {
                 Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     suggestion.title?.let { Text(it, style = HubType.CardTitle) }
                     suggestion.topic?.let { Text("Тема · $it", style = HubType.Body) }
-                    if (suggestion.tags.isNotEmpty()) Text("Теги · ${suggestion.tags.joinToString()}", style = HubType.Body)
+                    if (suggestion.tags.isNotEmpty()) {
+                        Text("Какие теги добавить", style = HubType.Body)
+                        suggestion.tags.distinctBy(::tagKey).filter(::isImportSemanticTag).forEach { tag ->
+                            HubSelectionRow(tag, tag in selectedTags, multiple = true, onClick = {
+                                selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
+                            })
+                        }
+                    }
                     collections.filter { it.settings.rule == null && it.id in suggestion.collections }.forEach { item ->
                         CollectionCheck(item.name, item.id in selectedCollections) { checked ->
                             selectedCollections = if (checked) selectedCollections + item.id else selectedCollections - item.id
@@ -129,8 +137,9 @@ internal fun displayText(raw: String): String =
             confirmButton = { TextButton(onClick = {
                 importSuggestionId = null
                 val selected = selectedCollections.toSet()
+                val confirmed = selectedTags.toList()
                 scope.launch {
-                    try { withContext(Dispatchers.IO) { store.acceptBackgroundAi(suggestedEntry.id, suggestion, selected) } }
+                    try { withContext(Dispatchers.IO) { store.acceptBackgroundAi(suggestedEntry.id, suggestion, selected, confirmed) } }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { warning = "Не удалось применить предложение AI" }
                 }
@@ -896,9 +905,9 @@ internal fun displayText(raw: String): String =
     tagsFor?.let { id ->
         entries.find { it.id == id }?.let { entry ->
             val aliases by store.tagAliases.collectAsState()
-            val suggestions = remember(referenceLibrary) { referenceLibrary.flatMap { it.tags } }
+            val suggestions = remember(referenceLibrary) { referenceLibrary.flatMap(LibraryEntry::manualTags) }
             MaterialTagSheet(entry, operation != null, onDismiss = { tagsFor = null }, suggestions, aliases) { tags ->
-                if (tags == alphabeticalTags(entry.tags)) tagsFor = null
+                if (tags == alphabeticalTags(entry.manualTags)) tagsFor = null
                 else perform("Сохранение тегов", work = { store.setMaterialTags(id, tags) }, done = { tagsFor = null })
             }
         }
@@ -1319,7 +1328,7 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
     val initialTitle = rememberSaveable(e.id) { e.title }
     val initialNote = rememberSaveable(e.id) { e.note }
     val initialTopic = rememberSaveable(e.id) { e.topic }
-    val initialTags = rememberSaveable(e.id) { cleanTags(e.tags) }
+    val initialTags = rememberSaveable(e.id) { cleanTags(e.manualTags) }
     var title by rememberSaveable(e.id) { mutableStateOf(initialTitle) }
     var note by rememberSaveable(e.id) { mutableStateOf(initialNote) }
     var topic by rememberSaveable(e.id) { mutableStateOf(initialTopic) }
@@ -1336,7 +1345,7 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
         }
         item{OutlinedTextField(topic,{topic=it},label={Text("Тема")},modifier=Modifier.fillMaxWidth())}
         item { TagPicker(tags, { tags = it }, tagInput, { tagInput = it.take(400) }, suggestions, aliases, enabled = true,
-            editing = editingTag, onEdit = { editingTag = it }) }
+            editing = editingTag, onEdit = { editingTag = it }, sources = TagSuggestionSources(legacy = e.automaticTags)) }
     }},confirmButton={TextButton(enabled=title.isNotBlank() && (tagInput == editingTag || tagInputCanSave(tagInput)),onClick={
         onSave(title.trim().takeIf { it != initialTitle }, note.takeIf { it != initialNote },
             topic.trim().ifBlank { "Без темы" }.takeIf { it != initialTopic },

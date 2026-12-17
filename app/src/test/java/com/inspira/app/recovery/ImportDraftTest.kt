@@ -84,4 +84,89 @@ class ImportDraftTest {
         }
     }
 
+    @Test fun linkAndFileImportStoreOnlyConfirmedTagsAndKeepOriginalHashtags() {
+        LibraryStore(context).use { store ->
+            val url = "https://www.instagram.com/reel/ConfirmedImportTags/"
+            val caption = "Работа с ChatGPT и DeepSeek.\n\n#Разработка #fyp"
+            val entryId = store.saveLinks(listOf(url), tags = listOf("Моя метка", "Instagram"),
+                sharedText = "$caption\n$url", importEdits = ImportEdits(semanticTagsOnly = true)).single()
+            val proposal = organizeLink(url, description = caption)
+            assertTrue(store.editImport(entryId, 0) { record -> record.applyAutomaticOrganization(proposal) })
+            val entry = requireNotNull(store.find(entryId))
+            assertEquals(listOf("Моя метка", "Instagram"), entry.tags)
+            assertTrue(entry.json.optBoolean(ConfirmedImportTagsKey))
+            assertFalse(entry.json.has("recoveryAutoTags"))
+            assertTrue(entry.sharedCaption.contains(caption))
+            assertEquals(listOf("#Разработка", "#fyp"), importSourceHashtags(caption))
+
+            val fileId = store.saveSharedContent(caption, JSONArray().put(JSONObject().put("id", "photo")
+                .put("mimeType", "image/png").put("role", "CONTENT")))
+            val fileEntry = requireNotNull(store.find(fileId))
+            assertEquals(emptyList<String>(), fileEntry.tags)
+            assertEquals(caption, fileEntry.json.text("originalText"))
+            assertTrue(fileEntry.json.optBoolean(ConfirmedImportTagsKey))
+            assertFalse(fileEntry.json.has("recoveryAutoTags"))
+        }
+    }
+
+    @Test fun previewKeepsCaptionAndUsesOnlyKnownPublicationMetadata() {
+        val caption = "#Первый\nИнструкция по работе с камерой.\n\n#второй #ВТОРОЙ"
+        assertEquals("Инструкция по работе с камерой.", importPreviewTitle("Автор", "Автор", caption, "Instagram", "Карусель"))
+        assertEquals("Reel из Instagram", importPreviewTitle("Автор", "Автор", "#теги", "Instagram", "Reels"))
+        assertEquals(listOf("#Первый", "#второй"), importSourceHashtags(caption))
+        assertEquals("2026-04-03", importPublicationDate("2026-04-03T23:59:14-06:00"))
+        assertEquals("", importPublicationDate("вчера"))
+        assertEquals(2 to 1, importExpectedMedia("Карусель", 3, listOf("IMAGE", "VIDEO", "IMAGE")))
+        assertEquals(null to null, importExpectedMedia("Карусель", 3, listOf("IMAGE", "VIDEO")))
+        assertEquals(listOf("Камера", "Субтитры"), importLocalTagSuggestions("", "", caption, "",
+            catalog = listOf("оборудование", "Камера", "Субтитры", "fyp"),
+            additionalEvidence = listOf("Камера и субтитры: практическая инструкция")))
+    }
+
+    @Test fun duplicateOnlyAndTrashedImportsKeepExistingMaterialsAndMembership() {
+        LibraryStore(context).use { store ->
+            val first = "https://example.invalid/already-here"
+            val second = "https://example.invalid/also-here"
+            val trash = "https://example.invalid/in-trash"
+            val active = store.saveUrl(first)
+            store.saveUrl(second)
+            val deleted = store.saveUrl(trash)
+            store.setDeleted(deleted, true)
+            val edits = ImportEdits(title = "Другой заголовок", note = "Новая заметка")
+            val target = store.createCollection("Цель")
+
+            val single = assertThrows(DuplicateImportException::class.java) {
+                store.saveLinks(listOf(first), importEdits = edits, preserveExisting = true)
+            }
+            assertEquals(active, single.materialId)
+            assertThrows(IllegalStateException::class.java) {
+                store.saveLinks(listOf(first, second), collectionIds = setOf(target), importEdits = edits, preserveExisting = true)
+            }
+            assertThrows(IllegalStateException::class.java) {
+                store.saveLinks(listOf(first, trash), collectionIds = setOf(target), importEdits = edits, preserveExisting = true)
+            }
+            assertTrue(store.memberIds(target).isEmpty())
+            assertTrue(store.find(active)?.note.orEmpty().isEmpty())
+            assertNull(store.find(deleted))
+
+            assertEquals(listOf(active), store.saveLinks(listOf(first), preserveExisting = true, allowExistingOnly = true))
+            assertEquals(deleted, store.saveUrl(trash))
+            assertNotNull(store.find(deleted))
+        }
+    }
+
+    @Test fun anOriginalRedirectAddressIsSavedSeparatelyFromItsResolvedMaterial() {
+        LibraryStore(context).use { store ->
+            val article = "https://example.invalid/article"
+            val original = "https://news.google.com/articles/Example?hl=ru"
+            val id = store.saveLinks(listOf(article), importEdits = ImportEdits(originalInputUrl = original)).single()
+            val entry = requireNotNull(store.find(id))
+            assertEquals(article, entry.url)
+            assertEquals(original, entry.json.text("recoveryInputUrl"))
+            val same = "https://example.invalid/same"
+            val sameId = store.saveLinks(listOf(same), importEdits = ImportEdits(originalInputUrl = same)).single()
+            assertFalse(requireNotNull(store.find(sameId)).json.has("recoveryInputUrl"))
+        }
+    }
+
 }

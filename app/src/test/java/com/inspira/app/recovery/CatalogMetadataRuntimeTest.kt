@@ -88,4 +88,26 @@ class CatalogMetadataRuntimeTest {
         assertTrue(title.top >= preview.bottom)
         compose.onRoot().captureRoboImage("recovery-catalog-context-large-row.png")
     }
+
+    @Test fun instagramAuthorHeadlineUsesTheOriginalCaptionAndPreservesManualTitles() {
+        val source = "https://www.instagram.com/reel/CatalogTitle/"
+        val rawTitle = "Ирина on Instagram"
+        val description = "#Идеи\nКак отобрать лучшие кадры\nПошаговая инструкция"
+        val data = JSONObject().put("id", "author-heading").put("sourceUrl", source).put("title", rawTitle)
+            .put("state", "PARTIAL").put("webPublication", JSONObject().put("author", "Ирина").put("description", description))
+        val original = LibraryEntry(data)
+        val manual = LibraryEntry(JSONObject(data.toString()).put("title", "Моё название").put("recoveryTitleOrigin", "user"))
+        val withNoCaption = LibraryEntry(JSONObject(data.toString()).put("webPublication", JSONObject().put("author", "Ирина")))
+        val state = mutableStateOf(original)
+        compose.setContent { Box(Modifier.width(328.dp)) { MaterialTile(state.value, store, 1, feedView = true) {} } }
+        val title = compose.onNodeWithTag("title-${original.id}", useUnmergedTree = true)
+        title.assertTextEquals("Как отобрать лучшие кадры")
+        val unchanged = original.json.getJSONObject("webPublication").getString("description")
+        assertEquals(description, unchanged)
+        assertEquals(rawTitle, original.title)
+        compose.runOnIdle { state.value = manual }
+        title.assertTextEquals("Моё название")
+        compose.runOnIdle { state.value = withNoCaption }
+        title.assertTextEquals("Reels")
+    }
 }

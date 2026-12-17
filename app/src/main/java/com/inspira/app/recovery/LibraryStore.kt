@@ -100,14 +100,15 @@ internal data class LibraryEntry(val json: JSONObject) {
     val note get() = json.text("note")
     val manualTags get(): List<String> = json.optJSONArray("tags")?.strings().orEmpty()
     val automaticTags get(): List<String> =
-        if (json.optBoolean("recoveryTagsEdited")) emptyList() else json.optJSONArray("recoveryAutoTags")?.strings().orEmpty()
+        if (json.optBoolean("recoveryTagsEdited") || json.optBoolean(ConfirmedImportTagsKey)) emptyList()
+        else json.optJSONArray("recoveryAutoTags")?.strings().orEmpty()
     val tags get(): List<String> {
         val automatic = automaticTags
         return if (automatic.isEmpty()) manualTags else cleanTags(manualTags + automatic)
     }
     val attachments get() = json.optJSONArray("attachments")?.objects().orEmpty()
     val web get() = json.optJSONObject("webPublication")
-    val description get() = if (hasReaderBodyOverride) readerBody else web?.text("description").orEmpty().ifBlank { web?.text("readableText").orEmpty() }.ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }.ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
+    val description get() = if (hasReaderBodyOverride) readerBody else web?.text("description").orEmpty().ifBlank { web?.text("readableText").orEmpty() }.ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }.ifBlank { json.optJSONObject("recoveryPreviewMetadata")?.text("description").orEmpty() }.ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
     val state get() = json.text("state")
     val importRevision get() = json.optLong("recoveryImportRevision")
     val needsImport get() = url.isNotBlank() && state in setOf("QUEUED", "PROCESSING")
@@ -208,6 +209,13 @@ internal class LibraryStore(
     private val app = context.applicationContext
     private val mutableTagAliases = MutableStateFlow(TagAliases())
     val tagAliases = mutableTagAliases.asStateFlow()
+    private val legacyTagVisibility by lazy {
+        app.getSharedPreferences("recovery-tag-visibility-$projectId", Context.MODE_PRIVATE)
+    }
+    private val mutableHiddenLegacyTagKeys = MutableStateFlow(
+        legacyTagVisibility.getStringSet("hidden", emptySet()).orEmpty().toSet()
+    )
+    val hiddenLegacyTagKeys = mutableHiddenLegacyTagKeys.asStateFlow()
     val mediaRoot = File(app.filesDir, "library-media").apply { mkdirs() }
     private val topicAppearanceArchive by lazy { TopicAppearanceArchive(app, projectId, mediaRoot) }
     private val mutableTopicAppearanceRevision = MutableStateFlow(0)
@@ -574,14 +582,35 @@ internal class LibraryStore(
         edit(id) { record -> record.put("tags", JSONArray(cleanTags(tags))).put("recoveryTagsEdited", true) }
     }
 
-    @Synchronized fun mergeTagsAsAliases(variants: List<String>, target: String) {
+    @Synchronized fun mergeTagsAsAliases(variants: List<String>, target: String): Pair<TagAliases, TagAliases> {
         writableDatabase
-        saveTagAliases(tagAliases.value.merge(variants, target))
+        val previous = tagAliases.value
+        val merged = previous.merge(variants, target)
+        saveTagAliases(merged)
+        return previous to merged
     }
 
     @Synchronized fun removeTagAliases(target: String) {
         writableDatabase
         saveTagAliases(tagAliases.value.unmerge(target))
+    }
+
+    @Synchronized fun restoreTagAliases(expectedCurrent: TagAliases, previous: TagAliases): Boolean {
+        writableDatabase
+        if (tagAliases.value.rules != expectedCurrent.rules) return false
+        saveTagAliases(previous)
+        return true
+    }
+
+    @Synchronized fun setLegacyTagVisibility(keys: Set<String>, hidden: Boolean) {
+        val normalized = cleanTags(keys.toList()).mapTo(hashSetOf(), ::tagKey)
+        val previous = hiddenLegacyTagKeys.value
+        val updated = if (hidden) previous + normalized else previous - normalized
+        if (updated == previous) return
+        check(legacyTagVisibility.edit().putStringSet("hidden", updated).commit()) {
+            "Не удалось изменить видимость импортированных тегов"
+        }
+        mutableHiddenLegacyTagKeys.value = updated
     }
 
     private fun saveTagAliases(value: TagAliases) {
@@ -1158,7 +1187,8 @@ internal class LibraryStore(
     fun saveLinks(links: List<String>, topic: String? = null, tags: List<String> = emptyList(), sharedText: String = "",
         collectionId: String? = null, newCollectionName: String? = null, retryIncomplete: Boolean = false,
         collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null,
-        importEdits: ImportEdits = ImportEdits(), preserveExisting: Boolean = false, requireNew: Boolean = false): List<String> {
+        importEdits: ImportEdits = ImportEdits(), preserveExisting: Boolean = false, requireNew: Boolean = false,
+        allowExistingOnly: Boolean = false): List<String> {
         require(links.size in 1..MAX_LINKS_PER_SAVE) { "Можно сохранить до $MAX_LINKS_PER_SAVE ссылок за раз" }
         val caption = sharedText.take(32_000).trim().takeIf { text ->
             val payloadLink = importLinksFromText(text).singleOrNull()
@@ -1168,13 +1198,22 @@ internal class LibraryStore(
         val db = writableDatabase
         db.beginTransaction()
         val ids = try {
+            val matches = if (preserveExisting || requireNew) links.associateWith { existingImportLink(canonicalUrl(it)) }
+                else emptyMap()
+            if (matches.values.any { it?.second == true }) {
+                error("Ссылка уже в корзине. Восстановите материал в корзине, чтобы продолжить.")
+            }
+            if (requireNew) matches.values.firstNotNullOfOrNull { it }?.let { throw DuplicateImportException(it.first) }
+            if (preserveExisting && !allowExistingOnly && matches.values.all { it != null }) {
+                val duplicates = matches.values.mapNotNull { it?.first }.distinct()
+                duplicates.singleOrNull()?.let { throw DuplicateImportException(it) }
+                error("Все ссылки уже сохранены. Откройте их в библиотеке, чтобы изменить параметры.")
+            }
             val target = collectionId ?: newCollectionName?.let(::resolveCollection)
                 ?: if (generalCollection && collectionIds.isEmpty()) generalCollectionId() else null
             val targets = collectionIds + listOfNotNull(target)
             val ids = links.map { url ->
-                val existing = if (preserveExisting || requireNew) findImportLink(url) else null
-                if (requireNew && existing != null) throw DuplicateImportException(existing.id)
-                existing?.id ?: saveLink(url, topic, cleanTags(tags), caption, importEdits).also { id ->
+                matches[url]?.first ?: saveLink(url, topic, cleanTags(tags), caption, importEdits).also { id ->
                     if (topicSection != null) edit(id) { applyTopicSection(it, topic, topicSection) }
                 }
             }.distinct()
@@ -1226,7 +1265,7 @@ internal class LibraryStore(
         if (old != null) {
             val (id, deleted) = old
             if (deleted) setDeleted(id, false)
-            if (topic != null || tags.isNotEmpty() || sharedText.isNotBlank() || find(id)?.json?.has("recoveryAutoTags") == false) edit(id) { record ->
+            if (topic != null || tags.isNotEmpty() || sharedText.isNotBlank()) edit(id) { record ->
                 val oldTags = record.optJSONArray("tags")?.strings().orEmpty()
                 val captionAdded = record.text("recoveryShareText").isBlank() && sharedText.isNotBlank()
                 if (captionAdded) record.put("recoveryShareText", sharedText)
@@ -1317,7 +1356,7 @@ internal class LibraryStore(
                 combinedCarouselAttachment(candidate, stored)
             }
             val entry = combinedCarouselRecord(title, topic, sectionName, attachments)
-            entry.json.put("tags", JSONArray(cleanTags(organization.tags)))
+            entry.json.put("tags", JSONArray(cleanTags(organization.tags))).put(ConfirmedImportTagsKey, true)
             organization.cover?.let(ordered::indexOf)?.takeIf { it >= 0 }?.let { index ->
                 entry.json.put("recoveryCarouselCover", attachments[index].text("id"))
             }

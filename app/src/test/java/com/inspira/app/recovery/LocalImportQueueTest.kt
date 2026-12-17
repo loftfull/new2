@@ -44,6 +44,9 @@ class LocalImportQueueTest {
             assertEquals("Полевое фото", material.title)
             assertEquals("Личная заметка", material.note)
             assertEquals(listOf("наблюдения"), material.manualTags)
+            assertEquals(material.manualTags, material.tags)
+            assertTrue(material.json.optBoolean(ConfirmedImportTagsKey))
+            assertFalse(material.json.has("recoveryAutoTags"))
             assertEquals(persisted.draft.collections, store.collectionsFor(material.id))
             LibraryStore(context).use { home ->
                 assertNull(home.getFileJob(id))

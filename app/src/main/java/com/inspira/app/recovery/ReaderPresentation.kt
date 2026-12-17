@@ -76,6 +76,7 @@ internal val LibraryEntry.readerBody: String
                     splitInstagramHeading(original).second.orEmpty()
                 } else ""
             }
+            .ifBlank { json.optJSONObject("recoveryPreviewMetadata")?.text("description").orEmpty() }
             .ifBlank { sharedCaption }
             .ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
         return if (json.optBoolean("recoverySharedContent")) body else body.takeUnless { sameReaderText(it, readerTitle) }.orEmpty()

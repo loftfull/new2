@@ -89,6 +89,7 @@ private fun RecoveryLibrary(
     val store = remember(context, project.id) { LibraryStore.get(context, project.id) }
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
     val tagAliases by store.tagAliases.collectAsState()
+    val hiddenLegacyTags by store.hiddenLegacyTagKeys.collectAsState()
     val prefs = remember(context, project.id) { topicCatalogPreferences(context, project.id) }
     val aiChatSession = rememberRecoveryAiChatSession(project.id)
     var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
@@ -1057,7 +1058,6 @@ private fun RecoveryLibrary(
                 aiConnectionsOpen = true
             },
             availableTopics = assignableTopics,
-            availableTags = remember(catalogEntries, tagAliases) { alphabeticalTags(tagAliases.display(catalogEntries.flatMap { it.tags })) },
             tagAliases = tagAliases,
             onDismiss = {
                 addOpen = false
@@ -1137,7 +1137,7 @@ private fun RecoveryLibrary(
                         normalizedQuery.takeIf(String::isNotBlank)?.let { "«$it»" },
                     ).joinToString(" · "),
                     count = count.takeUnless { filtering || filterError != null },
-                    scopedEntries = filterScope, aliases = tagAliases,
+                    scopedEntries = filterScope, aliases = tagAliases, hiddenLegacyTags = hiddenLegacyTags,
                     tagsExpanded = filterTagsExpanded,
                     onToggleTags = { filterTagsExpanded = !filterTagsExpanded },
                     onRenameTag = { old, new ->
@@ -1235,7 +1235,7 @@ private fun RecoveryLibrary(
         editId?.let { id ->
             all.find { it.id == id }?.let { entry ->
                 MaterialEditor(entry,
-                    suggestions = remember(catalogEntries) { catalogEntries.flatMap { it.tags } }, aliases = tagAliases,
+                    suggestions = remember(catalogEntries) { catalogEntries.flatMap(LibraryEntry::manualTags) }, aliases = tagAliases,
                     onDismiss = { editId = null }, onSave = { title, note, newTopic, newTags ->
                     task(onSuccess = { editId = null }) {
                         store.edit(id) { record ->

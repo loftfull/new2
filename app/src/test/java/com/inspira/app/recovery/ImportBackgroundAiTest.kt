@@ -58,6 +58,43 @@ class ImportBackgroundAiTest {
             assertEquals(listOf("ручной тег"), store.find(id)?.tags)
         }
     }
+
+    @Test fun backgroundAiSavesOnlyIndividuallyConfirmedTagsAndKeepsManualTags() {
+        LibraryStore(context).use { store ->
+            for (chosen in listOf(emptyList(), listOf("ОПТИКА", "Произвольный", "fyp"))) {
+                val url = "https://example.invalid/confirm-${chosen.size}"
+                val id = store.saveLinks(listOf(url), tags = listOf("Ручной тег"),
+                    importEdits = ImportEdits(backgroundAi = approval)).single()
+                assertNotNull(store.claimBackgroundAi(id, approval.id))
+                store.finishBackgroundAi(id, approval.id, ImportAiState.REVIEW_REQUIRED,
+                    ImportSuggestion(null, null, emptySet(), listOf("Оптика", "Линзы", "fyp")))
+                val entry = requireNotNull(store.find(id))
+                assertEquals(listOf("Ручной тег"), entry.tags)
+                val suggestion = requireNotNull(entry.backgroundAiSuggestion)
+                store.acceptBackgroundAi(id, suggestion, emptySet(), chosen)
+                assertEquals(if (chosen.isEmpty()) listOf("Ручной тег") else listOf("Ручной тег", "Оптика"), store.find(id)?.tags)
+                assertNull(store.find(id)?.backgroundAiSuggestion)
+                store.acceptBackgroundAi(id, suggestion, emptySet(), listOf("Линзы"))
+                assertFalse(store.find(id)?.tags.orEmpty().contains("Линзы"))
+            }
+        }
+    }
+
+    @Test fun mediaEvidenceRequiresNewConsentAndNeverUsesEditedScansOrNotes() {
+        val original = approval.encode().apply { remove("includeMediaText") }
+        assertFalse(ImportAiApproval.decode(original).includeMediaText)
+        assertTrue(ImportAiApproval.decode(approval.copy(includeMediaText = true).encode()).includeMediaText)
+        val sha = "1".repeat(64)
+        val image = JSONObject().put("id", "photo").put("sha256", sha).put("role", "CONTENT").put("mimeType", "image/png")
+        val entry = LibraryEntry(JSONObject().put("sourceUrl", "https://example.invalid/ocr")
+            .put("note", "Не отправлять заметку").put("webPublication", JSONObject().put("title", "Статья"))
+            .put("attachments", JSONArray().put(image))
+            .put("recoveryMediaOcr", JSONObject().put("photo", JSONObject().put("sha256", sha)
+                .put("text", "Распознано в оригинале").put("editedText", "Не отправлять правку"))))
+        assertFalse(entry.importAiExcerpt().contains("Распознано"))
+        assertTrue(entry.importAiExcerpt(true).contains("Распознано в оригинале"))
+        assertFalse(entry.importAiExcerpt(true).contains("Не отправлять"))
+    }
     @Test fun exportAndRestoreCannotTransferPermissionToCallAProvider() {
         val bytes = java.io.ByteArrayOutputStream()
         LibraryStore(context).use { store ->

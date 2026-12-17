@@ -28,7 +28,7 @@ internal class ArchiveMergeConflictException(val report:ArchiveImportReport):Ill
 internal fun canEnrichFromArchive(entry:LibraryEntry):Boolean = entry.attachments.isNotEmpty() ||
     entry.readerBody.isNotBlank() || entry.json.has("recoveryVideoTranscripts") || entry.hasReaderBodyOverride
 
-private val PortableOperationalFields=setOf("id","savedAt","state","error","recoveryEditedAt","recoveryImportRevision",
+private val PortableOperationalFields=setOf("id","savedAt","state","error","recoveryEditedAt","recoveryImportRevision", ConfirmedImportTagsKey,
     "recoveryImportScheduledRevision","recoveryDownloadHistory","recoveryPartOriginSnapshot")
 private val PortableReferenceFields=setOf("attachmentId","sourceAttachmentId","previewAttachmentId","articleCoverId",
     "recoverySnapshotAttachmentId","sourceVideoId","posterAttachmentId","instagramOriginalIds","publicationContentIds")

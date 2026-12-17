@@ -53,6 +53,7 @@ internal fun InlineTagFilters(
     onSelect: (List<String>) -> Unit,
     onRename: (String, String) -> Unit,
     onManage: () -> Unit,
+    hiddenLegacyTags: Set<String> = emptySet(),
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf("А–Я") }
@@ -61,13 +62,11 @@ internal fun InlineTagFilters(
     var limit by rememberSaveable(query, sort, automatic) { mutableIntStateOf(30) }
     var renameFrom by rememberSaveable { mutableStateOf<String?>(null) }
     var renameTo by rememberSaveable { mutableStateOf("") }
-    val (manual, auto) = remember(entries, aliases) { catalogTagsByOrigin(entries, aliases) }
-    val counts = remember(entries, aliases) {
-        entries.flatMap { aliases.display(it.tags) }.groupingBy(::tagKey).eachCount()
-    }
+    val (manual, auto) = remember(entries, aliases, hiddenLegacyTags) { catalogTagsByOrigin(entries, aliases, hiddenLegacyTags) }
+    val counts = remember(entries, aliases) { tagUsageCounts(entries, aliases) }
     val options = remember(manual, auto, counts, automatic, query, sort, selected, aliases) {
         val visible = if (automatic) auto else manual
-        val autoKeys = auto.mapTo(hashSetOf(), ::tagKey)
+        val autoKeys = (auto.mapTo(hashSetOf(), ::tagKey) + hiddenLegacyTags) - manual.mapTo(hashSetOf(), ::tagKey)
         val canonical = alphabeticalTags(visible + aliases.display(selected).filter { (tagKey(it) in autoKeys) == automatic })
         val wanted = canonical.filter { aliases.matches(it, tagKey(query)) }
         when (sort) {

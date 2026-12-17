@@ -294,7 +294,10 @@ class LibraryRecoveryTest {
 
     @Test fun removingAllTagsKeepsAutomaticTagsHiddenAfterReopen() {
         val id = store.saveUrl("https://example.org/tag-edit")
-        store.edit(id) { it.put("recoveryAutoTags", JSONArray(listOf("Старый тег"))) }
+        store.edit(id) {
+            it.remove(ConfirmedImportTagsKey)
+            it.put("recoveryAutoTags", JSONArray(listOf("Старый тег")))
+        }
         assertEquals(listOf("Старый тег"), store.find(id)!!.tags)
         store.setMaterialTags(id, listOf("Новыйтег", "#новыйтег"))
         assertEquals(listOf("Новыйтег"), store.find(id)!!.tags)
@@ -340,7 +343,8 @@ class LibraryRecoveryTest {
         assertEquals("READY", item.state)
         assertEquals("Статья", item.format)
         assertEquals("Нейросети", item.topic)
-        assertTrue("DeepSeek" in item.tags)
+        assertTrue(item.tags.isEmpty())
+        assertTrue(id in store.search("DeepSeek"))
         assertEquals("Моя заметка", item.note)
         assertEquals(hash(capture.resolve("practicum-cover.img")), hash(requireNotNull(store.localFile(item.cover!!))))
         assertTrue(id in store.search("первоисточники"))
@@ -1013,7 +1017,7 @@ class LibraryRecoveryTest {
         val entry = store.find(id)!!
         assertEquals(raw, entry.url)
         assertEquals("Моя тема", entry.topic)
-        assertEquals(listOf("Метка", "Избранное", "Instagram", "Reels"), entry.tags)
+        assertEquals(listOf("Метка", "Избранное"), entry.tags)
         assertEquals(setOf(id), store.search("Метка"))
         assertEquals(listOf("https://example.org/wiki/Java_(language)"),
             linksFromText("См. (https://example.org/wiki/Java_(language))."))

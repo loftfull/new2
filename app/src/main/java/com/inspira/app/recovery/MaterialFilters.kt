@@ -89,6 +89,7 @@ internal fun MaterialFiltersSheet(
     onOpen: (String) -> Unit,
     onApply: () -> Unit,
     onClose: () -> Unit,
+    hiddenLegacyTags: Set<String> = emptySet(),
 ) {
     var periodExpanded by rememberSaveable { mutableStateOf(false) }
     CompositionLocalProvider(LocalRippleConfiguration provides null) {
@@ -191,7 +192,7 @@ internal fun MaterialFiltersSheet(
                     }
                     if (tagsExpanded) InlineTagFilters(scopedEntries, aliases, selectedTags,
                         onSelect = { onChange(draft.copy(tags = it)) }, onRename = onRenameTag,
-                        onManage = { onOpen("Управление тегами") })
+                        onManage = { onOpen("Управление тегами") }, hiddenLegacyTags = hiddenLegacyTags)
                     if (scopeLabel.isNotBlank()) TextButton(onClick = onResetCatalog) { Text("Сбросить область каталога") }
                     if (hasSections) FilterSummaryRow("Разделы", "folder", draft.section?.ifBlank { "Без раздела" } ?: "Все разделы") { onOpen("Разделы") }
                 }

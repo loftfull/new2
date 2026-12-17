@@ -3,7 +3,6 @@ package com.inspira.app.recovery
 import android.net.Uri
 import android.icu.text.Collator
 import android.icu.text.RuleBasedCollator
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
@@ -179,7 +178,22 @@ internal fun importLocalTagSuggestions(
     title: String,
     description: String,
     sharedCaption: String,
-): List<String> = organizeLink(url, title, description, sharedCaption = sharedCaption).semanticTags
+    catalog: List<String> = emptyList(),
+    additionalEvidence: List<String> = emptyList(),
+): List<String> {
+    val supportingText = additionalEvidence.take(6).joinToString("\n") { it.take(500) }
+    val evidence = listOf(title, description, sharedCaption, supportingText).joinToString("\n")
+    fun words(value: String) = value.lowercase(Locale.ROOT).replace(importTagSeparators, " ").trim()
+    val wordList = " ${words(evidence.take(12_000))} "
+    val relevant = cleanTags(catalog).asSequence().filter(::isImportSemanticTag).filter { label ->
+        val phrase = words(label)
+        phrase.length >= 2 && " $phrase " in wordList
+    }.take(5).toList()
+    val semantic = organizeLink(url, title, description, articleText = supportingText, sharedCaption = sharedCaption).semanticTags
+    return cleanTags(relevant + semantic).filter(::isImportSemanticTag).take(5)
+}
+
+private val importTagSeparators = Regex("[^\\p{L}\\p{N}]+")
 
 private fun ruleEvidenceForFlashlight(text: String, path: String): Boolean =
     "фонар" in text || "flashlight" in text || "/flashlight/" in path
@@ -204,12 +218,5 @@ internal fun JSONObject.applyAutomaticOrganization(organization: LinkOrganizatio
     if (proposed != null && strongEnough && !optBoolean("recoveryTopicEdited")) {
         put("recoveryAutoTopic", proposed)
         put("recoveryAutoTopicConfidence", organization.confidence)
-    }
-    if (!optBoolean("recoveryTagsEdited")) {
-        val previous = optJSONArray("recoveryAutoTags")?.strings().orEmpty()
-        val semanticOnly = optBoolean("recoveryImportSemanticTagsOnly")
-        val offered = if (semanticOnly) organization.semanticTags else organization.tags
-        val tags = if (strongEnough || previousConfidence == 0) offered + previous else previous + offered
-        put("recoveryAutoTags", JSONArray(cleanTags(if (semanticOnly) tags.filter(::isImportSemanticTag) else tags).take(16)))
     }
 }

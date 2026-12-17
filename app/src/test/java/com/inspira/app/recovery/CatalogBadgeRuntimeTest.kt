@@ -81,9 +81,9 @@ class CatalogBadgeRuntimeTest {
             .captureToImage().asAndroidBitmap()
         val y = bitmap.height / 2
         assertEquals(android.graphics.Color.RED, bitmap.getPixel(bitmap.width / 2, y))
-        assertNotEquals(android.graphics.Color.RED, bitmap.getPixel(bitmap.width / 8, y))
-        assertTrue("The whole downloaded poster is visible inside the restored feed height",
-            kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - 16f / 9f) < .02f)
+        assertEquals(android.graphics.Color.RED, bitmap.getPixel(bitmap.width / 8, y))
+        assertTrue("The whole downloaded poster is visible at its original proportions",
+            kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - 90f / 160f) < .02f)
         compose.onRoot().captureRoboImage("recovery-instagram-whole-poster.png")
     }
 
@@ -99,15 +99,18 @@ class CatalogBadgeRuntimeTest {
             }
         }
         val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
-        for ((view, expectedRatio) in listOf(0 to 16f / 9f, 1 to 1f / .66f, 2 to 5f / 4f, 3 to 1f)) {
+        for ((view, expectedRatio) in listOf(0 to 90f / 160f, 1 to .72f, 2 to .72f, 3 to .84f)) {
             compose.runOnIdle { mode.intValue = view }
             settledPreview(entry)
             val bitmap = preview.captureToImage().asAndroidBitmap()
             assertTrue(kotlin.math.abs(bitmap.width.toFloat() / bitmap.height - expectedRatio) < .02f)
-            assertEquals(android.graphics.Color.BLUE, bitmap.getPixel(bitmap.width / 8, bitmap.height / 2))
+            assertEquals(android.graphics.Color.BLUE, bitmap.getPixel(bitmap.width / 2, bitmap.height / 2))
+            assertEquals(view == 0, bitmap.getPixel(bitmap.width / 16, bitmap.height / 2) == android.graphics.Color.BLUE)
             val card = compose.onNodeWithTag("material-${entry.id}").getUnclippedBoundsInRoot()
             val menu = compose.onNodeWithTag("material-edit-${entry.id}", useUnmergedTree = true).getUnclippedBoundsInRoot()
-            assertEquals(2.dp, card.right - menu.right)
+            assertEquals(if (view == 0) 6.dp else 2.dp, card.right - menu.right)
+            assertEquals(48.dp, menu.right - menu.left)
+            assertEquals(48.dp, menu.bottom - menu.top)
             if (view == 1) {
                 val cover = preview.getUnclippedBoundsInRoot()
                 assertEquals(2.dp, cover.left - card.left)
@@ -116,7 +119,7 @@ class CatalogBadgeRuntimeTest {
         }
         preview.performTouchInput { longClick() }
         val viewport = compose.onNodeWithTag("image-framing-viewport", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertTrue(kotlin.math.abs((viewport.right - viewport.left) / (viewport.bottom - viewport.top) - 1f) < .02f)
+        assertTrue(kotlin.math.abs((viewport.right - viewport.left) / (viewport.bottom - viewport.top) - .84f) < .02f)
     }
 
     @Test fun countAndTypeLiveTogetherInLowerRightCornerForTwoColumnsRowsAndFeed() {
@@ -173,23 +176,25 @@ class CatalogBadgeRuntimeTest {
         videoFixture.copyTo(store.mediaRoot.resolve(videoHash), overwrite = true)
         val video = JSONObject().put("id", "video").put("role", "CONTENT")
             .put("mimeType", "video/mp4").put("durationMs", 83_000)
+            .put("width", 8).put("height", 12)
             .put("sha256", videoHash).put("fileName", "$videoHash.mp4").put("byteSize", videoFixture.length())
         val entry = LibraryEntry(JSONObject().put("id", "badge-video").put("title", "Видео")
             .put("sourceUrl", "https://www.instagram.com/reel/CatalogVideo/").put("state", "PARTIAL")
             .put("attachments", JSONArray().put(poster).put(video)))
-        val frameBitmap = Bitmap.createBitmap(12, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }
+        val frameBitmap = Bitmap.createBitmap(8, 12, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }
         val clipPath = store.mediaRoot.resolve(videoHash).path
         org.robolectric.shadows.ShadowMediaMetadataRetriever.addMetadata(
-            clipPath, android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, "12")
+            clipPath, android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, "8")
         org.robolectric.shadows.ShadowMediaMetadataRetriever.addMetadata(
-            clipPath, android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT, "8")
+            clipPath, android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT, "12")
         org.robolectric.shadows.ShadowMediaMetadataRetriever.addScaledFrame(
-            org.robolectric.shadows.util.DataSource.toDataSource(clipPath), 0, 12, 8, frameBitmap)
+            org.robolectric.shadows.util.DataSource.toDataSource(clipPath), 0, 8, 12, frameBitmap)
         compose.setContent { Box(Modifier.width(164.dp)) { MaterialTile(entry, store, 2) {} } }
         settledPreview(entry)
         val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
             .captureToImage().asAndroidBitmap()
         assertEquals(android.graphics.Color.GREEN, preview.getPixel(preview.width / 2, preview.height / 2))
+        assertTrue(kotlin.math.abs(preview.width.toFloat() / preview.height - .72f) < .02f)
         compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("material-cover-kind-${entry.id}", useUnmergedTree = true)
             .assertContentDescriptionEquals("Тип публикации: Reels")
@@ -214,16 +219,13 @@ class CatalogBadgeRuntimeTest {
         compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
     }
 
-    @Test fun videoWithoutAnyLocalPreviewHasNoCenterPlayGlyphInRow() {
+    @Test fun videoWithoutAnyLocalPreviewHasNoPlaybackControlOrEmptyCoverInRow() {
         val entry = LibraryEntry(JSONObject().put("id", "no-preview").put("title", "Видео YouTube")
             .put("sourceUrl", "https://www.youtube.com/watch?v=abcdefghijk").put("state", "PARTIAL"))
         compose.setContent { Box(Modifier.width(330.dp)) { MaterialTile(entry, store, 1) {} } }
-        val preview = compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
-        val pixels = preview.captureToImage().asAndroidBitmap()
-        val center = pixels.getPixel(pixels.width / 2, pixels.height / 2)
-        for (y in pixels.height / 3..pixels.height * 2 / 3) {
-            for (x in pixels.width / 3..pixels.width * 2 / 3) assertEquals(center, pixels.getPixel(x, y))
-        }
+        compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("material-status-${entry.id}", useUnmergedTree = true).assertTextEquals("Видео в источнике")
         compose.onNodeWithTag("material-kind-${entry.id}", useUnmergedTree = true)
             .assertContentDescriptionEquals("Тип публикации: Видео")
     }

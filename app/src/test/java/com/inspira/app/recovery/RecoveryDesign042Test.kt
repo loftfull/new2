@@ -9,16 +9,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.json.JSONObject
@@ -59,6 +63,11 @@ class RecoveryDesign042Test {
             }
         }
         listOf("Библиотека", "Коллекции", "Добавить", "Поиск", "AI").forEach { title ->
+            val action = compose.onNodeWithContentDescription(title)
+            val bounds = action.getUnclippedBoundsInRoot()
+            assertTrue("$title touch width", bounds.right - bounds.left >= 48.dp)
+            assertTrue("$title touch height", bounds.bottom - bounds.top >= 48.dp)
+            action.assertHasClickAction()
             compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed()
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get ->
                     val results = mutableListOf<TextLayoutResult>()

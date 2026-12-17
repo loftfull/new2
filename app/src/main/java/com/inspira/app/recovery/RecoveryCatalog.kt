@@ -14,8 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -61,6 +59,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -142,8 +142,31 @@ internal fun LibraryEntry.hasCatalogTitle(): Boolean {
     return runCatching { URI(value).host == null }.getOrDefault(true)
 }
 
-internal fun catalogTitle(entry: LibraryEntry): String =
-    entry.readerTitle.trim().ifBlank { entry.sourceLabel() }
+internal fun catalogTitle(entry: LibraryEntry): String {
+    val title = entry.readerTitle.trim()
+    if (entry.source != "Instagram" || entry.json.text("recoveryTitleOrigin") in setOf("user", "import-ai")) {
+        return title.ifBlank { entry.sourceLabel() }
+    }
+    val raw = entry.json.text("recoverySourceHeading").ifBlank { entry.title }
+    val author = entry.web?.text("author").orEmpty()
+        .ifBlank { entry.json.optJSONObject("publication")?.text("author").orEmpty() }
+    val instagramByline = splitInstagramHeading(raw).first != displayText(raw).trim() ||
+        author.isNotBlank() && sameReaderText(title, author) ||
+        entry.json.text("recoveryTitleOrigin") == "fallback" && sameReaderText(title, entry.web?.text("title").orEmpty())
+    if (!instagramByline && entry.hasCatalogTitle()) return title
+    val headline = entry.readerBody.lineSequence().map(String::trim).firstOrNull { line ->
+        line.any(Char::isLetter) && !line.startsWith('#') && !line.startsWith('@') &&
+            !line.startsWith("http://", true) && !line.startsWith("https://", true) &&
+            !sameReaderText(line, title)
+    }.orEmpty()
+    if (headline.isNotBlank()) {
+        val compact = compactCatalogTitle(headline)
+        if (compact.length <= 110) return compact
+        val prefix = compact.take(110).trimEnd { it.isHighSurrogate() }
+        return prefix.substringBeforeLast(' ', prefix).trimEnd() + "…"
+    }
+    return if (entry.isReel()) "Reels" else "Публикация Instagram"
+}
 
 /**
  * The catalogue is intentionally a scan surface.  Keep its title compact and
@@ -910,19 +933,30 @@ internal fun MaterialTile(
         onClick()
     }
     val reel = entry.isReel()
+    val format = entry.format
     val localReel = if (reel) entry.localReelVideo(store) else null
-    val missingReel = reel && localReel == null
     var adjustCover by rememberSaveable(entry.id, cover?.text("id")) { mutableStateOf(false) }
     // Match the visible gallery order, not obsolete retained resolution variants.
     val visuals = galleryAssets(entry, null)
-    val video = if (reel) localReel else visuals.firstOrNull { it.text("mimeType").startsWith("video/") }
+    val isVideo = format == "Видео" || reel
+    val video = when {
+        reel -> localReel
+        isVideo || file == null -> visuals.firstOrNull { asset ->
+            asset.text("mimeType").startsWith("video/") && store.usableVideoFile(asset) != null
+        }
+        else -> null
+    }
     val videoFile = video?.let { store.usableVideoFile(it) }
-        ?.takeIf { reel || entry.format == "Видео" || file == null }
-    val title = compactCatalogTitle(catalogTitle(entry))
+    val title = remember(entry) { compactCatalogTitle(catalogTitle(entry)) }
     val cardDescription = displayText(if (entry.source == "Instagram") entry.readerBody else entry.description).trim()
-    val storedVideos = if (reel) entry.attachments.filter { it.text("mimeType").startsWith("video/") } else emptyList()
-    val hiddenReel = missingReel && storedVideos.isNotEmpty() && storedVideos.all(entry::hidesMedia)
-    val unavailableReelStatus = if (hiddenReel) "Видео скрыто" else "Видео не загружено"
+    val missingVideo = isVideo && videoFile == null
+    val storedVideos = if (missingVideo) entry.attachments.filter { it.text("mimeType").startsWith("video/") } else emptyList()
+    val hiddenVideo = missingVideo && storedVideos.isNotEmpty() && storedVideos.all(entry::hidesMedia)
+    val unavailableVideoStatus = when {
+        hiddenVideo -> "Видео скрыто"
+        youtubeVideoId(entry.url) != null -> "Видео в источнике"
+        else -> "Видео не загружено"
+    }
     val instagramPosterOnly = entry.source == "Instagram" && cover?.text("role") == "POSTER" &&
         file != null && entry.content.isEmpty()
     val status = when (entry.state) {
@@ -930,17 +964,17 @@ internal fun MaterialTile(
         "PROCESSING" -> "Обрабатывается"
         "CANCELLED" -> "Загрузка отменена"
         "PARTIAL" -> when {
-            missingReel -> unavailableReelStatus
-            reel -> "Видео офлайн"
+            missingVideo -> unavailableVideoStatus
+            isVideo -> "Видео офлайн"
             instagramPosterOnly -> "Сохранена только обложка"
             entry.web == null && file == null -> "Только ссылка"
-            else -> "Частично офлайн"
+            else -> "Сохранено частично"
         }
         "ERROR", "FAILED" -> "Ошибка загрузки"
-        else -> unavailableReelStatus.takeIf { missingReel }
+        else -> unavailableVideoStatus.takeIf { missingVideo }
     }
     val hasPreview = file != null || videoFile != null
-    val kind = if (reel || youtubeVideoId(entry.url) != null) "video" else when (entry.format) {
+    val kind = when (if (reel) "Видео" else format) {
         "Видео" -> "video"
         "Статья", "Документ", "Текст" -> "article"
         "Скан" -> "scan"
@@ -948,15 +982,23 @@ internal fun MaterialTile(
         "Карусель" -> "stack"
         else -> "link"
     }
-    val typeLabel = if (reel) "Reels" else entry.format
+    val typeLabel = if (reel) "Reels" else format
     val prefersVideoFrame = kind == "video" && videoFile != null
     val framing = cover?.let(entry::imageFraming)
-    val previewRatio = if (feedView) 16f / 9f else if (compact) 1f else 5f / 4f
+    val posterRatio = if (file != null) rememberPhotoRatio(cover, file) else null
+    val sourceRatio = if (prefersVideoFrame) assetAspectRatio(video) ?: posterRatio else posterRatio
+    val portrait = sourceRatio?.takeIf { it < 1f && (isVideo || kind in listOf("image", "stack", "scan") || instagramPosterOnly) }
+    val portraitFeed = feedView && portrait != null && LocalDensity.current.fontScale < 1.5f
+    val fitPreview = portrait != null || instagramPosterOnly || missingVideo
+    val previewRatio = when {
+        portrait != null -> portrait.coerceAtLeast(if (compact) .84f else .72f)
+        feedView -> 16f / 9f
+        compact -> 1f
+        else -> 5f / 4f
+    }
     var renderedPreviewRatio by remember(coverKey, feedView, columns, compactList) { mutableFloatStateOf(previewRatio) }
-    val slideCount = if (entry.content.isNotEmpty()) visuals.count {
-        it.text("mimeType").let { mime -> mime.startsWith("image/") || mime.startsWith("video/") }
-    } else 0
-    val duration = videoTimeLabel(video.takeIf { videoFile != null }, videoFile.takeIf { kind == "video" })
+    val slideCount = if (kind == "stack" && entry.content.isNotEmpty()) visuals.size else 0
+    val duration = if (isVideo) videoTimeLabel(video.takeIf { videoFile != null }, videoFile) else null
     val measure = if (kind == "stack" && slideCount > 0) slideCount.toString() else duration
     val measureDescription = if (kind == "stack" && slideCount > 0) {
         val noun = when {
@@ -967,8 +1009,8 @@ internal fun MaterialTile(
         }
         "$slideCount $noun"
     } else duration?.let { "Продолжительность: $it" }
-    val card = Modifier.fillMaxWidth().catalogGlass(14.dp, 1.dp, HubPalette.Surface)
-        .clickable(role = Role.Button, onClick = ::open).testTag(cardTag)
+    val card = Modifier.fillMaxWidth().catalogGlass(HubDimensions.CardRadius, 1.dp, HubPalette.Surface)
+        .clickable(role = Role.Button, onClickLabel = "Открыть материал", onClick = ::open).testTag(cardTag)
 
     @Composable
     fun Metadata() {
@@ -976,13 +1018,12 @@ internal fun MaterialTile(
             if (showTypeLabel) Text(typeLabel, color = HubPalette.Muted, fontSize = 11.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (status != null) Text(status, Modifier.testTag("material-status-${entry.id}"),
-                fontSize = 10.sp, lineHeight = 13.sp, color = HubPalette.Muted,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                style = HubType.Metadata, color = if (entry.state in setOf("ERROR", "FAILED")) HubPalette.Danger else HubPalette.Muted)
             SourceMetadataLine(entry.catalogSourceKey(), entry.catalogSourceName(), entry.url,
                 Modifier.testTag("material-meta-${entry.id}"), entry.sourceLabel(), contentTag = entry.id,
                 contextParts = if (feedView || row) catalogMetadataContext(entry, selectedTopic) else emptyList()) {
                 if (feedView) relativeMaterialDate(entry.savedAt).takeIf(String::isNotBlank)?.let {
-                    Text(it, fontSize = 10.sp, lineHeight = 14.sp, color = HubPalette.Muted, maxLines = 1)
+                    Text(it, style = HubType.Metadata, color = HubPalette.Muted, maxLines = 1)
                 }
                 if (!hasPreview) MediaCornerBadge(kind, typeLabel, measure, measureDescription,
                     compact = compact, contentTag = entry.id, onCover = false)
@@ -992,7 +1033,8 @@ internal fun MaterialTile(
 
     @Composable
     fun Preview(modifier: Modifier) {
-        val previewShape = if (row) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+        val previewShape = if (row || portraitFeed) RoundedCornerShape(HubDimensions.FieldRadius)
+            else RoundedCornerShape(topStart = HubDimensions.CardRadius, topEnd = HubDimensions.CardRadius)
         val gestures = if (cover != null && file != null) Modifier.combinedClickable(
             onClick = ::open, onLongClickLabel = "Настроить кадр обложки", onLongClick = { adjustCover = true },
         ) else Modifier
@@ -1002,7 +1044,7 @@ internal fun MaterialTile(
             .background(HubPalette.Soft).testTag("material-preview-${entry.id}"), contentAlignment = Alignment.Center) {
             if (hasPreview) {
                 LocalPicture(file, entry.readerTitle,
-                    Modifier.fillMaxSize(), fit = instagramPosterOnly || missingReel, target = 512, videoFile = videoFile,
+                    Modifier.fillMaxSize(), fit = fitPreview, target = 512, videoFile = videoFile,
                     preferVideoFrame = kind == "video",
                     catalogCover = coverKey, coverShape = previewShape,
                     onPictureReady = if (motion != null && coverKey != null) ({ previewBitmap = it }) else null,
@@ -1011,7 +1053,7 @@ internal fun MaterialTile(
                     Modifier.align(Alignment.BottomEnd)
                         .padding(if (compact || row) 3.dp else 5.dp),
                     compact = compact || row, contentTag = entry.id)
-            } else if (kind != "video" && !reel) Glyph(kind, HubPalette.Accent, 22.dp)
+            }
         }
     }
 
@@ -1023,8 +1065,7 @@ internal fun MaterialTile(
                 color = HubPalette.Ink)
             if (onEdit != null) {
                 CatalogBareIcon("more", "Изменить название, тему или раздел",
-                    width = 28.dp, height = 32.dp, glyphSize = 16.dp,
-                    tag = "material-edit-${entry.id}", onClick = onEdit)
+                    glyphSize = 18.dp, tag = "material-edit-${entry.id}", onClick = onEdit)
             }
         }
     }
@@ -1035,14 +1076,14 @@ internal fun MaterialTile(
             val fontSize = catalogTitleFontSize(title, columns)
             val style = if (columns == 1) HubType.CardTitle else HubType.CardTitle.copy(fontSize = fontSize.sp, lineHeight = (fontSize * 1.22f).sp)
             Title(style, catalogTitleMaxLines(columns))
-            val excerpt = cardDescription.removePrefix(entry.readerTitle.trim()).trim()
+            val excerpt = cardDescription.removePrefix(title).removePrefix(entry.readerTitle.trim()).trim()
             if (searchExcerpt != null) {
                 Text(searchExcerpt, Modifier.testTag("material-search-excerpt-${entry.id}"),
                     style = HubType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Ink)
-            } else if (!compactList && (row || showCatalogDescription(entry)) && excerpt.isNotBlank()) {
+            } else if (!compactList && (row || portraitFeed || showCatalogDescription(entry)) && excerpt.isNotBlank()) {
                 Text(excerpt, Modifier.testTag("material-excerpt-${entry.id}"),
                     style = HubType.Body,
-                    maxLines = if (row) 2 else 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Muted)
+                    maxLines = if (row || portraitFeed) 2 else 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Muted)
             }
             searchHint?.takeIf(String::isNotBlank)?.let {
                 val visibleHint = it.removeSuffix(" · ${entry.sourceLabel()}")
@@ -1053,7 +1094,15 @@ internal fun MaterialTile(
             Metadata()
         }
     }
-    if (feedView) {
+    if (portraitFeed && portrait != null && hasPreview) {
+        BoxWithConstraints(card) {
+            val mediaHeight = minOf(216.dp, maxWidth * .60f)
+            Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                Preview(Modifier.width(mediaHeight * portrait.coerceAtLeast(.5f)).height(mediaHeight))
+                Words(Modifier.weight(1f).padding(top = 5.dp, bottom = 5.dp, end = 2.dp))
+            }
+        }
+    } else if (feedView) {
         Column(card) {
             if (hasPreview) Preview(Modifier.fillMaxWidth().aspectRatio(previewRatio))
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
@@ -1068,14 +1117,15 @@ internal fun MaterialTile(
             val coverWidth = if (compactList) 72.dp else catalogRowCoverWidth(maxWidth)
             if (largeType && maxWidth < 440.dp) {
                 Column(Modifier.fillMaxWidth().padding(2.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (hasPreview) Preview(Modifier.fillMaxWidth().aspectRatio(if (compactList) 72f / 52f else 2f))
+                    if (hasPreview) Preview(Modifier.fillMaxWidth().aspectRatio(if (portrait != null) previewRatio else if (compactList) 72f / 52f else 2f))
                     Words(Modifier.fillMaxWidth().padding(start = 5.dp, bottom = 4.dp))
                 }
             } else {
-                val showCover = hasPreview || compactList || kind == "video" || reel
+                val showCover = hasPreview
                 Row(Modifier.fillMaxWidth().padding(2.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (showCover) Preview(Modifier.width(coverWidth).height(if (compactList) 52.dp else coverWidth * .66f))
+                    if (showCover) Preview(Modifier.width(coverWidth)
+                        .height(if (compactList) 52.dp else if (portrait != null) coverWidth / previewRatio else coverWidth * .66f))
                     Words(Modifier.weight(1f).padding(start = if (showCover) 0.dp else 5.dp, top = 4.dp, bottom = 4.dp))
                 }
             }
@@ -1088,7 +1138,7 @@ internal fun MaterialTile(
     }
     if (adjustCover && cover != null && file != null) {
         ImageFramingSheet(entry, cover, file, store, renderedPreviewRatio, onDismiss = { adjustCover = false },
-            fillByDefault = !instagramPosterOnly, videoFrameSource = videoFile.takeIf { prefersVideoFrame },
+            fillByDefault = !fitPreview, videoFrameSource = videoFile.takeIf { prefersVideoFrame },
             videoFrameRatio = previewBitmap?.takeIf { prefersVideoFrame }?.let { it.width.toFloat() / it.height }
                 ?: assetAspectRatio(video).takeIf { prefersVideoFrame })
     }
@@ -1149,22 +1199,36 @@ internal fun MediaCornerBadge(
 
 @Composable
 internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
-    val largeText = LocalDensity.current.fontScale > 1.3f
+    val density = LocalDensity.current
     val destinations = listOf("Библиотека" to "home", "Коллекции" to "folder",
         "Добавить" to "add", "Поиск" to "search", "AI" to "star")
+    val measurer = rememberTextMeasurer()
+    val widths = remember(measurer, density.fontScale) {
+        destinations.associate { (label, _) ->
+            label to with(density) { measurer.measure(label, style = HubType.Navigation, softWrap = false).size.width.toDp() }
+        }
+    }
     Column(Modifier.fillMaxWidth().background(catalogFrost).navigationBarsPadding().testTag("bottom-navigation")
         .padding(horizontal = 5.dp, vertical = 4.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth().catalogGlass(26.dp, 5.dp)) {
-            val split = largeText && maxWidth < 520.dp
+            fun minimumWidth(destination: String, showAddLabel: Boolean): Dp = maxOf(
+                HubDimensions.TouchTarget,
+                if (destination == "Добавить" && !showAddLabel) 50.dp else widths.getValue(destination) + 10.dp,
+            )
+            val split = destinations.fold(0.dp) { total, (destination, _) ->
+                total + minimumWidth(destination, false)
+            } + 8.dp > maxWidth
             val rows = destinations.chunked(if (split) 3 else destinations.size)
-            Column {
+            Column(Modifier.selectableGroup()) {
                 rows.forEach { row ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (split && row.size == 2) Spacer(Modifier.weight(.5f))
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (split && row.size == 2) Spacer(Modifier.weight(24f))
                         row.forEach { (destination, icon) ->
                             val label = destination
                             val primary = icon == "add"
                             val active = current == destination
+                            val activate = { onSelect(destination) }
                             val tint by animateColorAsState(
                                 if (primary) Color.White else if (active) HubPalette.Accent else HubPalette.Muted,
                                 tween(SelectionMotionMs), label = "Navigation icon",
@@ -1174,35 +1238,34 @@ internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
                                 tween(SelectionMotionMs), label = "Navigation selection",
                             )
                             Column(
-                                Modifier.weight(if (split && icon == "home") 1.28f else if (split && icon == "folder") 1.22f else 1f)
-                                    .heightIn(min = 55.dp).clip(RoundedCornerShape(12.dp))
-                                    .clickable(role = if (primary) Role.Button else Role.Tab) { onSelect(destination) }
-                                    .semantics { contentDescription = label; if (!primary) selected = active }
-                                    .padding(vertical = 3.dp),
+                                Modifier.weight(minimumWidth(destination, split).value)
+                                    .heightIn(min = 54.dp).clip(RoundedCornerShape(HubDimensions.FieldRadius))
+                                    .then(if (primary) Modifier.clickable(role = Role.Button, onClick = activate)
+                                    else Modifier.selectable(active, role = Role.Tab, onClick = activate))
+                                    .semantics { contentDescription = label }
+                                    .padding(horizontal = 4.dp, vertical = 3.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
                                 if (primary) {
-                                    Box(Modifier.size(if (largeText) 36.dp else 50.dp)
+                                    Box(Modifier.size(if (split) 36.dp else 42.dp)
                                         .catalogGlass(40.dp, 4.dp, active = true), contentAlignment = Alignment.Center) {
-                                        Glyph(icon, Color.White, if (largeText) 22.dp else 30.dp)
+                                        Glyph(icon, Color.White, if (split) 22.dp else 26.dp)
                                     }
                                 } else {
                                     Box(Modifier.size(39.dp, 26.dp).background(fill, RoundedCornerShape(12.dp)),
                                         contentAlignment = Alignment.Center) { Glyph(icon, tint, 21.dp, active = active) }
                                 }
-                                if (!primary || largeText) {
-                                    BasicText(label, style = HubType.Navigation.copy(
-                                        color = if (primary) HubPalette.Accent else tint, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                                if (!primary || split) {
+                                    Text(label, style = HubType.Navigation.copy(
+                                        color = if (primary) HubPalette.Accent else tint, textAlign = TextAlign.Center),
                                         maxLines = if (split) 2 else 1,
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 1.dp),
-                                        overflow = TextOverflow.Ellipsis,
-                                        autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = HubType.Navigation.fontSize,
-                                            stepSize = .5.sp))
+                                        modifier = Modifier.fillMaxWidth(),
+                                        overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
-                        if (split && row.size == 2) Spacer(Modifier.weight(.5f))
+                        if (split && row.size == 2) Spacer(Modifier.weight(24f))
                     }
                 }
             }

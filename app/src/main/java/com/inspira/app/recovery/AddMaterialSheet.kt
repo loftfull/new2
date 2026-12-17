@@ -2,6 +2,7 @@
 
 package com.inspira.app.recovery
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
@@ -23,12 +24,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.IntentCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +39,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class ImportPanel { Entry, Quick, Review, Topic, Collections, Tags }
+private enum class ImportPanel { Entry, Form, Topic, Collections, Tags }
 private enum class PreviewState { Loading, Available, Unavailable }
 
 private data class ImportAiRequest(
@@ -47,7 +50,7 @@ private data class ImportAiRequest(
 @Composable
 internal fun AddMaterialSheet(
     share: Intent?, linkedArticle: String?, store: LibraryStore,
-    availableTopics: List<String>, availableTags: List<String>, tagAliases: TagAliases,
+    availableTopics: List<String>, tagAliases: TagAliases,
     collections: List<LibraryCollection>, initialCollection: String?, initialTopic: String?, initialSection: String?,
     pickedFiles: List<String>, onDismiss: () -> Unit, onCreateTopic: (String) -> Unit,
     onOpenExisting: (String) -> Unit, onFiles: () -> Unit, onBuildCarousel: () -> Unit,
@@ -65,7 +68,7 @@ internal fun AddMaterialSheet(
     val aiClient = remember(context) { RecoveryAiClient(context) }
     val policy = remember(context, store) { ImportPreferences(context, store.projectId).read() }
     val shareText = remember(share) { sharedPayloadText(share) }
-    val sharedLinks = remember(shareText) { importLinksFromText(shareText) }
+    val sharedLinks = remember(shareText) { linksFromText(shareText) }
     val sharedBody = shareText.takeIf { it.isNotBlank() && sharedLinks.isEmpty() }
     val allUris = remember(share, pickedFiles) { sharedImportUris(share) + pickedFiles.map(Uri::parse) }
     var excluded by rememberSaveable(share, pickedFiles) { mutableStateOf(emptyList<String>()) }
@@ -74,7 +77,7 @@ internal fun AddMaterialSheet(
         value = if (uris.isEmpty()) emptyList() else withContext(Dispatchers.IO) { uris.map { describeImportFile(context, it) } }
     }
     var panel by rememberSaveable(share, linkedArticle, pickedFiles) {
-        mutableStateOf(if (share != null || linkedArticle != null || pickedFiles.isNotEmpty()) ImportPanel.Quick else ImportPanel.Entry)
+        mutableStateOf(if (share != null || linkedArticle != null || pickedFiles.isNotEmpty()) ImportPanel.Form else ImportPanel.Entry)
     }
     var linkMode by rememberSaveable(share, linkedArticle, pickedFiles) {
         mutableStateOf(linkedArticle != null || sharedLinks.isNotEmpty() || share != null && allUris.isEmpty() && sharedBody == null)
@@ -88,36 +91,39 @@ internal fun AddMaterialSheet(
     }
     var useSuggestedTopic by rememberSaveable(share, initialTopic) { mutableStateOf(initialTopic == null) }
     var tags by rememberSaveable(share) { mutableStateOf(emptyList<String>()) }
-    var tagsEdited by rememberSaveable(share) { mutableStateOf(false) }
+    var pickerTags by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var noteExpanded by rememberSaveable { mutableStateOf(false) }
+    var titleExpanded by rememberSaveable { mutableStateOf(false) }
     var manuallyEdited by rememberSaveable(share) { mutableStateOf(false) }
     var title by rememberSaveable(share) { mutableStateOf("") }
     var titleEdited by rememberSaveable(share) { mutableStateOf(false) }
     var note by rememberSaveable(share) { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
-    var pickerParent by rememberSaveable { mutableStateOf(ImportPanel.Quick) }
     var creating by rememberSaveable { mutableStateOf<ImportPanel?>(null) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     val links = remember(urlText) { importLinksFromText(urlText) }
+    var lastLinkIdentity by rememberSaveable(share, linkedArticle) { mutableStateOf(links.map(::canonicalUrl)) }
+    var rejectedHashtags by rememberSaveable(urlText) { mutableStateOf(emptyList<String>()) }
+    var pickerRejectedHashtags by rememberSaveable(urlText) { mutableStateOf(emptyList<String>()) }
     var localDuplicate by remember(links, uris) { mutableStateOf<String?>(null) }
     val inputError = when {
         links.size > MAX_LINKS_PER_SAVE -> "Максимум $MAX_LINKS_PER_SAVE ссылок за раз"
         urlText.isNotBlank() && links.isEmpty() -> "Введите полную ссылку с https:// или http://"
         else -> null
     }
-    var preview by remember(links) { mutableStateOf<ImportPreview?>(null) }
-    var previewState by remember(links) { mutableStateOf(PreviewState.Loading) }
-    var duplicate by remember(links) { mutableStateOf<LibraryEntry?>(null) }
-    var refreshPreview by remember(links) { mutableIntStateOf(0) }
-    var aiState by remember(links) { mutableStateOf(ImportAiState.NOT_STARTED) }
-    var suggestion by remember(links) { mutableStateOf<ImportSuggestion?>(null) }
-    var consent by remember(links) { mutableStateOf<ImportAiRequest?>(null) }
-    var request by remember(links) { mutableStateOf<ImportAiRequest?>(null) }
-    var requestNumber by remember(links) { mutableIntStateOf(0) }
-    var backgroundConsent by remember(links) { mutableStateOf<ImportAiApproval?>(null) }
-    var backgroundApproval by remember(links) { mutableStateOf<ImportAiApproval?>(null) }
+    var preview by remember(urlText) { mutableStateOf<ImportPreview?>(null) }
+    var previewState by remember(urlText) { mutableStateOf(PreviewState.Loading) }
+    var duplicate by remember(urlText) { mutableStateOf<LibraryEntry?>(null) }
+    var aiState by remember(urlText) { mutableStateOf(ImportAiState.NOT_STARTED) }
+    var suggestion by remember(urlText) { mutableStateOf<ImportSuggestion?>(null) }
+    var consent by remember(urlText) { mutableStateOf<ImportAiRequest?>(null) }
+    var request by remember(urlText) { mutableStateOf<ImportAiRequest?>(null) }
+    var requestNumber by remember(urlText) { mutableIntStateOf(0) }
+    var backgroundConsent by remember(urlText) { mutableStateOf<ImportAiApproval?>(null) }
+    var backgroundApproval by remember(urlText) { mutableStateOf<ImportAiApproval?>(null) }
     val singleLink = links.singleOrNull()
-    LaunchedEffect(singleLink, refreshPreview) {
+    LaunchedEffect(urlText, singleLink) {
         if (singleLink == null) return@LaunchedEffect
         previewState = PreviewState.Loading
         val existing = withContext(Dispatchers.IO) { store.findImportLink(singleLink) }
@@ -140,14 +146,20 @@ internal fun AddMaterialSheet(
     val activeCollections = collectionIds.intersect(destinations.mapTo(hashSetOf(), LibraryCollection::id))
     val config = aiSettings.config()
     val credentialReady = config.error == null && (config.provider == RecoveryAiProvider.Custom || aiSettings.hasCredential(config))
-    val evidence = remember(preview, sharedBody, shareText, singleLink) {
-        listOf(preview?.title.orEmpty(), preview?.description.orEmpty(), sharedBody.orEmpty().ifBlank {
-            shareText.takeIf { sharedLinks.singleOrNull() == singleLink }.orEmpty().replace(singleLink.orEmpty(), "")
-        }).filter(String::isNotBlank).distinct().joinToString("\n").take(2400)
+    val sharedCaption = remember(shareText, links) {
+        if (links.isEmpty()) sharedBody.orEmpty()
+        else if (importLinksFromText(shareText) == links) {
+            linksFromText(shareText).fold(shareText) { text, link -> text.replace(link, "") }.trim()
+        } else ""
     }
+    val evidence = remember(preview, sharedCaption) {
+        listOf(preview?.title.orEmpty(), preview?.originalCaption.orEmpty().ifBlank { preview?.description.orEmpty() },
+            sharedCaption).filter(String::isNotBlank).distinct().joinToString("\n").take(2400)
+    }
+    val existingTags = remember(entries, tagAliases) { tagAliases.display(entries.flatMap(LibraryEntry::manualTags)) }
     val aiTopics = topicCatalog.take(100)
     val aiCollections = destinations.take(80)
-    LaunchedEffect(links, requestNumber) {
+    LaunchedEffect(urlText, requestNumber) {
         val approved = request ?: return@LaunchedEffect
         if ((!aiSettings.hasCredential(approved.config) && approved.config.provider != RecoveryAiProvider.Custom) || approved.evidence.isBlank()) {
             aiState = ImportAiState.UNAVAILABLE
@@ -175,23 +187,30 @@ internal fun AddMaterialSheet(
         !credentialReady && aiState == ImportAiState.NOT_STARTED -> ImportAiState.UNAVAILABLE
         else -> aiState
     }
-    val localTopic = remember(singleLink, preview, sharedBody, topicCatalog) {
+    val localTopic = remember(singleLink, preview, sharedCaption, topicCatalog) {
         if (!policy.classifyLocally) return@remember null
         if (singleLink != null && sourceName(singleLink) == "Instagram") {
-            InstagramTopicEvidence.match(listOf(preview?.description.orEmpty(), shareText), emptyList(), topicCatalog.toSet())?.topic
+            InstagramTopicEvidence.match(listOf(preview?.description.orEmpty(), sharedCaption), emptyList(), topicCatalog.toSet())?.topic
         } else {
             organizeLink(singleLink.orEmpty(), preview?.title.orEmpty(), preview?.description.orEmpty(),
-                sharedCaption = sharedBody.orEmpty()).importTopic(topicCatalog)
+                sharedCaption = sharedCaption).importTopic(topicCatalog)
         }
     }
     val selectedTopic = topic ?: suggestion?.topic?.takeIf { useSuggestedTopic && it in topicCatalog } ?: "Без темы".takeUnless { policy.classifyLocally }
     val displayedTopic = selectedTopic ?: localTopic
+    val rejected = if (panel == ImportPanel.Tags) pickerRejectedHashtags else rejectedHashtags
+    val rejectedKeys = remember(rejected, tagAliases) {
+        rejected.mapTo(hashSetOf()) { tagKey(tagAliases.canonical(it)) } + rejected
+    }
     val aiTags = tagAliases.display(suggestion?.tags.orEmpty()).filter(::isImportSemanticTag)
-    val selectedTags = alphabeticalTags(when {
-        tagsEdited -> tagAliases.display(tags)
-        policy.autoTags -> aiTags
-        else -> emptyList()
-    })
+        .filterNot { tagKey(it) in rejectedKeys }.take(5)
+    val selectedTags = alphabeticalTags(tagAliases.display(tags))
+    val originalHashtags = (preview?.hashtags.orEmpty() + importSourceHashtags(sharedCaption)).distinctBy(::tagKey)
+    val localTags = remember(singleLink, preview, sharedCaption, policy.classifyLocally, policy.autoTags, tagAliases, existingTags, rejectedKeys) {
+        if (!policy.classifyLocally || !policy.autoTags) emptyList()
+        else tagAliases.display(importLocalTagSuggestions(singleLink.orEmpty(), preview?.title.orEmpty(),
+            preview?.originalCaption.orEmpty().ifBlank { preview?.description.orEmpty() }, sharedCaption, catalog = existingTags)).filterNot { tagKey(it) in rejectedKeys }.take(5)
+    }
     val topicSummary = listOfNotNull(displayedTopic?.takeUnless { it == "Без темы" },
         initialSection?.takeIf { selectedTopic == initialTopic && initialTopic != null })
         .joinToString(" · ").ifBlank { "Входящие" }
@@ -203,21 +222,32 @@ internal fun AddMaterialSheet(
     val sourceTitle = preview?.title?.takeIf(String::isNotBlank) ?: sharedBody?.lineSequence()?.firstOrNull()
         ?: files?.takeIf { it.size == 1 }?.firstOrNull()?.name.orEmpty()
     val displayedTitle = if (titleEdited) title else suggestion?.title ?: sourceTitle
-    val topicOrigin = when {
-        topic != null -> "Выбрана вручную"
-        selectedTopic != null && useSuggestedTopic && suggestion?.topic == selectedTopic -> "Предложение AI"
-        localTopic != null && selectedTopic == null -> "Локальные правила"
-        !policy.classifyLocally -> "Автовыбор отключён"
-        links.isNotEmpty() -> "Локальные правила после загрузки"
-        else -> "Без автоматического предложения"
-    }
     val duplicateId = localDuplicate ?: duplicate?.id?.takeIf { uris.isEmpty() }
     val addingToExistingLink = uris.isNotEmpty() && duplicate != null && singleLink?.let(::canAssociateSharedMedia) == true
     val canSave = !busy && inputError == null && (links.isNotEmpty() || uris.isNotEmpty() || sharedBody != null) &&
         (uris.isEmpty() || files != null && files.orEmpty().all { it.readable })
 
+    fun changeLink(next: String) {
+        if (next != urlText) {
+            val nextIdentity = importLinksFromText(next).map(::canonicalUrl)
+            if (nextIdentity.isNotEmpty()) {
+                if (lastLinkIdentity.isNotEmpty() && nextIdentity != lastLinkIdentity) {
+                    title = ""
+                    titleEdited = false
+                    tags = emptyList()
+                }
+                lastLinkIdentity = nextIdentity
+            }
+            urlText = next
+        }
+        feedback = null
+    }
+
     fun changePanel(next: ImportPanel) {
-        if (next in setOf(ImportPanel.Topic, ImportPanel.Collections, ImportPanel.Tags)) pickerParent = panel
+        if (next == ImportPanel.Tags) {
+            pickerTags = selectedTags
+            pickerRejectedHashtags = rejectedHashtags
+        }
         query = ""
         creating = null
         panel = next
@@ -237,12 +267,18 @@ internal fun AddMaterialSheet(
             try {
                 val overrides = ImportEdits(
                     title = if (links.size <= 1) (if (titleEdited) title else suggestion?.title.orEmpty()) else "",
-                    note = note, tagsEdited = !policy.autoTags || tagsEdited || selectedTags.isNotEmpty(),
+                    note = note, tagsEdited = true,
                     semanticTagsOnly = true,
-                    classification = if (effectiveAi in setOf(ImportAiState.QUEUED, ImportAiState.ANALYZING)) ImportAiState.FAILED else effectiveAi,
+                    classification = when {
+                        manuallyEdited -> ImportAiState.MANUALLY_CORRECTED
+                        cancelAnalysis -> ImportAiState.FAILED
+                        else -> effectiveAi
+                    },
                     modelTitle = !titleEdited && suggestion?.title != null,
                     knownTopics = topicCatalog.toSet(),
                     previewTitle = if (!titleEdited && singleLink != null) preview?.title.orEmpty() else "",
+                    originalInputUrl = linksFromText(urlText).singleOrNull().orEmpty(),
+                    sourcePreview = preview.takeIf { singleLink != null },
                     backgroundAi = backgroundApproval.takeIf { singleLink != null && uris.isEmpty() && !manuallyEdited },
                 )
                 val section = initialSection.takeIf { selectedTopic != null && selectedTopic == initialTopic }
@@ -269,7 +305,7 @@ internal fun AddMaterialSheet(
                     val saved = if (links.isEmpty()) emptyList() else store.saveLinks(
                         links, selectedTopic, selectedTags, shareText, collectionIds = activeCollections,
                         topicSection = section, importEdits = overrides, preserveExisting = true,
-                        requireNew = uris.isEmpty() && links.size == 1,
+                        requireNew = uris.isEmpty() && links.size == 1, allowExistingOnly = uris.isNotEmpty(),
                     ).also { ids ->
                         if (overrides.backgroundAi != null) ids.mapNotNull(store::find).forEach {
                             runCatching { scheduleBackgroundImportAi(context, store.projectId, it) }
@@ -283,7 +319,7 @@ internal fun AddMaterialSheet(
                         try {
                             val existing = singleLink?.takeIf(::canAssociateSharedMedia)
                             val id = if (existing != null) saved.single().also { store.attachFiles(it, assets.objects()) }
-                                else store.saveSharedContent(shareText, assets, selectedTopic, selectedTags,
+                                else store.saveSharedContent(sharedCaption, assets, selectedTopic, selectedTags,
                                     collectionIds = activeCollections, topicSection = section, importEdits = overrides)
                             (saved + id).distinct() to null
                         } catch (e: CancellationException) {
@@ -331,23 +367,20 @@ internal fun AddMaterialSheet(
     }
 
     val inPicker = panel in setOf(ImportPanel.Topic, ImportPanel.Collections, ImportPanel.Tags)
-    val close: () -> Unit = {
-        when {
-            inPicker -> changePanel(pickerParent)
-            panel == ImportPanel.Review -> changePanel(ImportPanel.Quick)
-            else -> onDismiss()
-        }
-    }
+    val close: () -> Unit = { if (inPicker) changePanel(ImportPanel.Form) else onDismiss() }
     val analyzingAi = aiState in setOf(ImportAiState.QUEUED, ImportAiState.ANALYZING)
     if (!aiSettingsOpen) RecoverySheet(onDismiss = close, busy = busy, containerColor = HubPalette.Background, nestedPage = panel) {
         Column(Modifier.fillMaxWidth().imePadding().testTag("import-form").padding(horizontal = HubDimensions.PagePadding)) {
             RecoverySheetHeader(when (panel) {
                 ImportPanel.Topic -> "Тема"
                 ImportPanel.Collections -> "Коллекции"
-                ImportPanel.Tags -> "Выбор тегов"
-                ImportPanel.Review -> "Уточнить данные"
+                ImportPanel.Tags -> "Теги материала"
                 else -> "Добавить материал"
-            }, if (inPicker || panel == ImportPanel.Review) "Назад к материалу" else "Закрыть добавление", close, busy)
+            }, if (inPicker) "Назад к материалу" else "Закрыть добавление", close, busy)
+            if (panel == ImportPanel.Topic || panel == ImportPanel.Collections) {
+                HubSearchField(query, { query = it.take(100) },
+                    if (panel == ImportPanel.Topic) "Поиск темы" else "Поиск коллекции", Modifier.fillMaxWidth())
+            }
             key(panel) {
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
                     .padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -355,15 +388,14 @@ internal fun AddMaterialSheet(
                         ImportPanel.Entry -> {
                             ImportActionRow("clipboard", "Вставить ссылку", "Instagram, YouTube и другие сайты", primary = true, modifier = Modifier.testTag("paste-link")) {
                                 val pasted = readImportClipboard(context)
-                                if (pasted.isNotBlank()) urlText = pasted
+                                if (pasted.isNotBlank()) changeLink(pasted)
                                 linkMode = true
-                                changePanel(ImportPanel.Quick)
+                                changePanel(ImportPanel.Form)
                             }
                             ImportActionRow("folder", "Выбрать файлы", "С устройства", onClick = onFiles)
                             ImportActionRow("stack", "Создать карусель", "Из сохранённых материалов", onClick = onBuildCarousel)
                         }
                         ImportPanel.Topic -> {
-                            HubSearchField(query, { query = it.take(100) }, "Поиск темы", Modifier.fillMaxWidth())
                             TextButton(onClick = { creating = ImportPanel.Topic }, enabled = !busy) {
                                 Glyph("add", HubPalette.Accent, 20.dp)
                                 Spacer(Modifier.width(HubDimensions.ItemGap))
@@ -377,7 +409,7 @@ internal fun AddMaterialSheet(
                                         topic = null
                                         useSuggestedTopic = false
                                         manuallyEdited = true
-                                    }, supporting = "Локальные правила. Если данных мало, материал останется во Входящих.",
+                                    }, supporting = localTopic ?: "При недостатке данных — Входящие",
                                     leading = { Glyph("star", HubPalette.Accent, 24.dp) })
                                 suggestion?.topic?.takeIf { it in topicCatalog }?.let { suggested ->
                                     HubSelectionRow("Предложение AI", topic == null && useSuggestedTopic,
@@ -391,18 +423,18 @@ internal fun AddMaterialSheet(
                             val frequent = if (query.isBlank()) matching.filter { (topicCounts[it] ?: 0) > 0 }
                                 .sortedByDescending { topicCounts[it] }.take(4) else emptyList()
                             val remaining = matching - frequent.toSet()
-                            listOf("Часто используемые" to frequent, "Все темы" to remaining).forEach { (label, names) ->
+                            listOf("Часто используемые" to frequent, (if (frequent.isEmpty()) "Все темы" else "Остальные темы") to remaining).forEach { (label, names) ->
                                 if (names.isNotEmpty()) {
                                     Text(label, style = HubType.CardTitle)
                                     names.forEach { name ->
-                                        HubTopicRow(name, topic == name, onClick = { topic = name; manuallyEdited = true })
+                                        HubSelectionRow(name, topic == name, onClick = { topic = name; manuallyEdited = true },
+                                            supporting = topicCounts[name]?.let { "$it материалов" }, leading = { TopicIllustration(name, 24.dp) })
                                     }
                                 }
                             }
                             if (query.isNotBlank() && matching.isEmpty()) Text("Темы не найдены", style = HubType.Body)
                         }
                         ImportPanel.Collections -> {
-                            HubSearchField(query, { query = it.take(100) }, "Поиск коллекции", Modifier.fillMaxWidth())
                             TextButton(onClick = { creating = ImportPanel.Collections }, enabled = !busy) {
                                 Glyph("add", HubPalette.Accent, 20.dp)
                                 Spacer(Modifier.width(HubDimensions.ItemGap))
@@ -410,7 +442,13 @@ internal fun AddMaterialSheet(
                             }
                             if (creating == ImportPanel.Collections) ImportDestinationName(destinations.map { it.name },
                                 onCancel = { creating = null }, onCreate = { createImportDestination(it, ImportPanel.Collections) })
-                            Text("Выбрано: ${activeCollections.size}", style = HubType.Metadata, color = HubPalette.Muted)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Выбрано: ${activeCollections.size}", Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Muted)
+                                if (activeCollections.isNotEmpty()) TextButton(onClick = {
+                                    collectionIds = emptyList()
+                                    manuallyEdited = true
+                                }, enabled = !busy) { Text("Снять все") }
+                            }
                             val byId = remember(collections) { collections.associateBy(LibraryCollection::id) }
                             val matching = destinations.filter { collectionPath(it, byId).contains(query.trim(), true) }
                             Column(Modifier.testTag("organization-collections"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -426,42 +464,59 @@ internal fun AddMaterialSheet(
                         }
                         ImportPanel.Tags -> {
                             val recent = remember(entries, tagAliases) {
-                                val used = entries.sortedByDescending { it.savedAt }.asSequence().flatMap { it.tags.asSequence() }
+                                val used = entries.sortedByDescending { it.savedAt }.asSequence().flatMap { it.manualTags.asSequence() }
                                 tagAliases.display(used.distinct().take(10).toList())
                             }
-                            val localTags = remember(singleLink, preview, shareText, policy.classifyLocally) {
-                                if (!policy.classifyLocally) return@remember emptyList()
-                                importLocalTagSuggestions(singleLink.orEmpty(), preview?.title.orEmpty(),
-                                    preview?.description.orEmpty(), shareText)
-                            }
-                            TagPicker(selectedTags, { tags = it; tagsEdited = true; manuallyEdited = true }, query,
-                                { query = it.take(400) }, availableTags, tagAliases, !busy, Modifier.testTag("organization-tags"),
+                            TagPicker(pickerTags, { pickerTags = it }, query,
+                                { query = it.take(400) }, existingTags, tagAliases, !busy, Modifier.testTag("organization-tags"),
                                 sources = TagSuggestionSources(ai = aiTags, local = localTags,
-                                    recent = recent, hashtags = preview?.hashtags.orEmpty(), aiUnavailable = effectiveAi == ImportAiState.UNAVAILABLE,
-                                    selectedAi = !tagsEdited && selectedTags.isNotEmpty()))
+                                    recent = recent, hashtags = originalHashtags),
+                                dismissedHashtags = pickerRejectedHashtags.toSet(),
+                                onDismissHashtag = { key -> pickerRejectedHashtags += key })
                         }
-                        ImportPanel.Quick, ImportPanel.Review -> {
-                            val review = panel == ImportPanel.Review
-                            if (!review && linkMode) {
-                                ImportUrlInput(urlText, enabled = !busy, invalid = inputError != null,
-                                    onChange = { urlText = it; feedback = null }, onPaste = {
+                        ImportPanel.Form -> {
+                            if (linkMode) {
+                                LinkInput(urlText, enabled = !busy, invalid = inputError != null,
+                                    onChange = ::changeLink, onPaste = {
                                         val value = readImportClipboard(context)
                                         if (value.isBlank()) feedback = "В буфере обмена нет ссылки"
-                                        else { urlText = value; feedback = null }
+                                        else changeLink(value)
+                                    }, onCopy = {
+                                        runCatching {
+                                            requireNotNull(context.getSystemService(ClipboardManager::class.java))
+                                                .setPrimaryClip(ClipData.newPlainText("Ссылка", urlText))
+                                        }.onFailure { feedback = "Не удалось скопировать ссылку" }
                                     })
                                 inputError?.let { Text(it, style = HubType.Body, color = HubPalette.Danger) }
                             }
                             singleLink?.let { url ->
-                                ImportPreviewCard(preview ?: ImportPreview(importSource(url),
-                                    if (instagramPostIdentity(url)?.first == "reel") "Reels" else ""), url, compact = review)
-                                val metadata = when (previewState) {
-                                    PreviewState.Loading -> "Получаем предпросмотр"
-                                    PreviewState.Available -> "Предпросмотр получен"
-                                    PreviewState.Unavailable -> "Предпросмотр недоступен"
+                                val original = linksFromText(urlText).singleOrNull() ?: url
+                                val metadata = preview ?: ImportPreview(importSource(url),
+                                    if (instagramPostIdentity(url)?.first == "reel") "Reels" else "")
+                                ImportPreviewCard(metadata, original,
+                                    displayTitle = displayedTitle,
+                                    onOpenOriginal = {
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(original))) }
+                                            .onFailure { feedback = "Не удалось открыть оригинал" }
+                                    })
+                                when (previewState) {
+                                    PreviewState.Loading -> if (policy.preview) Row(verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Text("Получаем сведения о публикации",
+                                            Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = HubType.Metadata)
+                                    }
+                                    PreviewState.Unavailable -> if (policy.preview) Text(
+                                        "Сведения о публикации недоступны. Ссылку можно сохранить.",
+                                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = HubType.Metadata, color = HubPalette.Muted)
+                                    PreviewState.Available -> Unit
                                 }
-                                if (!review) ImportStatus("link", metadata)
                             }
-                            if (links.size > 1) ImportStatus("link", "Ссылок к сохранению: ${links.size}")
+                            if (links.size > 1) {
+                                Text("Ссылок к сохранению: ${links.size}", style = HubType.CardTitle)
+                                Text("Тема, теги и заметка применятся к новым материалам.",
+                                    style = HubType.Metadata, color = HubPalette.Muted)
+                            }
                             if (uris.isNotEmpty()) {
                                 Text("Файлы · ${uris.size}", style = HubType.CardTitle)
                                 if (files == null) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -505,7 +560,7 @@ internal fun AddMaterialSheet(
                             }
                             sharedBody?.let {
                                 ImportPreviewCard(ImportPreview("Общий доступ Android", "Текст",
-                                    title = if (review) it.lineSequence().first().take(140) else "", description = it), compact = review)
+                                    title = it.lineSequence().first().take(140), description = it))
                             }
                             if (addingToExistingLink) ImportStatus("attach", "Файлы будут добавлены к сохранённому материалу. Его название, тема, теги и заметка сохранятся.")
                             if (duplicateId != null) {
@@ -533,21 +588,20 @@ internal fun AddMaterialSheet(
                                         feedback = if (enqueued) "Обновление поставлено в очередь" else "Обновление уже выполняется"
                                     }
                                 }
-                            } else if (links.isNotEmpty() || review || uris.isNotEmpty() || sharedBody != null) {
-                                val status = effectiveAi
-                                val detail = when (status) {
-                                    ImportAiState.UNAVAILABLE -> if (credentialReady) "Для анализа нужен текст публикации."
-                                        else "Материал можно сохранить без AI."
-                                    ImportAiState.REVIEW_REQUIRED -> "Тему можно выбрать вручную или оставить материал во Входящих."
-                                    ImportAiState.COMPLETED -> listOfNotNull(suggestion?.topic, aiTags.size.takeIf { it > 0 }?.let { "Теги: $it" })
-                                        .joinToString(" · ")
-                                    ImportAiState.FAILED -> "Можно повторить анализ или заполнить данные вручную."
-                                    ImportAiState.NOT_STARTED -> "Для AI-анализа нужен заголовок или текст публикации.".takeIf { evidence.isBlank() }
-                                    else -> null
+                            } else if (links.isNotEmpty() || uris.isNotEmpty() || sharedBody != null) {
+                                val status = when {
+                                    manuallyEdited && effectiveAi == ImportAiState.NOT_STARTED -> ImportAiState.MANUALLY_CORRECTED
+                                    else -> effectiveAi
                                 }
-                                ImportAiStatus(status, detail, onOpenAiSettings.takeIf { !credentialReady }, !busy)
-                                if (review && manuallyEdited) Text("Есть параметры, заданные вручную",
-                                    style = HubType.Metadata, color = HubPalette.Muted)
+                                val result = listOfNotNull(suggestion?.topic,
+                                    aiTags.size.takeIf { it > 0 }?.let { "Теги: $it" }).joinToString(" · ")
+                                val statusLabel = when (status) {
+                                    ImportAiState.COMPLETED -> result.ifBlank { "AI-анализ завершён" }
+                                    ImportAiState.REVIEW_REQUIRED -> listOf("Требуется проверка", result).filter(String::isNotBlank).joinToString(" · ")
+                                    ImportAiState.NOT_STARTED -> if (localTopic != null) "Тема предложена локально" else null
+                                    else -> importAiLabel(status)
+                                }
+                                statusLabel?.let { ImportAiStatus(status, it, onOpenAiSettings.takeIf { !credentialReady }, !busy) }
                                 if (analyzingAi) TextButton(onClick = {
                                     request = null
                                     requestNumber++
@@ -555,7 +609,7 @@ internal fun AddMaterialSheet(
                                 }) { Text("Остановить анализ") }
                                 if (credentialReady && evidence.isNotBlank() && aiState !in setOf(ImportAiState.QUEUED, ImportAiState.ANALYZING, ImportAiState.COMPLETED)) {
                                     TextButton(onClick = {
-                                        consent = ImportAiRequest(config, evidence, aiTopics.toList(), aiCollections.toList(), availableTags.take(80))
+                                        consent = ImportAiRequest(config, evidence, aiTopics.toList(), aiCollections.toList(), existingTags.take(80))
                                         backgroundApproval = null
                                     }, enabled = !busy) {
                                         Text(if (aiState == ImportAiState.FAILED) "Повторить анализ AI" else "Предложить с AI")
@@ -567,45 +621,43 @@ internal fun AddMaterialSheet(
                                     TextButton(enabled = !busy, onClick = {
                                         if (approval != null) backgroundApproval = null else {
                                             backgroundConsent = ImportAiApproval(config, aiSettings.connectionRevision(),
-                                                aiTopics.toList(), aiCollections.map { it.id to it.name }, availableTags.take(80))
+                                                aiTopics.toList(), aiCollections.map { it.id to it.name }, existingTags.take(80))
                                         }
                                     }) { Text(if (approval == null) "Запланировать AI после сохранения" else "Отменить запланированный AI") }
                                 }
-                                if (review && !addingToExistingLink) {
-                                    OutlinedTextField(displayedTitle, { title = it.take(140); titleEdited = true; manuallyEdited = true },
-                                        Modifier.fillMaxWidth(), label = { Text("Название материала") },
-                                        shape = RoundedCornerShape(HubDimensions.FieldRadius), singleLine = true, enabled = !busy)
-                                }
-                                if (!review && !titleEdited && !suggestion?.title.isNullOrBlank()) {
-                                    Text("Предложенное название · ${suggestion?.title}", style = HubType.Metadata)
-                                }
-                                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(HubPalette.Surface)) {
+                                Text("Куда сохранить", Modifier.semantics { heading() }, style = HubType.Section)
+                                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(HubDimensions.CardRadius)).background(HubPalette.Surface)) {
                                     if (!addingToExistingLink) {
-                                        ImportParameterRow("folder", "Тема", topicSummary, topicOrigin) { changePanel(ImportPanel.Topic) }
+                                        ImportParameterRow("folder", "Основная тема", topicSummary) { changePanel(ImportPanel.Topic) }
                                         HorizontalDivider(Modifier.padding(start = 44.dp), color = HubPalette.Soft)
                                     }
                                     ImportParameterRow("stack", "Коллекции", collectionSummary) { changePanel(ImportPanel.Collections) }
-                                    if (!addingToExistingLink) {
-                                        HorizontalDivider(Modifier.padding(start = 44.dp), color = HubPalette.Soft)
-                                        ImportParameterRow("tag", "Теги", selectedTags.take(3).joinToString(", ").ifBlank { "Добавить" },
-                                            selectedTags.size.takeIf { it > 3 }?.let { "Всего: $it" }) { changePanel(ImportPanel.Tags) }
-                                    }
                                 }
-                                if (review && !addingToExistingLink) {
-                                    SelectedTagChips(selectedTags, { tags = selectedTags - it; tagsEdited = true; manuallyEdited = true }, enabled = !busy)
-                                    OutlinedTextField(note, { note = it.take(32_000); manuallyEdited = true }, Modifier.fillMaxWidth(),
-                                        label = { Text("Личная заметка") }, shape = RoundedCornerShape(HubDimensions.FieldRadius), maxLines = 6, enabled = !busy)
-                                }
-                                if (review && !addingToExistingLink) {
-                                    preview?.let { metadata ->
-                                        var showDetails by rememberSaveable { mutableStateOf(false) }
-                                        ImportActionRow("info", "Исходные сведения", onClick = { showDetails = !showDetails })
-                                        if (showDetails) {
-                                            if (metadata.title.isNotBlank()) Text(metadata.title, style = HubType.CardTitle)
-                                            if (metadata.description.isNotBlank() && metadata.description != metadata.title) {
-                                                Text(metadata.description, style = HubType.Body)
-                                            }
-                                        }
+                                if (!addingToExistingLink) {
+                                    val sourceTags = originalHashtags.filter { isImportSemanticTag(it) && tagKey(it) !in rejectedHashtags }
+                                        .map { matchingHashtagTag(it, existingTags, tagAliases) ?: it.removePrefix("#") }
+                                    val candidates = (aiTags + localTags + sourceTags)
+                                        .distinctBy(::tagKey).filterNot { candidate -> selectedTags.any { tagKey(it) == tagKey(candidate) } }
+                                    ImportTagSummary(selectedTags, candidates, !busy, onRemove = {
+                                        tags = selectedTags - it
+                                        manuallyEdited = true
+                                    }, onAccept = {
+                                        tags = selectedTags + it
+                                        manuallyEdited = true
+                                    }, onOpen = { changePanel(ImportPanel.Tags) })
+                                    ImportNote(note, noteExpanded, !busy, onToggle = { noteExpanded = !noteExpanded }, onEdit = {
+                                        note = it.take(32_000)
+                                    })
+                                    if (links.size <= 1) {
+                                        ImportDisclosure("edit", "Название материала", if (titleEdited) title else null,
+                                            titleExpanded, enabled = !busy, onToggle = { titleExpanded = !titleExpanded })
+                                        if (titleExpanded) OutlinedTextField(displayedTitle, {
+                                            title = it.take(140)
+                                            titleEdited = true
+                                            manuallyEdited = true
+                                        }, Modifier.fillMaxWidth().testTag("import-title"),
+                                            label = { Text("Название материала") },
+                                            shape = RoundedCornerShape(HubDimensions.FieldRadius), singleLine = true, enabled = !busy)
                                     }
                                 }
                                 val recommend = aiCollections.filter { it.id in suggestion?.collections.orEmpty() && it.id !in activeCollections }
@@ -619,31 +671,21 @@ internal fun AddMaterialSheet(
                     feedback?.let { Text(it, style = HubType.Body, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 }
             }
-            if (panel == ImportPanel.Review) Spacer(Modifier.height(4.dp))
             when {
                 inPicker -> {
                     HubPrimaryButton("Готово", onClick = {
-                        if (panel == ImportPanel.Tags && query.isNotBlank()) {
-                            tags = applyTagInput(selectedTags, query, suggestions = availableTags, aliases = tagAliases)
-                            tagsEdited = true
-                            manuallyEdited = true
+                        if (panel == ImportPanel.Tags) {
+                            rejectedHashtags = pickerRejectedHashtags
+                            if (pickerTags != selectedTags) {
+                                tags = pickerTags
+                                manuallyEdited = true
+                            }
                         }
-                        changePanel(pickerParent)
-                    }, enabled = !busy && (panel != ImportPanel.Tags || tagInputCanSave(query)))
+                        changePanel(ImportPanel.Form)
+                    }, enabled = !busy)
                 }
                 panel != ImportPanel.Entry && duplicateId == null -> {
-                    HubPrimaryButton(if (analyzingAi) "Сохранить без анализа" else "Сохранить материал",
-                        onClick = ::save, enabled = canSave, busy = busy, glyph = "check")
-                    if (panel == ImportPanel.Quick && (links.isNotEmpty() || uris.isNotEmpty() || sharedBody != null)) {
-                        TextButton(onClick = { changePanel(ImportPanel.Review) }, enabled = !busy,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) {
-                            Glyph("edit", HubPalette.Accent, 20.dp)
-                            Spacer(Modifier.width(HubDimensions.ItemGap))
-                            Text("Дополнительные параметры", style = HubType.CardTitle)
-                        }
-                    }
-                    if (panel == ImportPanel.Review) TextButton(onClick = close, enabled = !busy,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("К быстрому сохранению") }
+                    HubPrimaryButton("Сохранить", onClick = ::save, enabled = canSave, busy = busy, glyph = "check")
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -709,7 +751,7 @@ private fun readImportClipboard(context: android.content.Context): String {
             item.uri?.toString()?.let(::add)
         }
     }.joinToString("\n")
-    return importLinksFromText(copied).joinToString("\n")
+    return linksFromText(copied).joinToString("\n")
 }
 
 @Composable
@@ -747,37 +789,77 @@ private fun ImportDestinationName(names: List<String>, onCancel: () -> Unit, onC
 }
 
 @Composable
-internal fun ImportPreviewCard(preview: ImportPreview, url: String = "", compact: Boolean = false) {
-    val portrait = preview.kind == "Reels"
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(HubDimensions.CardRadius)).background(HubPalette.Surface).padding(if (compact) 8.dp else 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        preview.image?.let { image ->
-            val size = when {
-                compact -> Modifier.width(40.dp).height(48.dp)
-                portrait -> Modifier.width(54.dp).height(88.dp)
-                else -> Modifier.size(84.dp)
+internal fun ImportPreviewCard(
+    preview: ImportPreview,
+    url: String = "",
+    displayTitle: String = preview.title,
+    onOpenOriginal: (() -> Unit)? = null,
+) {
+    var expanded by rememberSaveable(url, preview.description) { mutableStateOf(false) }
+    var canExpand by remember(url, preview.description) { mutableStateOf(false) }
+    val description = preview.originalCaption.ifBlank { preview.description }
+        .takeUnless { it.equals(displayTitle, ignoreCase = true) }.orEmpty()
+    val portrait = preview.kind.equals("Reels", true) || preview.kind.equals("Shorts", true)
+    val details = listOfNotNull(
+        preview.durationMs?.let {
+            val seconds = it / 1_000
+            val minutes = seconds / 60
+            val tail = (seconds % 60).toString().padStart(2, '0')
+            if (minutes >= 60) "${minutes / 60}:${(minutes % 60).toString().padStart(2, '0')}:$tail" else "$minutes:$tail"
+        },
+        preview.publishedAt.takeIf(String::isNotBlank)?.let(::displayImportDate),
+        preview.imageCount?.let { "Фото: $it" },
+        preview.videoCount?.let { "Видео: $it" },
+        preview.slides.takeIf { it > 1 && preview.imageCount == null && preview.videoCount == null }?.let { "Слайдов: $it" },
+    )
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(HubDimensions.CardRadius)).background(HubPalette.Surface)
+        .padding(12.dp).testTag("import-preview"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+            preview.image?.let { image ->
+                val size = if (portrait) Modifier.width(72.dp).height(112.dp) else Modifier.size(88.dp)
+                LocalPicture(image, "Обложка публикации", size.clip(RoundedCornerShape(8.dp)), fit = true, target = 224)
             }
-            LocalPicture(image, "", size.clip(RoundedCornerShape(8.dp)), fit = !portrait, target = 192)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (url.isNotBlank()) SourceIcon(sourceName(url), Modifier.size(18.dp), originUrl = url, monochrome = false)
+                    Text(listOf(preview.source, preview.kind).filter(String::isNotBlank).joinToString(" · "),
+                        style = HubType.Metadata, color = HubPalette.Muted)
+                }
+                if (displayTitle.isNotBlank()) Text(displayTitle, style = HubType.CardTitle)
+                if (preview.author.isNotBlank() && !preview.author.equals(displayTitle, true)) {
+                    Text(preview.author, style = HubType.Metadata, color = HubPalette.Muted)
+                }
+                if (details.isNotEmpty()) Text(details.joinToString(" · "), style = HubType.Metadata, color = HubPalette.Muted)
+            }
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (url.isNotBlank()) SourceIcon(sourceName(url), Modifier.size(18.dp), originUrl = url, monochrome = false)
-                Text(listOf(preview.source, preview.kind).filter(String::isNotBlank).joinToString(" · "),
-                    style = HubType.Metadata, color = HubPalette.Muted)
+        if (description.isNotBlank()) {
+            Text(description, style = HubType.Body, maxLines = if (expanded) Int.MAX_VALUE else 4,
+                overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                onTextLayout = { if (!expanded) canExpand = it.didOverflowHeight })
+        }
+        if (canExpand || expanded || onOpenOriginal != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (canExpand || expanded) TextButton(onClick = { expanded = !expanded },
+                    modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                    Text(if (expanded) "Свернуть описание" else "Полное описание")
+                }
+                if (onOpenOriginal != null) TextButton(onClick = onOpenOriginal,
+                    modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text("Открыть оригинал") }
             }
-            if (!compact && preview.title.isNotBlank()) Text(preview.title, style = HubType.CardTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (preview.author.isNotBlank() && (compact || preview.author != preview.title)) {
-                Text(preview.author, style = HubType.Metadata, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            val description = preview.description.replace(Regex("""(?<!\S)#[\p{L}\p{N}_]+"""), "").trim()
-                .takeUnless { it.equals(preview.title, ignoreCase = true) }.orEmpty()
-            if (!compact && description.isNotBlank()) Text(description, style = HubType.Body,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val format = listOfNotNull(preview.durationMs?.let { "${it / 60_000}:${(it / 1000 % 60).toString().padStart(2, '0')}" },
-                preview.slides.takeIf { it > 1 }?.let { "Слайдов: $it" }).joinToString(" · ")
-            if (!compact && format.isNotBlank()) Text(format, style = HubType.Metadata, color = HubPalette.Muted)
         }
     }
+}
+
+private fun displayImportDate(value: String): String {
+    val parsed = runCatching { java.time.LocalDate.parse(value.take(10)) }.getOrNull()
+        ?: value.toLongOrNull()?.let { timestamp ->
+            runCatching {
+                val instant = if (timestamp >= 100_000_000_000) java.time.Instant.ofEpochMilli(timestamp)
+                    else java.time.Instant.ofEpochSecond(timestamp)
+                instant.atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            }.getOrNull()
+        }
+    return parsed?.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.forLanguageTag("ru"))) ?: value
 }
 
 @Composable
@@ -809,18 +891,14 @@ private fun importAiTint(state: ImportAiState) = when (state) {
 }
 
 @Composable
-private fun ImportAiStatus(state: ImportAiState, detail: String?, onSettings: (() -> Unit)?, enabled: Boolean) {
-    val tint = importAiTint(state)
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(HubDimensions.FieldRadius)).background(HubPalette.Soft)
-        .padding(horizontal = HubDimensions.ItemGap)
-        .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
-        Glyph("star", tint, 20.dp)
-        Column(Modifier.weight(1f).padding(HubDimensions.ItemGap)) {
-            Text(importAiLabel(state), color = tint, style = HubType.Body)
-            if (!detail.isNullOrBlank()) Text(detail, color = HubPalette.Muted, style = HubType.Metadata)
-        }
+private fun ImportAiStatus(state: ImportAiState, label: String, onSettings: (() -> Unit)?, enabled: Boolean) {
+    Row(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val tint = importAiTint(state)
+        Glyph("star", tint, 16.dp)
+        Text(label, Modifier.weight(1f), color = tint, style = HubType.Metadata)
         if (onSettings != null) TextButton(onClick = onSettings, enabled = enabled,
-            modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text("Настроить") }
+            modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text("Настроить", style = HubType.Metadata) }
     }
 }
 
@@ -830,40 +908,97 @@ private fun ImportParameterRow(icon: String, label: String, value: String, detai
         .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Glyph(icon, HubPalette.Accent, 20.dp)
-        Text(label, style = HubType.Body, color = HubPalette.Ink)
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-            Text(value, style = HubType.Body, color = HubPalette.Accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            details?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        if (density.fontScale >= 1.3f) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = HubType.Body, color = HubPalette.Ink)
+                Text(value, style = HubType.Body, color = HubPalette.Accent)
+                details?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
+            }
+        } else {
+            Text(label, style = HubType.Body, color = HubPalette.Ink)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text(value, style = HubType.Body, color = HubPalette.Accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                details?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
+            }
         }
         Glyph("next", HubPalette.Muted, 14.dp)
     }
 }
 
 @Composable
-private fun ImportUrlInput(value: String, enabled: Boolean, invalid: Boolean, onChange: (String) -> Unit, onPaste: () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val horizontal = maxWidth >= 326.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.5f
-        val content: @Composable (Modifier) -> Unit = { modifier ->
-            OutlinedTextField(value, onChange, modifier, singleLine = true,
-                enabled = enabled, label = { Text("Ссылка") }, isError = invalid,
-                shape = RoundedCornerShape(HubDimensions.FieldRadius), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                trailingIcon = if (value.isEmpty()) null else {
-                    { HubIcon("close", "Очистить ссылку", { onChange("") }, enabled = enabled) }
-                })
+internal fun LinkInput(
+    value: String, enabled: Boolean, invalid: Boolean, onChange: (String) -> Unit, onPaste: () -> Unit, onCopy: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value, onChange, Modifier.fillMaxWidth().testTag("import-url"), enabled = enabled,
+            label = { Text("Ссылка") }, placeholder = { Text("Введите ссылку") },
+            leadingIcon = { Glyph("link", HubPalette.Muted, 20.dp) },
+            trailingIcon = if (value.isEmpty()) null else {
+                { HubIcon("close", "Очистить ссылку", { onChange("") }, enabled = enabled) }
+            },
+            textStyle = HubType.Body.copy(fontSize = 14.sp), isError = invalid,
+            shape = RoundedCornerShape(HubDimensions.FieldRadius), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+        TextButton(onClick = if (value.isEmpty()) onPaste else onCopy, enabled = enabled,
+            modifier = Modifier.align(Alignment.End).heightIn(min = HubDimensions.TouchTarget)) {
+            Glyph(if (value.isEmpty()) "clipboard" else "copy", HubPalette.Accent, 18.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(if (value.isEmpty()) "Вставить" else "Копировать", style = HubType.CardTitle)
         }
-        val paste: @Composable () -> Unit = {
-            TextButton(onClick = onPaste, enabled = enabled, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
-                Glyph("clipboard", HubPalette.Accent, 18.dp)
+    }
+}
+
+@Composable
+private fun ImportTagSummary(
+    selected: List<String>, candidates: List<String>, enabled: Boolean,
+    onRemove: (String) -> Unit, onAccept: (String) -> Unit, onOpen: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Теги", Modifier.weight(1f).semantics { heading() }, style = HubType.Section)
+            TextButton(onClick = onOpen, enabled = enabled,
+                modifier = Modifier.heightIn(min = HubDimensions.TouchTarget).testTag("import-tags-action")) {
+                Glyph("add", HubPalette.Accent, 18.dp)
                 Spacer(Modifier.width(4.dp))
-                Text("Вставить")
+                Text(if (candidates.size > 3 || selected.size > 4) "Все теги" else "Добавить")
             }
         }
-        if (horizontal) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            content(Modifier.weight(1f))
-            paste()
-        } else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-            content(Modifier.fillMaxWidth())
-            paste()
+        SelectedTagChips(selected.take(4), onRemove, enabled = enabled)
+        if (candidates.isNotEmpty()) {
+            Text("Предложения", style = HubType.Metadata, color = HubPalette.Muted)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                candidates.take(3).forEach { label ->
+                    TagChip(label, enabled = enabled, onClick = { onAccept(label) })
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun ImportNote(note: String, expanded: Boolean, enabled: Boolean, onToggle: () -> Unit, onEdit: (String) -> Unit) {
+    ImportDisclosure("edit", if (note.isBlank()) "Добавить заметку" else "Личная заметка",
+        note.takeIf { it.isNotBlank() && !expanded }, expanded, enabled, onToggle)
+    if (expanded) {
+        OutlinedTextField(note, onEdit, Modifier.fillMaxWidth().testTag("import-note"),
+            label = { Text("Личная заметка") }, shape = RoundedCornerShape(HubDimensions.FieldRadius),
+            minLines = 2, maxLines = 6, enabled = enabled)
+        MaterialNoteActions(note, onEdit, enabled)
+    }
+}
+
+@Composable
+private fun ImportDisclosure(icon: String, label: String, summary: String?, expanded: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).clip(RoundedCornerShape(HubDimensions.FieldRadius))
+        .clickable(enabled = enabled, role = Role.Button, onClick = onToggle).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+        Glyph(icon, HubPalette.Accent, 20.dp)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = HubType.CardTitle)
+            summary?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+        Glyph(if (expanded) "up" else "down", HubPalette.Muted, 16.dp)
     }
 }

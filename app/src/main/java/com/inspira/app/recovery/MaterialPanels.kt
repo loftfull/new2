@@ -86,7 +86,7 @@ internal fun MaterialTagSheet(
     suggestions: List<String> = emptyList(), aliases: TagAliases = TagAliases(),
     onSave: (List<String>) -> Unit,
 ) {
-    var tags by rememberSaveable(entry.id) { mutableStateOf(cleanTags(entry.tags)) }
+    var tags by rememberSaveable(entry.id) { mutableStateOf(cleanTags(entry.manualTags)) }
     var input by rememberSaveable(entry.id) { mutableStateOf("") }
     var editing by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
     RecoverySheet(onDismiss = onDismiss, busy = saving) {
@@ -94,7 +94,8 @@ internal fun MaterialTagSheet(
             RecoverySheetHeader("Теги материала", "Закрыть теги", onDismiss, saving)
             TagPicker(tags, { tags = it }, input, { input = it.take(400) }, suggestions, aliases, !saving,
                 modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                editing = editing, onEdit = { editing = it })
+                editing = editing, onEdit = { editing = it },
+                sources = TagSuggestionSources(legacy = entry.automaticTags))
             HubPrimaryButton("Сохранить теги", onClick = {
                 onSave(alphabeticalTags(applyTagInput(tags, input, editing, suggestions, aliases)))
             }, modifier = Modifier.padding(vertical = 6.dp), busy = saving,

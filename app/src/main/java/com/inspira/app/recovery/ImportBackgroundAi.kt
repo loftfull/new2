@@ -29,10 +29,11 @@ internal data class ImportAiApproval(
     val tags: List<String>,
     val id: String = UUID.randomUUID().toString(),
     val revision: Long = 0L,
+    val includeMediaText: Boolean = false,
 ) {
     fun encode() = JSONObject().put("id", id).put("revision", revision).put("provider", config.provider.name).put("model", config.model)
         .put("endpoint", config.customUrl).put("connectionRevision", connectionRevision)
-        .put("topics", JSONArray(topics)).put("tags", JSONArray(tags))
+        .put("topics", JSONArray(topics)).put("tags", JSONArray(tags)).put("includeMediaText", includeMediaText)
         .put("collections", JSONArray(collections.map { (key, name) -> JSONArray(listOf(key, name)) }))
 
     companion object {
@@ -42,6 +43,7 @@ internal data class ImportAiApproval(
             value.getJSONArray("collections").let { items ->
                 (0 until items.length()).map { items.getJSONArray(it).let { item -> item.getString(0) to item.getString(1) } }
             }, value.getJSONArray("tags").strings(), value.getString("id"), value.optLong("revision"),
+            value.optBoolean("includeMediaText"),
         )
     }
 }
@@ -70,10 +72,16 @@ internal val LibraryEntry.importAiApproval: ImportAiApproval?
 internal val LibraryEntry.importAiState: ImportAiState?
     get() = ImportAiState.entries.firstOrNull { it.name == json.text(ImportAiStateKey) }
 
-internal fun LibraryEntry.importAiExcerpt(): String {
+internal fun LibraryEntry.importAiExcerpt(includeMediaText: Boolean = false): String {
     val document = web
     val title = document?.text("title").orEmpty().takeUnless { it in setOf("Instagram", "YouTube") }.orEmpty()
-    return listOf(title, document?.text("description").orEmpty(), document?.text("readableText").orEmpty())
+    val publicDescription = document?.text("description").orEmpty()
+        .ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }
+    val mediaText = if (includeMediaText) {
+        activeSourceOcr().take(2).map { it.take(230) } +
+            (boundTopicSpeech() + listOfNotNull(availableVideoTranscript(null)?.evidenceExcerpt())).take(2).map { it.take(230) }
+    } else emptyList()
+    return (listOf(title.take(140), publicDescription.take(800), document?.text("readableText").orEmpty().take(500)) + mediaText)
         .filter(String::isNotBlank).distinct().joinToString("\n")
         .replace(Regex("""https?://\S+""", RegexOption.IGNORE_CASE), "")
         .trim().take(2_400)
@@ -115,7 +123,14 @@ internal val LibraryEntry.backgroundAiSuggestion: ImportSuggestion?
             result.optJSONArray("collections")?.strings().orEmpty().toSet(), result.optJSONArray("tags")?.strings().orEmpty())
     }
 
-internal fun LibraryStore.acceptBackgroundAi(id: String, shown: ImportSuggestion, chosenCollections: Set<String>) {
+internal fun LibraryStore.acceptBackgroundAi(
+    id: String,
+    shown: ImportSuggestion,
+    chosenCollections: Set<String>,
+    chosenTags: List<String> = emptyList(),
+) {
+    val selectedKeys = chosenTags.mapTo(hashSetOf(), ::tagKey)
+    val confirmed = shown.tags.filter { tagKey(it) in selectedKeys && isImportSemanticTag(it) }
     applyPendingImportOrganization(id, shown, chosenCollections.intersect(shown.collections)) { entry, record ->
         if (!entry.hasReaderBodyOverride) {
             if (shown.title != null && record.text("recoveryTitleOrigin") in setOf("fallback", "")) {
@@ -124,13 +139,19 @@ internal fun LibraryStore.acceptBackgroundAi(id: String, shown: ImportSuggestion
             if (shown.topic != null && !record.optBoolean("recoveryTopicEdited") && shown.topic in instagramTopics()) {
                 record.put("topic", shown.topic).put("recoveryTopicEdited", true)
             }
-            if (shown.tags.isNotEmpty() && !record.optBoolean("recoveryTagsEdited")) {
-                val current = record.optJSONArray("recoveryAutoTags")?.strings().orEmpty()
-                record.put("recoveryAutoTags", JSONArray(cleanTags(shown.tags + current).take(16)))
-            }
         }
+        if (confirmed.isNotEmpty()) record.put("tags", JSONArray(cleanTags(entry.manualTags + confirmed)))
         record.remove("recoveryImportAiSuggestion")
     }
+}
+
+/** Use recognition of active original media. User revisions may contain private edits. */
+private fun LibraryEntry.activeSourceOcr(): List<String> {
+    val scans = json.optJSONObject("recoveryMediaOcr") ?: return emptyList()
+    return content.asSequence().mapNotNull { asset ->
+        scans.optJSONObject(asset.text("id"))?.takeIf { it.text("sha256") == asset.text("sha256") }
+            ?.text("text")?.takeIf(String::isNotBlank)
+    }.take(2).toList()
 }
 
 internal fun scheduleBackgroundImportAi(context: Context, projectId: String, entry: LibraryEntry) {
@@ -189,7 +210,7 @@ class ImportBackgroundAiWorker(context: Context, params: WorkerParameters) : Cor
             return@withContext Result.success()
         }
         val claimed = store.claimBackgroundAi(id, approvalId) ?: return@withContext Result.success()
-        val source = claimed.importAiExcerpt()
+        val source = claimed.importAiExcerpt(approval.includeMediaText)
         if (source.length < 16) {
             store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
             return@withContext Result.success()
@@ -233,7 +254,9 @@ internal fun importAiResultLabel(entry: LibraryEntry): String? = when (entry.imp
         val tags = entry.json.optInt("recoveryImportAiSuggestedTagCount")
         if (topic.isBlank()) "AI-анализ завершён" else "AI предложил тему «$topic» · Теги: $tags"
     }
-    ImportAiState.REVIEW_REQUIRED -> "AI не смог уверенно определить тему"
+    ImportAiState.REVIEW_REQUIRED -> if ((entry.backgroundAiSuggestion?.tags?.size ?: 0) > 0) {
+        "AI предложил теги · ${entry.backgroundAiSuggestion?.tags?.size}"
+    } else "AI не смог уверенно определить тему"
     ImportAiState.UNAVAILABLE -> "AI-анализ недоступен"
     ImportAiState.FAILED -> "AI-анализ прерван. Можно открыть AI-центр и запустить новый анализ."
     ImportAiState.MANUALLY_CORRECTED -> "Параметры заданы вручную"
