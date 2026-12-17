@@ -245,7 +245,8 @@ class RecoveryRuntimeTest {
         val body = "Материал для проверки маршрута в темы"
         val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
             .putExtra(android.content.Intent.EXTRA_TEXT, body)
-        compose.setContent { RecoveryApp(share) }
+        var pendingShare by mutableStateOf<Intent?>(share)
+        compose.setContent { RecoveryApp(pendingShare) { pendingShare = null } }
         compose.onNodeWithText(GENERAL_COLLECTION_NAME).assertDoesNotExist()
         compose.onNodeWithText("Дополнительные параметры").performClick()
         compose.onNodeWithText("Тема").performScrollTo().performClick()
