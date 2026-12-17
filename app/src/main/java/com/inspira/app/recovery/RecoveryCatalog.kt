@@ -2,7 +2,6 @@ package com.inspira.app.recovery
 
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -31,20 +30,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -304,7 +294,19 @@ internal fun LibraryCatalog(
             topic != null, topicSection != null, selectedSources.isNotEmpty(),
             collectionName != null, query.isNotBlank()).count { it }
     val fontScale = LocalDensity.current.fontScale
-    val layoutColumns = if (fontScale >= 1.5f || feedView) 1 else columns
+    val automatic = !feedView && columns == AutomaticCatalogColumns
+    val portraits = remember(visible, automatic, store) {
+        if (automatic) visible.filter { it.isPortraitCatalogVideo() && it.hasCatalogVisualPreview(store) }.mapTo(hashSetOf(), LibraryEntry::id)
+        else emptySet()
+    }
+    val shortVideoMosaic = automatic && visible.isNotEmpty() && portraits.size == visible.size
+    val layoutColumns = when {
+        fontScale >= 1.5f || feedView -> 1
+        shortVideoMosaic -> 3
+        automatic -> 2
+        else -> columns
+    }
+    val denseMedia = automatic && portraits.isNotEmpty() && layoutColumns > 1
     val fingerprint = listOf(selectedSources.sorted(), topic, topicSection, filters, filterToken).toString()
     var previous by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(fingerprint) }
     LaunchedEffect(fingerprint) {
@@ -314,9 +316,9 @@ internal fun LibraryCatalog(
         }
     }
     val density = when {
-        feedView -> CatalogDensity.Feed
-        columns == 2 -> CatalogDensity.TwoColumns
-        columns == 3 -> CatalogDensity.ThreeColumns
+        feedView || automatic && portraits.isEmpty() -> CatalogDensity.Feed
+        layoutColumns == 2 -> CatalogDensity.TwoColumns
+        layoutColumns == 3 -> CatalogDensity.ThreeColumns
         else -> null
     }
     val densityStep by rememberUpdatedState<(Boolean) -> Unit> { denser ->
@@ -339,8 +341,8 @@ internal fun LibraryCatalog(
                     }
                 }, onStep = { densityStep(it) }),
             contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (denseMedia) 3.dp else 7.dp),
+            verticalArrangement = Arrangement.spacedBy(if (denseMedia) 3.dp else 6.dp),
         ) {
             item(key = "catalog-topics-and-sources", span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.testTag("catalog-topics-and-sources")) {
@@ -431,9 +433,19 @@ internal fun LibraryCatalog(
                         }
                     }
                 }
-                else -> items(visible, key = { it.id }, contentType = { if (feedView) "feed" else layoutColumns }) { entry ->
-                    MaterialTile(entry, store, layoutColumns, feedView = feedView,
-                        selectedTopic = topic, onEdit = onEditMaterial?.let { edit -> { edit(entry.id) } }) { onOpen(entry.id) }
+                else -> items(visible, key = { it.id }, span = { entry ->
+                    GridItemSpan(if (automatic && entry.id !in portraits) maxLineSpan else 1)
+                }) { entry ->
+                    val presentation = when {
+                        !denseMedia -> null
+                        layoutColumns == 3 -> CatalogMediaPresentation.Mosaic
+                        automatic && entry.id in portraits -> CatalogMediaPresentation.Portrait
+                        else -> null
+                    }
+                    val wide = feedView || automatic && presentation == null
+                    MaterialTile(entry, store, if (wide) 1 else layoutColumns, feedView = wide,
+                        selectedTopic = topic, onEdit = onEditMaterial?.let { edit -> { edit(entry.id) } },
+                        mediaPresentation = presentation) { onOpen(entry.id) }
                 }
             }
         }
@@ -517,7 +529,9 @@ private fun CatalogSourcesHeader(
         pinned.map { byKey[it] ?: CatalogSource(it, 0) } + extra +
             listOfNotNull(byKey["Internet"], byKey["Файлы"])
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    val railShape = RoundedCornerShape(18.dp)
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(railShape).background(HubPalette.Surface)
+        .border(1.dp, HubPalette.Soft, railShape).testTag("catalog-source-surface"), verticalAlignment = Alignment.CenterVertically) {
         val unfiltered = selected.isEmpty()
         val resetLabel = if (unfiltered) "Все источники" else "Сбросить выбор источников"
         Box(Modifier.size(HubDimensions.TouchTarget)
@@ -525,7 +539,8 @@ private fun CatalogSourcesHeader(
             .semantics { this.selected = unfiltered; contentDescription = resetLabel }
             .testTag("catalog-source-Все"), contentAlignment = Alignment.Center) {
             if (unfiltered) Text("Все", style = HubType.Metadata, color = HubPalette.Muted,
-                modifier = Modifier.clearAndSetSemantics {})
+                modifier = Modifier.background(HubPalette.Selected, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp).clearAndSetSemantics {})
             else Glyph("reset", HubPalette.Ink, 18.dp)
         }
         Box(Modifier.weight(1f)) {
@@ -611,38 +626,30 @@ private fun CatalogSourcesHeader(
                                     role = if (tiles) Role.Button else Role.Tab, onClick = { onSource(source.key) },
                                     onLongClickLabel = "Показать название источника", onLongClick = { tooltip = true })
                                 .semantics { selected = active; stateDescription = materialCount(source.count); contentDescription = label }
-                                .testTag("catalog-source-${source.key}").padding(horizontal = 4.dp),
+                                .testTag("catalog-source-${source.key}").padding(horizontal = 2.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(if (tiles) 4.dp else 6.dp),
+                            val tint by animateColorAsState(
+                                when {
+                                    active -> HubPalette.Selected
+                                    pressed -> HubPalette.Soft
+                                    else -> Color.Transparent
+                                }, tween(SelectionMotionMs), label = "Source selection",
+                            )
+                            Row(Modifier.background(tint, RoundedCornerShape(13.dp))
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (tiles) 5.dp else 6.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 val showIcon = mode != SourceDisplayMode.NAMES
                                 val showName = mode != SourceDisplayMode.ICONS
-                                val recessed = active || pressed
-                                val brand = remember(source.key) { sourceBrand(source.key) }
-                                if (showIcon) SourceButtonFace(
-                                    iconShape.badgeShape, recessed,
+                                if (showIcon) SourceIcon(source.key,
                                     Modifier.size(if (tiles) HubDimensions.CatalogSourceBadge else HubDimensions.SourceBadge),
-                                    darkFace = brand == SourceBrand.X || brand == SourceBrand.VC,
-                                ) {
-                                    SourceIcon(source.key, Modifier.fillMaxSize(), monochrome = false, shape = iconShape)
-                                }
+                                    monochrome = false, shape = iconShape)
                                 if (showName) {
-                                    val name: @Composable () -> Unit = {
-                                        Text(label, fontSize = if (tiles) 11.sp else 13.sp,
-                                            lineHeight = if (tiles) 14.sp else 16.sp,
-                                            fontWeight = FontWeight.Medium, color = HubPalette.Ink,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    if (showIcon) name()
-                                    else {
-                                        val shape = RoundedCornerShape(18.dp)
-                                        SourceButtonFace(shape, recessed, Modifier.heightIn(min = 32.dp)) {
-                                            Box(Modifier.align(Alignment.Center).background(catalogFrost, shape)
-                                                .heightIn(min = 32.dp).padding(horizontal = 8.dp),
-                                                contentAlignment = Alignment.Center) { name() }
-                                        }
-                                    }
+                                    Text(label, fontSize = if (tiles) 12.sp else 13.sp,
+                                        lineHeight = 16.sp, fontWeight = FontWeight.Medium,
+                                        color = if (active) HubPalette.Accent else HubPalette.Ink,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -671,45 +678,6 @@ private fun CatalogSourcesHeader(
             }, enabled = rail.canScrollForward, glyphSize = 14.dp)
         }
     }
-}
-
-@Composable
-private fun SourceButtonFace(
-    shape: Shape, recessed: Boolean, modifier: Modifier, darkFace: Boolean = false, content: @Composable BoxScope.() -> Unit,
-) {
-    val depth by animateFloatAsState(
-        if (recessed) 1f else 0f, tween(SelectionMotionMs), label = "Source relief",
-    )
-    val shade = Color(0xFF101D30)
-    Box(modifier.dropShadow(shape) {
-        radius = 2.5.dp.toPx()
-        offset = Offset(.75.dp.toPx(), 1.5.dp.toPx())
-        color = shade
-        alpha = .22f * (1f - depth)
-    }.drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        val face = Path().apply { addOutline(outline) }
-        val farCorner = Offset(size.width, size.height)
-        val dark = Brush.linearGradient(listOf(shade, Color.Transparent), end = farCorner)
-        val reflected = if (darkFace) Color(0xFFCED8E5) else Color(0xFFC4CDDC)
-        val light = Brush.linearGradient(listOf(Color.Transparent, reflected), end = farCorner)
-        val reflectionStrength = if (darkFace) 1.65f else .66f
-        val inset = 2.dp.toPx()
-        // Taper the shifted outlines into the fill and clip the shading to the face.
-        val falloff = listOf(.045f, .07f, .11f, .17f, .26f)
-        val strokes = falloff.indices.map { Stroke(((falloff.size - it) * 2).dp.toPx()) }
-        onDrawWithContent {
-            drawContent()
-            val shadowDepth = depth
-            if (shadowDepth > 0f) clipPath(face) {
-                strokes.forEachIndexed { index, stroke ->
-                    val alpha = falloff[index] * shadowDepth
-                    translate(-inset, -inset) { drawOutline(outline, light, alpha * reflectionStrength, style = stroke) }
-                    translate(inset, inset) { drawOutline(outline, dark, alpha, style = stroke) }
-                }
-            }
-        }
-    }, contentAlignment = Alignment.Center, content = content)
 }
 
 @Composable internal fun CatalogSourceAppearanceSheet(
@@ -760,6 +728,9 @@ internal fun CatalogLayoutSheet(columns: Int, feedView: Boolean, onClose: () -> 
             .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) {
             RecoverySheetHeader("Вид каталога", "Закрыть вид каталога", onClose)
             Column(Modifier.selectableGroup().testTag("catalog-layout-choices")) {
+                CatalogLayoutOption("Автоматически", 2, active = !feedView && columns == AutomaticCatalogColumns) {
+                    onSelect(AutomaticCatalogColumns, false)
+                }
                 CatalogLayoutOption("Лента новостей", 1, feed = true, active = feedView) {
                     onSelect(columns, true)
                 }
@@ -935,6 +906,7 @@ internal fun MaterialTile(
     compactList: Boolean = false,
     showTypeLabel: Boolean = false,
     onEdit: (() -> Unit)? = null,
+    mediaPresentation: CatalogMediaPresentation? = null,
     onClick: () -> Unit,
 ) {
     val row = columns == 1 && !feedView
@@ -1004,8 +976,9 @@ internal fun MaterialTile(
     val posterRatio = if (file != null) rememberPhotoRatio(cover, file) else null
     val sourceRatio = if (prefersVideoFrame) assetAspectRatio(video) ?: posterRatio else posterRatio
     val portrait = sourceRatio?.takeIf { it < 1f && (isVideo || kind in listOf("image", "stack", "scan") || instagramPosterOnly) }
-    val fitPreview = (!feedView && portrait != null) || instagramPosterOnly || missingVideo
+    val fitPreview = (mediaPresentation == null && !feedView && portrait != null) || instagramPosterOnly || missingVideo
     val previewRatio = when {
+        mediaPresentation != null -> mediaPresentation.ratio
         feedView -> 16f / 9f
         portrait != null -> portrait.coerceAtLeast(if (compact) .84f else .72f)
         compact -> 1f
@@ -1024,7 +997,10 @@ internal fun MaterialTile(
         }
         "$slideCount $noun"
     } else duration?.let { "Продолжительность: $it" }
-    val card = Modifier.fillMaxWidth().catalogGlass(HubDimensions.CardRadius, 1.dp, HubPalette.Surface)
+    val photoTile = mediaPresentation != null && hasPreview
+    val cardShape = RoundedCornerShape(if (mediaPresentation == CatalogMediaPresentation.Mosaic) 4.dp else 8.dp)
+    val card = Modifier.fillMaxWidth()
+        .then(if (photoTile) Modifier.clip(cardShape) else Modifier.catalogGlass(HubDimensions.CardRadius, 1.dp, HubPalette.Surface))
         .clickable(role = Role.Button, onClickLabel = "Открыть материал", onClick = ::open).testTag(cardTag)
 
     @Composable
@@ -1048,7 +1024,7 @@ internal fun MaterialTile(
 
     @Composable
     fun Preview(modifier: Modifier) {
-        val previewShape = if (row) RoundedCornerShape(HubDimensions.FieldRadius)
+        val previewShape = if (photoTile) cardShape else if (row) RoundedCornerShape(HubDimensions.FieldRadius)
             else RoundedCornerShape(topStart = HubDimensions.CardRadius, topEnd = HubDimensions.CardRadius)
         val gestures = if (cover != null && file != null) Modifier.combinedClickable(
             onClick = ::open, onLongClickLabel = "Настроить кадр обложки", onLongClick = { adjustCover = true },
@@ -1065,9 +1041,16 @@ internal fun MaterialTile(
                     onPictureReady = if (motion != null && coverKey != null) ({ previewBitmap = it }) else null,
                     framing = framing)
                 MediaCornerBadge(kind, typeLabel, measure, measureDescription,
-                    Modifier.align(Alignment.BottomEnd)
+                    Modifier.align(if (mediaPresentation == CatalogMediaPresentation.Portrait) Alignment.TopStart else Alignment.BottomEnd)
                         .padding(if (compact || row) 3.dp else 5.dp),
                     compact = compact || row, contentTag = entry.id)
+                if (photoTile && mediaPresentation == CatalogMediaPresentation.Portrait) {
+                    Text(title, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD91A2330))))
+                        .testTag("title-${entry.id}").padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 7.dp),
+                        style = HubType.Metadata.copy(fontWeight = FontWeight.SemiBold), color = Color.White,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -1109,7 +1092,20 @@ internal fun MaterialTile(
             Metadata()
         }
     }
-    if (feedView) {
+    if (photoTile) {
+        Box(card.semantics { contentDescription = title + status?.let { ". $it" }.orEmpty() }) {
+            Preview(Modifier.fillMaxWidth().aspectRatio(previewRatio))
+            if (onEdit != null) Box(Modifier.align(Alignment.TopEnd).size(HubDimensions.TouchTarget)
+                .clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onEdit)
+                .semantics { contentDescription = "Изменить название, тему или раздел" }
+                .testTag("material-edit-${entry.id}"), contentAlignment = Alignment.TopEnd) {
+                Box(Modifier.padding(4.dp).size(28.dp).background(Color(0xB3212E40), RoundedCornerShape(7.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Glyph("more", Color.White, 16.dp)
+                }
+            }
+        }
+    } else if (feedView) {
         Column(card) {
             if (hasPreview) Preview(Modifier.fillMaxWidth().aspectRatio(previewRatio))
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
@@ -1231,13 +1227,13 @@ internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
             verticalArrangement = Arrangement.Center,
         ) {
             if (primary) {
-                Box(Modifier.size(if (stacked) 44.dp else 50.dp)
-                    .catalogGlass(40.dp, 4.dp, active = true), contentAlignment = Alignment.Center) {
-                    Glyph("add", Color.White, if (stacked) 24.dp else 30.dp)
+                Box(Modifier.size(if (stacked) 42.dp else 44.dp)
+                    .background(HubPalette.Accent, RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+                    Glyph("add", Color.White, 25.dp)
                 }
             } else {
-                Box(Modifier.size(39.dp, 26.dp).background(fill, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center) { Glyph(icon, tint, 21.dp, active = active) }
+                Box(Modifier.size(42.dp, 28.dp).background(fill, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center) { Glyph(icon, tint, 22.dp, active = active) }
             }
             if (!primary || stacked) {
                 BasicText(label, style = HubType.Navigation.copy(
@@ -1250,10 +1246,12 @@ internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxWidth().background(catalogFrost)
+    Column(Modifier.fillMaxWidth().background(catalogPage)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-        .testTag("bottom-navigation").padding(horizontal = 5.dp, vertical = 4.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().catalogGlass(26.dp, 5.dp).testTag("bottom-navigation-surface")) {
+        .testTag("bottom-navigation").padding(horizontal = 8.dp, vertical = 4.dp)) {
+        val shape = RoundedCornerShape(18.dp)
+        BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(HubPalette.Surface)
+            .border(1.dp, HubPalette.Soft, shape).testTag("bottom-navigation-surface")) {
             val stacked = (largeText && maxWidth < 520.dp) || maxWidth < 280.dp
             Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {

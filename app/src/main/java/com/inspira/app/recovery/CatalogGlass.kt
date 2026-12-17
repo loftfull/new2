@@ -124,10 +124,14 @@ internal fun CatalogLayoutBar(columns: Int, feedView: Boolean, onLayoutSelect: (
     Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
         val options = listOf("Лента" to "feed", "В строку" to "list", "2 столбца" to "grid2", "3 столбца" to "grid3")
         options.forEachIndexed { index, (label, icon) ->
-            val active = if (feedView) index == 0 else index == columns
-            CatalogBareIcon(icon, label, active, width = 36.dp, height = 40.dp, glyphSize = 17.dp, tag = "catalog-mode-$index") {
+            val active = if (feedView) index == 0 else columns != AutomaticCatalogColumns && index == columns
+            CatalogBareIcon(icon, label, active, width = 34.dp, height = 40.dp, glyphSize = 17.dp, tag = "catalog-mode-$index") {
                 onLayoutSelect(index.coerceAtLeast(1), index == 0)
             }
+        }
+        CatalogBareIcon("stack", "Автоматически", active = !feedView && columns == AutomaticCatalogColumns,
+            width = 34.dp, height = 40.dp, glyphSize = 17.dp, tag = "catalog-mode-auto") {
+            onLayoutSelect(AutomaticCatalogColumns, false)
         }
     }
 }

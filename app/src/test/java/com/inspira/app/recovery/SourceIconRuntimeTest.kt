@@ -56,14 +56,14 @@ class SourceIconRuntimeTest {
             .put("attachments", JSONArray().put(asset)))
     }
 
-    @Test fun rowCoverIsTwiceAsWideAndSourceMetadataHasIconAndName() {
+    @Test fun rowCoverUsesCompactDimensionsAndSourceMetadataHasIconAndName() {
         val entry = photoEntry()
         val hint = "В заголовке · ${entry.sourceLabel()}"
         compose.setContent { Box(Modifier.width(328.dp)) {
             MaterialTile(entry, store, 1, searchHint = hint) {}
         } }
         compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true)
-            .assertWidthIsEqualTo(144.dp).assertHeightIsEqualTo(72.dp)
+            .assertWidthIsEqualTo(108.dp).assertHeightIsEqualTo(71.5.dp)
         compose.onNodeWithContentDescription(entry.sourceLabel(), useUnmergedTree = true)
             .assertContentDescriptionEquals(entry.sourceLabel()).assertWidthIsEqualTo(14.dp)
         compose.onNodeWithTag("material-source-name-${entry.id}", useUnmergedTree = true)

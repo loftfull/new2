@@ -123,9 +123,8 @@ private fun RecoveryLibrary(
     var buildingCarousel by rememberSaveable { mutableStateOf(false) }
     var organizing by remember { mutableStateOf(false) }
     var organizationError by remember { mutableStateOf<String?>(null) }
-    val defaultColumns = if (LocalDensity.current.fontScale >= 1.5f) 1 else 2
-    var columns by rememberSaveable { mutableIntStateOf(prefs.getInt("columns", defaultColumns)) }
-    var feedView by rememberSaveable { mutableStateOf(prefs.getBoolean("feedView", true)) }
+    var columns by rememberSaveable { mutableIntStateOf(prefs.getInt("columns", AutomaticCatalogColumns)) }
+    var feedView by rememberSaveable { mutableStateOf(prefs.getBoolean("feedView", false)) }
     var query by rememberSaveable { mutableStateOf("") }
     var openCollectionId by rememberSaveable { mutableStateOf<String?>(null) }
     var collectionAnalysis by rememberSaveable { mutableStateOf<String?>(null) }

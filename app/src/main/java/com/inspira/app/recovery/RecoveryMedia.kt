@@ -466,7 +466,8 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     val zoomCallback by rememberUpdatedState(onZoom)
     val visibleChrome = if (onToggleChrome != null) chromeVisible else localChrome
     val canExpand = !fullscreen && onFull != null
-    val modeButtonVisible = canExpand && !visibleChrome
+    val canCollapse = fullscreen && onCollapse != null
+    val modeButtonVisible = canExpand || canCollapse
     fun toggleControls() { if (onToggleChrome != null) toggleChrome?.invoke() else localChrome = !localChrome }
     fun setControls(visible: Boolean) {
         if (!visible) {
@@ -627,8 +628,6 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             }
             onSaveVideo?.let { VideoAction("download", "Скачать видео", tint, accent, onClick = it) }
             onShareVideo?.let { VideoAction("share", "Поделиться видео", tint, accent, onClick = it) }
-            if (canExpand) VideoAction("fullscreen", "Развернуть видео", tint, accent,
-                tag = "video-screen-mode", onClick = ::enterFullscreen)
             val canFrameCover = onAdjustCover != null && !wantsPlayback
             if (canFrameCover) {
                 VideoAction("crop", "Настроить ракурс обложки", tint, accent, onClick = requireNotNull(onAdjustCover))
@@ -707,10 +706,6 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             Row(Modifier.fillMaxWidth().windowInsetsPadding(
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
             ).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (onCollapse != null) {
-                    VideoAction("fullscreen-exit", "Вернуть обычный вид", tint, accent,
-                        tag = "video-screen-mode", onClick = ::collapseFullscreen)
-                }
                 Spacer(Modifier.weight(1f))
                 if (videoBackground == ViewerBackground.Cinema) Text("Кинотеатр", color = secondary, fontSize = 13.sp)
                 VideoAction("crop", if (fillFrame) "Показать видео целиком" else "Заполнить экран видео",
@@ -765,6 +760,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                     customActions = buildList {
                         add(CustomAccessibilityAction("Показать или скрыть инструменты") { toggleControls(); true })
                         if (canExpand) add(CustomAccessibilityAction("Развернуть видео") { enterFullscreen(); true })
+                        if (canCollapse) add(CustomAccessibilityAction("Вернуть обычный вид") { collapseFullscreen(); true })
                     }
                 }
                 .pointerInput(file, widthPx, heightPx, videoWidth, videoHeight, fitScale) {
@@ -808,7 +804,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                     }
                 })
             if (canStartFromCover) VideoCoverPlay { tapPlayback() }
-            if (reelPreview && !visibleChrome) {
+            if (reelPreview && !fullscreen && !visibleChrome) {
                 Box(Modifier.align(Alignment.BottomEnd).padding(end = if (modeButtonVisible) 50.dp else 0.dp)) {
                     CompactVideoBadge(reel = true, reelsDuration)
                 }
@@ -827,7 +823,12 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 }
             }
             if (modeButtonVisible) {
-                VideoModeButton(onClick = ::enterFullscreen, modifier = Modifier.align(Alignment.BottomEnd))
+                VideoModeButton(expanded = fullscreen, onClick = if (fullscreen) ::collapseFullscreen else ::enterFullscreen,
+                    modifier = Modifier.align(Alignment.BottomEnd).then(
+                        if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(
+                            if (visibleChrome) WindowInsetsSides.Horizontal else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                        )) else Modifier,
+                    ))
             }
         }
     }

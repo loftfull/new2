@@ -68,6 +68,46 @@ class CatalogBadgeRuntimeTest {
         compose.waitForIdle()
     }
 
+    @Test fun automaticCatalogUsesThreePortraitTilesOrTwoAndAWideCard() {
+        fun video(id: String, url: String, color: Int, portrait: Boolean = true): LibraryEntry = LibraryEntry(JSONObject()
+            .put("id", id).put("title", "Материал $id").put("sourceUrl", url).put("state", "PARTIAL")
+            .put("attachments", JSONArray().put(image(id, color, "POSTER",
+                width = if (portrait) 90 else 160, height = if (portrait) 160 else 90))))
+        val shorts = listOf(
+            video("a", "https://www.instagram.com/reel/CatalogAutoOne/", android.graphics.Color.DKGRAY),
+            video("b", "https://www.youtube.com/shorts/dQw4w9WgXcQ", android.graphics.Color.BLUE, portrait = false),
+            video("c", "https://www.instagram.com/reel/CatalogAutoThree/", android.graphics.Color.RED),
+        )
+        val wide = video("wide", "https://www.youtube.com/watch?v=aqz-KE-bpKQ", android.graphics.Color.GREEN, portrait = false)
+        val media = mutableStateOf(shorts)
+        compose.setContent {
+            RecoveryTheme {
+                LibraryCatalog(shorts + wide, media.value, store, emptyList(), null, AutomaticCatalogColumns, false,
+                    MaterialFilters(), null, "", "", false, null, onAdd = {}, onSource = {}, onTopic = {},
+                    onFilters = {}, onOpen = {}, sourceDisplayMode = SourceDisplayMode.ICONS, onSourceSettings = {})
+            }
+        }
+        fun bounds(entry: LibraryEntry) =
+            compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        fun ratio(entry: LibraryEntry): Float {
+            val rect = bounds(entry)
+            return (rect.right - rect.left) / (rect.bottom - rect.top)
+        }
+        assertEquals(.75f, ratio(shorts[0]), .02f)
+        assertEquals(bounds(shorts[0]).top, bounds(shorts[2]).top)
+        assertTrue(bounds(shorts[0]).right < bounds(shorts[1]).left)
+        compose.onRoot().captureRoboImage("recovery-auto-mosaic.png")
+        compose.runOnIdle { media.value = shorts.take(2) + wide }
+        assertEquals(2f / 3f, ratio(shorts[0]), .02f)
+        assertEquals(bounds(shorts[0]).top, bounds(shorts[1]).top)
+        val shortRow = bounds(shorts[0]).left to bounds(shorts[1]).right
+        compose.onNodeWithTag("material-grid").performScrollToNode(hasTestTag("material-wide"))
+        assertEquals(16f / 9f, ratio(wide), .02f)
+        assertEquals(shortRow.first, bounds(wide).left)
+        assertEquals(shortRow.second, bounds(wide).right)
+        compose.onRoot().captureRoboImage("recovery-auto-mixed-catalog.png")
+    }
+
     @Test fun instagramPosterFitsInTheCatalogWithoutClippingTheFrame() {
         val poster = image("portrait", android.graphics.Color.RED, "POSTER", width = 90, height = 160)
         val entry = LibraryEntry(JSONObject().put("id", "portrait-preview").put("title", "Вертикальная обложка")

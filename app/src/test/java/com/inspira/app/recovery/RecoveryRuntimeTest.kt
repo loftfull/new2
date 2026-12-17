@@ -383,7 +383,7 @@ class RecoveryRuntimeTest {
 
     @Test fun filtersExpandCalendarAndOfferAnExclusiveReelsFormat() {
         start()
-        compose.onNodeWithTag("catalog-mode-0").assertIsSelected()
+        compose.onNodeWithTag("catalog-mode-auto").assertIsSelected()
         compose.onNodeWithContentDescription("Фильтры").performClick()
         compose.onNodeWithText("Reels").assertExists()
         compose.onNodeWithText("Текст", substring = false).assertDoesNotExist()
