@@ -219,6 +219,7 @@ internal fun AddMaterialSheet(
     fun changePanel(next: ImportPanel) {
         if (next in setOf(ImportPanel.Topic, ImportPanel.Collections, ImportPanel.Tags)) pickerParent = panel
         query = ""
+        creating = null
         panel = next
     }
 
@@ -307,6 +308,28 @@ internal fun AddMaterialSheet(
         }
     }
 
+    fun createImportDestination(name: String, kind: ImportPanel) {
+        creating = null
+        if (kind == ImportPanel.Topic) {
+            onCreateTopic(name)
+            topic = name
+            manuallyEdited = true
+            query = ""
+        } else {
+            busy = true
+            scope.launch {
+                try {
+                    val id = withContext(Dispatchers.IO) { store.createCollection(name) }
+                    collectionIds = collectionIds + id
+                    manuallyEdited = true
+                    query = ""
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { feedback = "Не удалось создать коллекцию" }
+                finally { busy = false }
+            }
+        }
+    }
+
     val inPicker = panel in setOf(ImportPanel.Topic, ImportPanel.Collections, ImportPanel.Tags)
     val close: () -> Unit = {
         when {
@@ -346,6 +369,8 @@ internal fun AddMaterialSheet(
                                 Spacer(Modifier.width(HubDimensions.ItemGap))
                                 Text("Создать тему")
                             }
+                            if (creating == ImportPanel.Topic) ImportDestinationName(topicCatalog + listOf("Входящие", "Без темы"),
+                                onCancel = { creating = null }, onCreate = { createImportDestination(it, ImportPanel.Topic) })
                             if (query.isBlank()) {
                                 if (policy.classifyLocally) HubSelectionRow("Автоматически", topic == null && (suggestion?.topic == null || !useSuggestedTopic),
                                     onClick = {
@@ -383,6 +408,8 @@ internal fun AddMaterialSheet(
                                 Spacer(Modifier.width(HubDimensions.ItemGap))
                                 Text("Создать коллекцию")
                             }
+                            if (creating == ImportPanel.Collections) ImportDestinationName(destinations.map { it.name },
+                                onCancel = { creating = null }, onCreate = { createImportDestination(it, ImportPanel.Collections) })
                             Text("Выбрано: ${activeCollections.size}", style = HubType.Metadata, color = HubPalette.Muted)
                             val byId = remember(collections) { collections.associateBy(LibraryCollection::id) }
                             val matching = destinations.filter { collectionPath(it, byId).contains(query.trim(), true) }
@@ -622,41 +649,6 @@ internal fun AddMaterialSheet(
             Spacer(Modifier.height(8.dp))
         }
     }
-    creating?.let { kind ->
-        val creatingTopic = kind == ImportPanel.Topic
-        val names = if (creatingTopic) topicCatalog + listOf("Входящие", "Без темы") else destinations.map { it.name }
-        var name by rememberSaveable(kind) { mutableStateOf("") }
-        val clean = name.trim()
-        val exists = names.any { it.equals(clean, true) }
-        AlertDialog(onDismissRequest = { creating = null }, title = {
-            Text(if (creatingTopic) "Создать тему" else "Создать коллекцию")
-        }, text = {
-            OutlinedTextField(name, { name = it.take(100) }, label = { Text("Название") }, singleLine = true,
-                isError = exists, supportingText = if (exists) ({ Text("Такое название уже есть") }) else null)
-        }, confirmButton = {
-            TextButton(enabled = !busy && clean.isNotBlank() && !exists, onClick = {
-                creating = null
-                if (creatingTopic) {
-                    onCreateTopic(clean)
-                    topic = clean
-                    manuallyEdited = true
-                    query = ""
-                } else {
-                    busy = true
-                    scope.launch {
-                        try {
-                            val id = withContext(Dispatchers.IO) { store.createCollection(clean) }
-                            collectionIds = collectionIds + id
-                            manuallyEdited = true
-                            query = ""
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { feedback = "Не удалось создать коллекцию" }
-                        finally { busy = false }
-                    }
-                }
-            }) { Text("Создать") }
-        }, dismissButton = { TextButton(onClick = { creating = null }) { Text("Отмена") } })
-    }
     backgroundConsent?.let { proposed ->
         AlertDialog(onDismissRequest = { backgroundConsent = null }, title = { Text("Разрешить анализ после сохранения?") },
             text = {
@@ -737,6 +729,20 @@ internal fun ImportActionRow(icon: String, label: String, summary: String? = nul
             summary?.let { Text(it, style = HubType.Body, color = HubPalette.Muted) }
         }
         Glyph(if (selected) "check" else "next", HubPalette.Accent, 18.dp)
+    }
+}
+
+@Composable
+private fun ImportDestinationName(names: List<String>, onCancel: () -> Unit, onCreate: (String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    val clean = name.trim()
+    val exists = names.any { it.equals(clean, true) }
+    OutlinedTextField(name, { name = it.take(100) }, Modifier.fillMaxWidth(), label = { Text("Название") },
+        singleLine = true, shape = RoundedCornerShape(HubDimensions.FieldRadius), isError = exists,
+        supportingText = if (exists) ({ Text("Такое название уже есть") }) else null)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        TextButton(onClick = onCancel) { Text("Отмена") }
+        TextButton(onClick = { onCreate(clean) }, enabled = clean.isNotBlank() && !exists) { Text("Создать") }
     }
 }
 
