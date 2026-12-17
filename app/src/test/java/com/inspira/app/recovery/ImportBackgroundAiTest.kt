@@ -64,6 +64,9 @@ class ImportBackgroundAiTest {
             store.saveLinks(listOf("https://example.invalid/export"), importEdits = ImportEdits(backgroundAi = approval))
             store.exportArchive(bytes)
             assertEquals(1, store.backgroundAiCandidates().size)
+            store.importPortableArchive(bytes.toByteArray().inputStream())
+            assertEquals(1, store.backgroundAiCandidates().size)
+            assertEquals(1, store.entries.value.size)
         }
         LibraryStore(context, projectId = "00000000-0000-4000-8000-000000000088").use { store ->
             store.importPortableArchive(bytes.toByteArray().inputStream())

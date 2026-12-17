@@ -90,6 +90,7 @@ private fun portableRecord(entry:LibraryEntry):JSONObject {
         else->value
     }
     val record=JSONObject(entry.json.toString())
+    stripImportAiApproval(record)
     if(!record.has("favorite"))record.put("favorite",false)
     if(!record.has("readLater"))record.put("readLater",false)
     if(!record.has("note"))record.put("note","")

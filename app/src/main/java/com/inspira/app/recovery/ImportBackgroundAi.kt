@@ -52,6 +52,8 @@ internal fun JSONObject.storeBackgroundAi(approval: ImportAiApproval) {
 }
 
 internal fun stripImportAiApproval(record: JSONObject) {
+    // Suggestions may reference destination IDs from a different library after ZIP restore.
+    record.optJSONObject("recoveryImportAiSuggestion")?.put("collections", JSONArray())
     if (record.remove(BackgroundAiKey) != null ||
         record.text(ImportAiStateKey) in setOf(ImportAiState.QUEUED.name, ImportAiState.ANALYZING.name)) {
         record.remove(ImportAiStateKey)
