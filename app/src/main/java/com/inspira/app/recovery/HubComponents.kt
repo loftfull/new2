@@ -11,9 +11,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -70,4 +74,52 @@ internal fun HubCollectionRow(item: LibraryCollection, label: String, entries: M
         CollectionArtwork(item.name, item.cover, cover, members, store,
             Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)))
     })
+}
+
+@Composable
+internal fun HubPageHeader(
+    title: String, modifier: Modifier = Modifier,
+    back: (() -> Unit)? = null, backLabel: String = "Назад", supporting: String? = null,
+    leading: @Composable (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (back != null) HubIcon("back", backLabel, back)
+        leading?.invoke()
+        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+            Text(title, Modifier.semantics { heading() }, style = HubType.PageTitle,
+                color = HubPalette.Ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (supporting != null) Text(supporting, style = HubType.Metadata, color = HubPalette.Muted)
+        }
+        actions()
+    }
+}
+
+@Composable
+internal fun HubScreenState(
+    icon: String, title: String, modifier: Modifier = Modifier, detail: String? = null,
+    error: Boolean = false, action: String? = null, onAction: (() -> Unit)? = null,
+) {
+    val tint = if (error) HubPalette.Danger else HubPalette.Accent
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(HubDimensions.CardRadius))
+        .background(HubPalette.Surface).padding(HubDimensions.PagePadding),
+        horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+        Glyph(icon, tint, 22.dp)
+        Column(Modifier.weight(1f)) {
+            Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = HubType.CardTitle,
+                color = if (error) HubPalette.Danger else HubPalette.Ink)
+            if (detail != null) Text(detail, style = HubType.Body, color = HubPalette.Muted)
+            if (action != null && onAction != null) TextButton(onClick = onAction,
+                modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text(action) }
+        }
+    }
+}
+
+@Composable
+internal fun HubLoadingState(label: String, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = HubType.Metadata,
+            color = HubPalette.Muted)
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
 }

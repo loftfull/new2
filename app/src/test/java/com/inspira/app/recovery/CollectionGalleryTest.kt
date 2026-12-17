@@ -151,6 +151,25 @@ class CollectionGalleryTest {
         assertTrue(flat.otherMaterials.isEmpty())
     }
 
+    @Test fun posterOnlySourceVideoRemainsInVideosAndOpensItsMaterial() {
+        val poster = photo("reel-cover-only", 0xFF476E76.toInt(), 90, 160).put("role", "POSTER")
+        val item = entry("reel-cover-record", "Ролик у источника", 1, poster)
+        item.json.put("sourceUrl", "https://www.instagram.com/reel/CoverOnlyFixture/")
+        val tile = collectionGalleryContent(listOf(item), store, acrossFolders = true).tiles.single()
+        assertTrue(CollectionMediaFilter.Videos.matches(tile))
+        assertFalse(CollectionMediaFilter.Photos.matches(tile))
+        var opened: Pair<String, String?>? = null
+        compose.setContent { RecoveryTheme {
+            CollectionGallery("Ролики", listOf(item), store, false, null, CollectionMediaFilter.Videos,
+                false, {}, {}, {}, { id, attachment, _ -> opened = id to attachment })
+        } }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("collection-media-${item.id}").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("collection-media-${item.id}", useUnmergedTree = true).onParent().performClick()
+        compose.runOnIdle { assertEquals(item.id to null, opened) }
+    }
+
     @Test fun textOnlyWallOpensNotesDirectlyEvenInFlatMode() {
         val note = entry("notes-only", "План поездки", 1)
         var opened: String? = null

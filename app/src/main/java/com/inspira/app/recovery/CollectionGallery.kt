@@ -17,8 +17,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,8 +26,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -133,9 +129,11 @@ internal fun collectionGalleryContent(
             entry.attachments.any { it.text("mimeType") == "application/pdf" }
         val embedded = entry.readerBlocks.asSequence().filter { it.text("kind") in setOf("IMAGE", "VIDEO") }
             .map { it.text("attachmentId") }.filter(String::isNotBlank).toSet()
+        val sourceVideo = entry.filterFormat() in setOf("Видео", "Reels")
         val candidates = (galleryAssets(entry, null) + entry.visualAttachments.filter {
             it.text("id") in embedded
-        }).distinctBy { it.text("id").ifBlank { it.text("sha256") } }
+        }).filterNot { sourceVideo && it.text("role") in setOf("POSTER", "COVER") }
+            .distinctBy { it.text("id").ifBlank { it.text("sha256") } }
         val available = candidates.mapNotNull { asset ->
             val mime = asset.text("mimeType")
             val video = mime.startsWith("video/")
@@ -149,7 +147,6 @@ internal fun collectionGalleryContent(
         val cover = entry.localCover(store)
         val coverFile = cover?.let(store::localFile)?.takeIf { it.length() > 0 }
         val usePoster = available.size == 1 && available.first().video && coverFile != null
-        val sourceVideo = entry.isReel() || youtubeVideoId(entry.url) != null
         if (hasReaderContent || available.isEmpty() && coverFile == null) otherMaterials += entry
         when {
             available.isNotEmpty() -> {
@@ -246,13 +243,8 @@ internal fun CollectionGallery(
         else -> "В коллекции пока нет материалов"
     }
     Column(Modifier.fillMaxSize().background(HubPalette.Background).testTag("collection-gallery")) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            HubIcon("back", "К коллекциям", onBack)
-            Column(Modifier.weight(1f)) {
-                Text(name, Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
-                if (scopeEntries.isNotEmpty()) Text(materialCount(scopeEntries.size), color = HubPalette.Muted, fontSize = 12.sp)
-            }
+        HubPageHeader(name, Modifier.padding(horizontal = 6.dp), back = onBack, backLabel = "К коллекциям",
+            supporting = scopeEntries.size.takeIf { it > 0 }?.let(::materialCount)) {
             HubIcon(view.icon, "Вид и сортировка коллекции", { showOptions = true }, accessibilityState = view.label)
             HubIcon("add", "Создать вложенную коллекцию", onCreateChild)
         }
@@ -276,8 +268,10 @@ internal fun CollectionGallery(
                 filter == CollectionMediaFilter.Articles, Modifier.selectable(filter == CollectionMediaFilter.Articles,
                     role = Role.RadioButton) { onFilter(CollectionMediaFilter.Articles) }) }
         }
-        if (loading || (current == null && error == null)) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (error != null) {
+            HubScreenState("info", error, Modifier.padding(HubDimensions.PagePadding), error = true)
+        } else if (loading || current == null) {
+            HubLoadingState("Открываем коллекцию", Modifier.padding(HubDimensions.PagePadding))
         } else if (wall) LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(if (singleColumn) 1 else 2),
             state = gridState,
@@ -298,7 +292,7 @@ internal fun CollectionGallery(
             }
             if (shownMedia.isEmpty() && shownText.isEmpty() && (!showChildFolders || children.isEmpty())) {
                 item(span = StaggeredGridItemSpan.FullLine) {
-                    Text(empty, Modifier.padding(vertical = 12.dp), color = HubPalette.Muted)
+                    HubScreenState("folder", empty)
                 }
             }
             items(shownMedia, key = CollectionMediaTile::key) { tile ->
@@ -381,7 +375,7 @@ internal fun CollectionGallery(
                         childCounts[child.id] ?: 0, onOpenChild, onCollectionActions)
                 }
                 if (shownMaterials.isEmpty() && (!showChildFolders || children.isEmpty())) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { Text(empty, Modifier.padding(vertical = 12.dp), color = HubPalette.Muted) }
+                    item(span = { GridItemSpan(maxLineSpan) }) { HubScreenState("folder", empty) }
                 }
                 items(shownMaterials, key = { it.id }) { entry ->
                     MaterialTile(entry, store, columns, feedView = view == CollectionView.Cards && columns == 1,
@@ -391,25 +385,23 @@ internal fun CollectionGallery(
         }
     }
     if (showOptions) RecoverySheet(onDismiss = { showOptions = false }) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = HubDimensions.PagePadding)) {
             RecoverySheetHeader("Вид коллекции", "Закрыть вид коллекции", { showOptions = false })
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                CollectionView.entries.forEach { option ->
-                    MediaControlIcon(option.icon, option.label, { view = option; showOptions = false },
-                        selected = option == view, caption = option.label)
-                }
-            }
-            Text("Сортировка", Modifier.padding(top = 10.dp), fontWeight = FontWeight.SemiBold)
-            Column(Modifier.selectableGroup()) {
-                CollectionSort.entries.forEach { option ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(option == sort, role = Role.RadioButton) {
-                        sort = option
-                        showOptions = false
-                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        RadioButton(option == sort, onClick = null)
-                        Text(option.label)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CollectionView.entries.forEach { option ->
+                        HubSelectionRow(option.label, option == view, onClick = { view = option; showOptions = false },
+                            leading = { Glyph(option.icon, HubPalette.Accent, 20.dp) })
                     }
                 }
+                Text("Сортировка", Modifier.padding(top = HubDimensions.ItemGap), style = HubType.CardTitle)
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CollectionSort.entries.forEach { option ->
+                        HubSelectionRow(option.label, option == sort, onClick = { sort = option; showOptions = false })
+                    }
+                }
+                Spacer(Modifier.height(HubDimensions.ItemGap))
             }
         }
     }

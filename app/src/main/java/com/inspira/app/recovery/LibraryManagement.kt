@@ -6,8 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -16,19 +18,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
+import java.util.Locale
 
 internal enum class LibraryManagement(val title: String) {
     Imports("История загрузок"),
@@ -38,13 +34,23 @@ internal enum class LibraryManagement(val title: String) {
 @Composable
 private fun LibraryManagementScreen(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().background(HubPalette.Background).navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            HubIcon("back", "Назад", onBack)
-            Text(title, Modifier.weight(1f).semantics { heading() }, color = HubPalette.Ink,
-                fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
-        }
+        HubPageHeader(title, Modifier.padding(horizontal = HubDimensions.ItemGap), back = onBack)
         content()
+    }
+}
+
+private sealed interface HistoryItem {
+    val key: String
+    val time: Long
+
+    data class Local(val job: ImportFileJob) : HistoryItem {
+        override val key = "local-${job.id}"
+        override val time = job.createdAt
+    }
+
+    data class Remote(val row: DownloadHistoryRow) : HistoryItem {
+        override val key = "${row.entry.id}:${row.event.id}"
+        override val time = row.event.at
     }
 }
 
@@ -60,6 +66,7 @@ internal fun DownloadHistoryScreen(
     onRetry: (String) -> Unit,
 ) {
     var queue by rememberSaveable { mutableStateOf(false) }
+    val historyList = rememberLazyListState()
     val fileJobs by store.fileJobs.collectAsState()
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -86,10 +93,20 @@ internal fun DownloadHistoryScreen(
             onSource = onSource, onCancel = onCancel, onStopFiles = ::stop)
         return
     }
-    val history by produceState<List<DownloadHistoryRow>?>(null, entries, store) {
-        value = withContext(Dispatchers.IO) { downloadHistoryRows(entries, store) }
+    var reload by remember { mutableIntStateOf(0) }
+    val history by produceState<Result<List<DownloadHistoryRow>>?>(null, entries, store, reload) {
+        value = withContext(Dispatchers.IO) {
+            try { Result.success(downloadHistoryRows(entries, store)) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Result.failure(e) }
+        }
     }
-    val date = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault()) }
+    val currentEntries = remember(entries) { entries.associateBy(LibraryEntry::id) }
+    val timeline = remember(history, fileJobs) {
+        (fileJobs.filterNot(ImportFileJob::pending).map(HistoryItem::Local) +
+            history?.getOrNull().orEmpty().map(HistoryItem::Remote)).sortedByDescending(HistoryItem::time)
+    }
+    val date = remember { DateTimeFormatter.ofPattern("d MMM uuuu · HH:mm", Locale.forLanguageTag("ru-RU")).withZone(ZoneId.systemDefault()) }
     LibraryManagementScreen(LibraryManagement.Imports.title, onBack) {
         OutlinedButton(onClick = { queue = true }, modifier = Modifier.align(Alignment.End)
             .padding(horizontal = 12.dp).heightIn(min = 48.dp).testTag("open-import-queue")) {
@@ -98,29 +115,54 @@ internal fun DownloadHistoryScreen(
             val count = pending.size + fileJobs.count(ImportFileJob::pending)
             Text(if (count == 0) "Очередь" else "Очередь · $count")
         }
-        when {
-            history == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            history.orEmpty().isEmpty() && fileJobs.none { !it.pending } -> Text("Здесь будут результаты загрузок", Modifier.padding(16.dp), color = HubPalette.Muted)
-        }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("import-history"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(fileJobs.filterNot(ImportFileJob::pending), key = { "local-${it.id}" }) { job ->
-                FileImportRow(job, onOpen, ::stop, ::retry)
-            }
-            items(history.orEmpty(), key = { "${it.entry.id}:${it.event.id}" }) { row ->
-                val asset = remember(row.entry, store) { downloadOpenableMedia(row.entry, store) }
-                val id = row.entry.id
-                val open = {
-                    val current = downloadOpenableMedia(row.entry, store)
-                    if (current == null) onOpen(id) else onOpenMedia(id, current.text("id"))
+        if (history == null) {
+            HubLoadingState("Открываем историю загрузок",
+                Modifier.fillMaxSize().testTag("import-history").padding(HubDimensions.PagePadding))
+        } else LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("import-history"), state = historyList,
+            contentPadding = PaddingValues(horizontal = HubDimensions.PagePadding, vertical = HubDimensions.ItemGap),
+            verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+            when {
+                history?.isFailure == true -> item("error") {
+                    HubScreenState("info", "Не удалось открыть историю", error = true,
+                        action = "Повторить", onAction = { reload++ })
                 }
-                val video = asset?.text("mimeType")?.startsWith("video/") == true
-                val label = if (asset == null) "Открыть материал" else if (video) "Смотреть видео" else "Открыть фото"
-                val time = row.event.at.takeIf { it > 0 }?.let { date.format(Instant.ofEpochMilli(it)) }
-                val details = listOfNotNull(time, downloadContentLabel(row.event.contents)).joinToString(" · ")
-                val retryable = !row.entry.needsImport && row.entry.state in setOf("PARTIAL", "FAILED", "ERROR", "CANCELLED")
-                DownloadRow(row.entry, row.event.outcome.label, details, label, open, asset?.let(store::localFile), video) {
-                    if (retryable) HubIcon("reset", "Повторить загрузку", { onRetry(id) })
+                timeline.isEmpty() -> item("empty") {
+                    HubScreenState("history", "Здесь будут результаты загрузок",
+                        detail = "Текущие операции доступны в очереди.")
+                }
+            }
+            items(timeline, key = HistoryItem::key) { event ->
+                when (event) {
+                    is HistoryItem.Local -> {
+                        val job = event.job
+                        FileImportRow(job, job.materialId?.let(currentEntries::get), onOpen, ::stop, ::retry,
+                            job.createdAt.takeIf { it > 0 }?.let { date.format(Instant.ofEpochMilli(it)) })
+                    }
+                    is HistoryItem.Remote -> {
+                        val row = event.row
+                        val asset = remember(row.entry, store) { downloadOpenableMedia(row.entry, store) }
+                        val id = row.entry.id
+                        val open = {
+                            val current = downloadOpenableMedia(row.entry, store)
+                            if (current == null) onOpen(id) else onOpenMedia(id, current.text("id"))
+                        }
+                        val video = asset?.text("mimeType")?.startsWith("video/") == true
+                        val label = if (asset == null) "Открыть материал" else if (video) "Смотреть видео" else "Открыть фото"
+                        val time = row.event.at.takeIf { it > 0 }?.let { date.format(Instant.ofEpochMilli(it)) }
+                        val details = listOfNotNull(time, downloadContentLabel(row.event.contents)).joinToString(" · ")
+                        val retryable = row.event.revision == row.entry.importRevision &&
+                            row.event.outcome != DownloadOutcome.Ready &&
+                            row.entry.state in setOf("PARTIAL", "FAILED", "ERROR", "CANCELLED")
+                        val status = when (row.event.outcome) {
+                            DownloadOutcome.Ready -> HubPalette.Success
+                            DownloadOutcome.Failed -> HubPalette.Danger
+                            else -> HubPalette.Muted
+                        }
+                        DownloadRow(row.entry, row.event.outcome.label, details, label, open,
+                            asset?.let(store::localFile), video, statusTint = status) {
+                            if (retryable) HubIcon("reset", "Повторить загрузку", { onRetry(id) })
+                        }
+                    }
                 }
             }
         }
@@ -138,14 +180,17 @@ private fun ActiveImportQueue(
     onStopFiles: (ImportFileJob) -> Unit,
 ) {
     LibraryManagementScreen("Очередь загрузок", onBack) {
-        if (entries.isEmpty() && fileJobs.isEmpty()) Text("Активных загрузок нет", Modifier.padding(16.dp), color = HubPalette.Muted)
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("import-queue"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(fileJobs, key = { "local-${it.id}" }) { job -> FileImportRow(job, onOpen, onStopFiles, {}) }
+            contentPadding = PaddingValues(horizontal = HubDimensions.PagePadding, vertical = HubDimensions.ItemGap),
+            verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+            if (entries.isEmpty() && fileJobs.isEmpty()) item("empty") {
+                HubScreenState("list", "Активных загрузок нет")
+            }
+            items(fileJobs, key = { "local-${it.id}" }) { job -> FileImportRow(job, null, onOpen, onStopFiles, {}) }
             items(entries, key = LibraryEntry::id) { entry ->
                 val status = if (entry.state == "PROCESSING") "Загружается" else "В очереди"
                 DownloadRow(entry, status, "", "Открыть материал", { onOpen(entry.id) }) {
-                    HubIcon("link", "Открыть источник", { onSource(entry.url) })
+                    if (entry.url.isNotBlank()) HubIcon("link", "Открыть источник", { onSource(entry.url) })
                     HubIcon("close", "Отменить загрузку", { onCancel(entry.id) })
                 }
             }
@@ -154,8 +199,8 @@ private fun ActiveImportQueue(
 }
 
 @Composable
-private fun FileImportRow(job: ImportFileJob, onOpen: (String) -> Unit, onStop: (ImportFileJob) -> Unit,
-    onRetry: (ImportFileJob) -> Unit) {
+private fun FileImportRow(job: ImportFileJob, material: LibraryEntry?, onOpen: (String) -> Unit, onStop: (ImportFileJob) -> Unit,
+    onRetry: (ImportFileJob) -> Unit, date: String? = null) {
     Surface(Modifier.fillMaxWidth().testTag("file-import-${job.id}"), shape = RoundedCornerShape(12.dp), color = HubPalette.Surface) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -163,12 +208,19 @@ private fun FileImportRow(job: ImportFileJob, onOpen: (String) -> Unit, onStop: 
             Column(Modifier.weight(1f)) {
                 Text(job.draft.name.ifBlank { "Файлы с устройства" }, style = HubType.CardTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val status = if (job.state == ImportFileState.COPYING) "${job.state.label} · ${job.copied}/${job.draft.uris.size}" else job.state.label
-                Text(job.error ?: status, style = HubType.Metadata,
-                    color = if (job.error == null) HubPalette.Muted else HubPalette.Danger)
+                Text(status, style = HubType.Metadata, color = when (job.state) {
+                    ImportFileState.READY -> HubPalette.Success
+                    ImportFileState.FAILED -> HubPalette.Danger
+                    else -> HubPalette.Muted
+                })
+                job.error?.takeIf { it != status }?.let { Text(it, style = HubType.Metadata, color = HubPalette.Danger) }
+                if (job.materialId != null && material == null) Text("Материал недоступен", style = HubType.Metadata,
+                    color = HubPalette.Muted)
+                if (date != null) Text(date, style = HubType.Metadata, color = HubPalette.Muted)
             }
             if (job.state == ImportFileState.FAILED) HubIcon("reset", "Повторить сохранение", { onRetry(job) })
             if (job.pending || job.state == ImportFileState.FAILED) HubIcon("close", "Отменить сохранение", { onStop(job) })
-            job.materialId?.let { id -> HubIcon("next", "Открыть материал", { onOpen(id) }) }
+            material?.let { HubIcon("next", "Открыть материал", { onOpen(it.id) }) }
         }
     }
 }
@@ -182,6 +234,7 @@ private fun DownloadRow(
     onOpen: () -> Unit,
     preview: java.io.File? = null,
     video: Boolean = false,
+    statusTint: androidx.compose.ui.graphics.Color = HubPalette.Muted,
     actions: @Composable RowScope.() -> Unit,
 ) {
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = HubPalette.Surface) {
@@ -195,11 +248,10 @@ private fun DownloadRow(
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(entry.readerTitle.ifBlank { entry.format }, color = HubPalette.Ink,
-                        fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("${entry.sourceLabel()} · $status", color = HubPalette.Muted, fontSize = 12.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (details.isNotBlank()) Text(details, color = HubPalette.Muted, fontSize = 11.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        style = HubType.CardTitle, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(entry.sourceLabel(), style = HubType.Metadata, color = HubPalette.Muted)
+                    Text(status, style = HubType.Metadata, color = statusTint)
+                    if (details.isNotBlank()) Text(details, color = HubPalette.Muted, style = HubType.Metadata)
                 }
                 Glyph("next", HubPalette.Muted, 15.dp)
             }
@@ -220,47 +272,86 @@ internal fun LibraryTrashScreen(
     result: Result<List<DeletedMaterial>>?,
     onBack: () -> Unit,
     onReload: () -> Unit,
-    onRestore: (Set<String>) -> Unit,
+    onRestore: (Set<String>) -> Int,
 ) {
     val entries = result?.getOrNull().orEmpty()
-    val format = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault()) }
-    LibraryManagementScreen(LibraryManagement.Trash.title, onBack) {
-        when {
-            result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            result.isFailure -> Column(Modifier.padding(16.dp)) {
-                Text("Не удалось открыть корзину", color = HubPalette.Ink)
-                TextButton(onClick = onReload) { Text("Повторить") }
+    val format = remember { DateTimeFormatter.ofPattern("d MMM uuuu · HH:mm", Locale.forLanguageTag("ru-RU")).withZone(ZoneId.systemDefault()) }
+    val scope = rememberCoroutineScope()
+    var confirmIds by remember { mutableStateOf(emptyList<String>()) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by rememberSaveable { mutableStateOf<String?>(null) }
+    var failure by rememberSaveable { mutableStateOf(false) }
+
+    fun restore(ids: Set<String>) {
+        if (busy) return
+        busy = true
+        notice = null
+        scope.launch {
+            try {
+                val restored = withContext(Dispatchers.IO) { onRestore(ids) }
+                failure = false
+                notice = if (restored == 0) "Выбранных материалов уже нет в корзине"
+                    else "Восстановлено: ${materialCount(restored)}"
+                onReload()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failure = true
+                notice = "Не удалось восстановить материалы"
+            } finally {
+                busy = false
             }
-            entries.isEmpty() -> Text("Корзина пуста", Modifier.padding(16.dp), color = HubPalette.Muted)
-            else -> {
-                if (entries.size > 1) TextButton(
-                    onClick = { onRestore(entries.mapTo(mutableSetOf()) { it.entry.id }) },
-                    modifier = Modifier.padding(horizontal = 8.dp).heightIn(min = 48.dp),
-                ) { Text("Восстановить все") }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("deleted-materials"),
-                    contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(entries, key = { it.entry.id }) { deleted ->
-                        ManagementCard(deleted.entry, "Удалён ${format.format(Instant.ofEpochMilli(deleted.deletedAt))}") {
-                            TextButton(onClick = { onRestore(setOf(deleted.entry.id)) },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("restore-${deleted.entry.id}")) {
-                                Text("Восстановить")
-                            }
-                        }
+        }
+    }
+
+    LibraryManagementScreen(LibraryManagement.Trash.title, onBack) {
+        notice?.let { text ->
+            HubScreenState(if (failure) "info" else "check", text,
+                Modifier.padding(horizontal = HubDimensions.PagePadding), error = failure)
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("deleted-materials"),
+            contentPadding = PaddingValues(horizontal = HubDimensions.PagePadding, vertical = HubDimensions.ItemGap),
+            verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+            when {
+                result == null -> item("loading") { HubLoadingState("Открываем корзину") }
+                result.isFailure -> item("error") { HubScreenState("info", "Не удалось открыть корзину", error = true,
+                    action = "Повторить", onAction = onReload) }
+                entries.isEmpty() -> item("empty") { HubScreenState("trash", "Корзина пуста") }
+            }
+            items(entries, key = { it.entry.id }) { deleted ->
+                ManagementCard(deleted.entry, "Удалён ${format.format(Instant.ofEpochMilli(deleted.deletedAt))}") {
+                    TextButton(onClick = { restore(setOf(deleted.entry.id)) }, enabled = !busy,
+                        modifier = Modifier.heightIn(min = HubDimensions.TouchTarget).testTag("restore-${deleted.entry.id}")) {
+                        Text("Восстановить")
                     }
                 }
             }
         }
+        if (entries.size > 1) {
+            HubPrimaryButton("Восстановить все", { confirmIds = entries.map { it.entry.id } }, busy = busy,
+                modifier = Modifier.padding(horizontal = HubDimensions.PagePadding, vertical = HubDimensions.ItemGap), glyph = "reset")
+        }
     }
+
+    if (confirmIds.isNotEmpty()) AlertDialog(onDismissRequest = { confirmIds = emptyList() },
+        title = { Text("Восстановить все материалы?") },
+        text = { Text("В библиотеку вернутся ${materialCount(confirmIds.size)}. Незавершённые загрузки могут возобновиться.") },
+        confirmButton = { TextButton(onClick = {
+            val ids = confirmIds.toSet()
+            confirmIds = emptyList()
+            restore(ids)
+        }) { Text("Восстановить") } },
+        dismissButton = { TextButton(onClick = { confirmIds = emptyList() }) { Text("Отмена") } })
 }
 
 @Composable
 private fun ManagementCard(entry: LibraryEntry, status: String, actions: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = HubPalette.Surface) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(HubDimensions.CardRadius), color = HubPalette.Surface) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(entry.readerTitle.ifBlank { entry.format }, color = HubPalette.Ink, fontSize = 16.sp,
-                lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            if (entry.url.isNotBlank()) Text(entry.sourceLabel(), color = HubPalette.Muted, fontSize = 13.sp)
-            Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = HubPalette.Muted, fontSize = 14.sp)
+            Text(entry.readerTitle.ifBlank { entry.format }, color = HubPalette.Ink, style = HubType.CardTitle,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (entry.url.isNotBlank()) Text(entry.sourceLabel(), color = HubPalette.Muted, style = HubType.Metadata)
+            Text(status, color = HubPalette.Muted, style = HubType.Metadata)
             actions()
         }
     }

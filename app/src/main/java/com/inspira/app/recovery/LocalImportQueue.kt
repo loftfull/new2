@@ -67,6 +67,7 @@ internal data class ImportFileJob(
     val materialId: String? = null,
     val error: String? = null,
     val copied: Int = 0,
+    val createdAt: Long = 0L,
 ) {
     val pending get() = state == ImportFileState.QUEUED || state == ImportFileState.COPYING
 }

@@ -57,6 +57,7 @@ internal fun glyphResource(kind: String, active: Boolean = false): Int = when (k
     "history" -> R.drawable.ic_fluent_history_24_regular
     "home" -> if (active) R.drawable.ic_fluent_home_24_filled else R.drawable.ic_fluent_home_24_regular
     "image" -> if (active) R.drawable.ic_fluent_image_24_filled else R.drawable.ic_fluent_image_24_regular
+    "info" -> R.drawable.ic_hub_info
     "library" -> R.drawable.ic_fluent_library_24_regular
     "link" -> if (active) R.drawable.ic_fluent_link_24_filled else R.drawable.ic_fluent_link_24_regular
     "list" -> if (active) R.drawable.ic_fluent_apps_list_detail_24_filled else R.drawable.ic_fluent_apps_list_detail_24_regular

@@ -1408,11 +1408,11 @@ internal class LibraryStore(
     private fun readFileJob(cursor: android.database.Cursor) = ImportFileJob(
         cursor.getString(0), ImportFileDraft.decode(JSONObject(cursor.getString(3))),
         ImportFileState.valueOf(cursor.getString(2)), cursor.getLong(1),
-        cursor.getString(4), cursor.getString(5), cursor.getInt(6),
+        cursor.getString(4), cursor.getString(5), cursor.getInt(6), cursor.getLong(7),
     )
 
     @Synchronized fun refreshFileJobs(): List<ImportFileJob> {
-        val jobs = readableDatabase.rawQuery("SELECT id,revision,state,draft,material_id,error,copied FROM local_import_jobs ORDER BY created_at DESC,rowid DESC", null)
+        val jobs = readableDatabase.rawQuery("SELECT id,revision,state,draft,material_id,error,copied,created_at FROM local_import_jobs ORDER BY created_at DESC,rowid DESC", null)
             .use { cursor -> buildList { while (cursor.moveToNext()) add(readFileJob(cursor)) } }
         mutableFileJobs.value = jobs
         return jobs
@@ -1423,19 +1423,19 @@ internal class LibraryStore(
             .use { cursor -> buildList { while (cursor.moveToNext()) add(LibraryEntry(JSONObject(cursor.getString(0)))) } }
 
     @Synchronized fun getFileJob(id: String): ImportFileJob? =
-        readableDatabase.rawQuery("SELECT id,revision,state,draft,material_id,error,copied FROM local_import_jobs WHERE id=?", arrayOf(id))
+        readableDatabase.rawQuery("SELECT id,revision,state,draft,material_id,error,copied,created_at FROM local_import_jobs WHERE id=?", arrayOf(id))
             .use { cursor -> if (cursor.moveToFirst()) readFileJob(cursor) else null }
 
     @Synchronized fun putFileJob(draft: ImportFileDraft): ImportFileJob {
         require(draft.uris.size in 1..40 && draft.uris.distinct().size == draft.uris.size)
         require(draft.uris.all { android.net.Uri.parse(it).scheme == "content" } && draft.ownedGrants.all { it in draft.uris })
-        val job = ImportFileJob(draft = draft)
+        val job = ImportFileJob(draft = draft, createdAt = System.currentTimeMillis())
         writableDatabase.insertOrThrow("local_import_jobs", null, ContentValues().apply {
             put("id", job.id)
             put("revision", job.revision)
             put("state", job.state.name)
             put("draft", draft.encode().toString())
-            put("created_at", System.currentTimeMillis())
+            put("created_at", job.createdAt)
         })
         refreshFileJobs()
         return job

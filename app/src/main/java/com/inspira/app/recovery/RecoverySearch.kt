@@ -161,17 +161,19 @@ internal fun LibrarySearchSheet(
     val list = rememberLazyListState()
     val searchKey = listOf(query, format.orEmpty(), restricted.toString()).joinToString("\n")
     var settledSearch by rememberSaveable { mutableStateOf(searchKey) }
+    val restoredKey = remember { searchKey.takeIf { resumeResults && list.firstVisibleItemIndex > 0 } }
+    val restoringScroll = restoredKey == searchKey
     val allowedIds = remember(entries, restricted, currentScope, format) {
         val scope = currentScope?.materialIds?.takeIf { restricted }
         if (format == null) scope else entries.asSequence()
-            .filter { (scope == null || it.id in scope) && it.format == format }.map(LibraryEntry::id).toSet()
+            .filter { (scope == null || it.id in scope) && it.filterFormat() == format }.map(LibraryEntry::id).toSet()
     }
     val result = key(query, allowedIds, retry, aliases) {
         produceState<SearchResults?>(null, query, entries, allowedIds) {
             if (query.isBlank()) return@produceState
             delay(120)
             try {
-                if (!resumeResults || list.firstVisibleItemIndex == 0) {
+                if (!restoringScroll) {
                     val titles = try {
                         withContext(Dispatchers.IO) { store.rankedTitlePreview(query, allowedIds, limit = 24) { ensureActive() } }
                     } catch (e: CancellationException) {
@@ -215,7 +217,7 @@ internal fun LibrarySearchSheet(
         decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(HubPalette.Background).safeDrawingPadding()
             .imePadding().padding(horizontal = 16.dp).testTag("library-search-screen")) {
-            RecoverySheetHeader("Поиск", "Закрыть поиск", onClose)
+            HubPageHeader("Поиск") { HubIcon("close", "Закрыть поиск", onClose) }
             HubSearchField(draft, { draft = it.take(256) }, "Название, текст, заметка, теги",
                 modifier = Modifier.focusRequester(focus).testTag("library-search"),
                 onSearch = { rememberQuery(); focusManager.clearFocus() })
@@ -232,8 +234,7 @@ internal fun LibrarySearchSheet(
                         changeScope { formatMenu = true }
                     }
                     DropdownMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
-                        listOf(null, "Статья", "Видео", "Фото", "Карусель", "Документ", "Скан", "Текст", "Ссылка")
-                            .forEach { option ->
+                        (listOf(null) + materialFormats + "Текст").forEach { option ->
                                 DropdownMenuItem(text = { Text(option ?: "Любой формат") },
                                     leadingIcon = { Glyph(filterChoiceIcons[option] ?: "stack", HubPalette.Accent, 18.dp) }, onClick = {
                                     format = option
@@ -243,31 +244,35 @@ internal fun LibrarySearchSheet(
                     }
                 }
             }
-            InstagramSearchOptions(query, onImportUrl = onImportUrl?.let { open -> { url -> rememberQuery(); open(url) } },
-                onExpand = { focusManager.clearFocus() })
-            if (query.isNotBlank() && result != null) {
+            if (query.isNotBlank() && result != null && (!result.failed || materials.isNotEmpty())) {
                 val status = when {
                     result.failed -> if (materials.isEmpty()) "Не удалось выполнить поиск" else "Не удалось загрузить все совпадения"
                     result.complete -> materialCount(result.hits.size)
                     else -> "Проверяем остальные совпадения…"
                 }
                 Text(status, Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    color = HubPalette.Muted, fontSize = 12.sp)
-                if (result.failed) TextButton(onClick = { retry++ }) { Text("Повторить поиск") }
+                    color = HubPalette.Muted, style = HubType.Metadata)
+                if (result.failed && materials.isNotEmpty()) TextButton(onClick = { retry++ }) { Text("Повторить поиск") }
                 if (!result.complete && !result.failed) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list,
+            if (restoringScroll && result == null && query.isNotBlank()) {
+                HubLoadingState("Ищем в библиотеке", Modifier.weight(1f))
+            } else LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list,
                 contentPadding = PaddingValues(bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (query.isNotBlank() && instagramSearchActions(query).isNotEmpty()) item(key = "instagram-options") {
+                    InstagramSearchOptions(query, onImportUrl = onImportUrl?.let { open -> { url -> rememberQuery(); open(url) } },
+                        onExpand = { focusManager.clearFocus() })
+                }
                 if (query.isBlank() && recent.isNotEmpty()) {
                     item(key = "recent-label") {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Недавние запросы", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = HubPalette.Ink)
+                            Text("Недавние запросы", Modifier.weight(1f), style = HubType.CardTitle, color = HubPalette.Ink)
                             TextButton(onClick = { history?.clear(); recent = emptyList() }) { Text("Очистить историю") }
                         }
                     }
                     items(recent, key = { "query:$it" }) { value ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
+                        Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).clickable {
                             rememberQuery(value)
                             draft = value
                             focusManager.clearFocus()
@@ -278,18 +283,20 @@ internal fun LibrarySearchSheet(
                     }
                 }
                 when {
-                    result?.failed == true && materials.isEmpty() -> Unit
-                    query.isNotBlank() && hits == null -> item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    result?.failed == true && materials.isEmpty() -> item(key = "error") {
+                        HubScreenState("info", "Не удалось выполнить поиск", error = true,
+                            action = "Повторить поиск", onAction = { retry++ })
+                    }
+                    query.isNotBlank() && hits == null -> item(key = "loading") { HubLoadingState("Ищем в библиотеке") }
                     materials.isEmpty() -> item(key = "empty") {
-                        Text(if (query.isBlank()) "Нет материалов для просмотра" else "Ничего не найдено",
-                            color = HubPalette.Muted)
-                        if (format != null || restricted) TextButton(onClick = { format = null; restricted = false }) {
-                            Text("Сбросить фильтры")
-                        }
+                        val filtered = format != null || restricted
+                        HubScreenState("search", if (query.isBlank()) "Нет материалов для просмотра" else "Ничего не найдено",
+                            action = "Сбросить фильтры".takeIf { filtered },
+                            onAction = { format = null; restricted = false })
                     }
                     else -> {
                         if (query.isBlank()) item(key = "materials-label") {
-                            Text("Недавно сохранённые", fontSize = 14.sp, color = HubPalette.Ink, fontWeight = FontWeight.SemiBold)
+                            Text("Недавно сохранённые", style = HubType.CardTitle, color = HubPalette.Ink)
                         }
                         items(materials, key = { "material:${it.id}" }) { entry ->
                             val hit = matched[entry.id]
@@ -304,7 +311,7 @@ internal fun LibrarySearchSheet(
                     }
                 }
             }
-            if (query.isNotBlank() && result?.complete == true && !hits.isNullOrEmpty() && allowedIds == null) {
+            if (query.isNotBlank() && result?.complete == true && materials.any { !it.collectionOnly } && allowedIds == null) {
                 OutlinedButton(onClick = { rememberQuery(); onApply(query) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(bottom = 4.dp)) { Text("Показать в каталоге") }
             }
@@ -360,7 +367,7 @@ private fun InstagramSearchOptions(query: String, onImportUrl: ((String) -> Unit
                         InstagramSearchKind.HASHTAG -> "Хэштег #${action.term} · Instagram"
                         InstagramSearchKind.PUBLIC_INDEX -> "Точная фраза · Google"
                         InstagramSearchKind.PUBLICATION -> "Открыть публикацию в Instagram"
-                    }, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }, style = HubType.Body)
                 }
             }
             error?.let { Text(it, color = HubPalette.Danger, fontSize = 12.sp) }

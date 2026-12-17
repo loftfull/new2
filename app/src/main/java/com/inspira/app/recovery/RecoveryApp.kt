@@ -347,8 +347,9 @@ private fun RecoveryLibrary(
             loading = false
         }
     }
-    val filterScope = remember(catalogEntries, selectedSources, topic, normalizedQuery, matches, favoritesOnly) {
-        catalogEntries.filter { entry ->
+    val displayedEntries = if (favoritesOnly) all else catalogEntries
+    val filterScope = remember(displayedEntries, selectedSources, topic, normalizedQuery, matches, favoritesOnly) {
+        displayedEntries.filter { entry ->
             matchesSelectedCatalogSources(entry, selectedSources) &&
                 (topic == null || entry.topic == topic) &&
                 (normalizedQuery.isEmpty() || matches?.contains(entry.id) == true) &&
@@ -836,7 +837,7 @@ private fun RecoveryLibrary(
                                     value = withContext(Dispatchers.IO) { runCatching { store.deletedEntries() } }
                                 }
                                 LibraryTrashScreen(deleted, onBack = { management = null }, onReload = { trashReload++ },
-                                    onRestore = { ids -> task { store.restoreDeleted(ids); null } })
+                                    onRestore = store::restoreDeleted)
                             } else if (collection != null && collectionAnalysis == collection) {
                                 val scopeEntries = remember(collectionEntries, collectionChildren, materialById, analysisIncludesChildren) {
                                     if (analysisIncludesChildren) combinedCollectionEntries(collectionEntries,

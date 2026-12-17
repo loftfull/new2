@@ -46,9 +46,8 @@ import kotlinx.coroutines.withContext
     onSettings: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().testTag("collection-board")) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onSettings != null) HubIcon("menu", "Настройки и архивы", onSettings)
-            Text("Мои коллекции", Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        HubPageHeader("Мои коллекции", Modifier.padding(start = HubDimensions.PagePadding, end = 12.dp),
+            leading = onSettings?.let { open -> { HubIcon("menu", "Настройки и архивы", open) } }) {
             if (LocalDensity.current.fontScale >= 1.5f) HubIcon("add", "Создать коллекцию", onCreate)
             else FilledTonalButton(onClick = onCreate, modifier = Modifier.heightIn(min = 48.dp)
                 .semantics { contentDescription = "Создать коллекцию" }, contentPadding = PaddingValues(horizontal = 12.dp)) {
@@ -65,8 +64,9 @@ import kotlinx.coroutines.withContext
             Text("Избранное", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
             Text(materialCount(favoriteCount), color = HubPalette.Muted, fontSize = 12.sp)
         }
-        if (collections.isEmpty()) Text("Создайте коллекцию для материалов по одной теме.",
-            Modifier.padding(16.dp), color = HubPalette.Muted)
+        if (collections.isEmpty()) HubScreenState("folder", "У вас пока нет коллекций",
+            Modifier.padding(horizontal = HubDimensions.PagePadding, vertical = HubDimensions.ItemGap),
+            detail = "Создайте коллекцию, чтобы собрать связанные материалы.")
         else LazyVerticalGrid(
             if (LocalDensity.current.fontScale >= 1.5f) GridCells.Fixed(1) else GridCells.Adaptive(152.dp),
             contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),

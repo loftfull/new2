@@ -168,6 +168,31 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("unified-catalog").assertIsDisplayed()
     }
 
+    @Test fun bulkTrashRestoreConfirmsTheSnapshotAndShowsTheRestoredCount() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        LibraryStore(context, projectId = "trash-ui-test").use { store ->
+            val a = store.saveSharedContent("Первый удалённый", JSONArray())
+            val b = store.saveSharedContent("Второй удалённый", JSONArray())
+            store.setDeleted(a, true)
+            store.setDeleted(b, true)
+            var shown by mutableStateOf(Result.success(store.deletedEntries()))
+            compose.setContent { RecoveryTheme {
+                LibraryTrashScreen(shown, {}, { shown = Result.success(store.deletedEntries()) }, store::restoreDeleted)
+            } }
+            compose.onNodeWithText("Восстановить все").performClick()
+            compose.onNodeWithText("Восстановить все материалы?").assertIsDisplayed()
+            compose.onNodeWithText("Отмена").performClick()
+            assertEquals(2, store.deletedEntries().size)
+            compose.onNodeWithText("Восстановить все").performClick()
+            compose.onNodeWithText("Восстановить все материалы?").assertIsDisplayed()
+            compose.onNode(hasText("Восстановить") and hasAnyAncestor(isDialog())).performClick()
+            compose.waitUntil(10_000) { store.deletedEntries().isEmpty() }
+            compose.onNodeWithText("Восстановлено: 2 материала").assertIsDisplayed()
+            compose.onNodeWithText("Корзина пуста").assertIsDisplayed()
+            compose.onRoot().captureRoboImage("recovery-trash-restored.png")
+        }
+    }
+
     @Test fun downloadHistoryOpensSavedPhotoDirectlyAndReturnsToHistory() {
         val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
         val id = store.saveUrl("https://example.org/history-photo")

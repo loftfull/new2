@@ -64,6 +64,26 @@ class SearchScreenRuntimeTest {
         }
     }
 
+    @Test fun searchingReelsKeepsPosterOnlyResultsAndExcludesOtherVideo() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(context).use { store ->
+            val reel = store.saveUrl("https://www.instagram.com/reel/MatchingReel/")
+            val video = store.saveUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            store.edit(reel) { it.put("title", "Урок монтажа для Reels") }
+            store.edit(video) { it.put("title", "Урок монтажа для YouTube") }
+            compose.setContent { RecoveryTheme {
+                LibrarySearchSheet("урок монтажа", true, store.entries.value, store, {}, {}, { _, _ -> })
+            } }
+            compose.onNodeWithText("Формат").performClick()
+            compose.onNodeWithText("Reels").performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("1 материал").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("search-hit-$reel").assertExists()
+            compose.onNodeWithTag("search-hit-$video").assertDoesNotExist()
+        }
+    }
+
     @Test fun historyIsBoundedAndIndependentPerProject() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val home = SearchHistory(context.getSharedPreferences("search-unit-home", 0))
