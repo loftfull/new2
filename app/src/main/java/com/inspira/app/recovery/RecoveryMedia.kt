@@ -1019,6 +1019,7 @@ internal fun LibraryStore.playableLocalMedia(asset: JSONObject): File? =
     initialPlayback: VideoPlayback? = null,
     onPlaybackReturn: ((JSONObject, VideoPlayback) -> Unit)? = null,
     resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
+    exportSnackbar: SnackbarHostState? = null,
 ) {
     val assets = remember(entry, requestedId, store) {
         val visible = galleryAssets(entry, requestedId).filter { store.playableLocalMedia(it) != null }
@@ -1296,6 +1297,9 @@ internal fun LibraryStore.playableLocalMedia(asset: JSONObject): File? =
                         }
                     }
                 }
+            }
+            if (exportSnackbar != null) {
+                SnackbarHost(exportSnackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
             }
         }
     }

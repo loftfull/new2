@@ -939,7 +939,8 @@ internal fun LinkInput(
                 { HubIcon("close", "Очистить ссылку", { onChange("") }, enabled = enabled) }
             },
             textStyle = HubType.Body.copy(fontSize = 14.sp), isError = invalid,
-            shape = RoundedCornerShape(HubDimensions.FieldRadius), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            singleLine = true, shape = RoundedCornerShape(HubDimensions.FieldRadius),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         TextButton(onClick = if (value.isEmpty()) onPaste else onCopy, enabled = enabled,
             modifier = Modifier.align(Alignment.End).heightIn(min = HubDimensions.TouchTarget)) {

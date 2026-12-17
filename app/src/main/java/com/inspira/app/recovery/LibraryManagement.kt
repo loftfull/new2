@@ -28,8 +28,12 @@ import java.util.Locale
 
 internal enum class LibraryManagement(val title: String) {
     Imports("История загрузок"),
+    ImportQueue("Очередь загрузок"),
     Trash("Корзина"),
 }
+
+internal fun List<LibraryEntry>.pendingPublicationImports(): List<LibraryEntry> =
+    filter { !it.collectionOnly && it.needsImport }
 
 @Composable
 private fun LibraryManagementScreen(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -64,8 +68,9 @@ internal fun DownloadHistoryScreen(
     onSource: (String) -> Unit,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
+    queue: Boolean,
+    onQueueChange: (Boolean) -> Unit,
 ) {
-    var queue by rememberSaveable { mutableStateOf(false) }
     val historyList = rememberLazyListState()
     val fileJobs by store.fileJobs.collectAsState()
     val scope = rememberCoroutineScope()
@@ -86,10 +91,10 @@ internal fun DownloadHistoryScreen(
             }
         }
     }
-    val pending = remember(entries) { entries.filter { !it.collectionOnly && it.needsImport } }
-    BackHandler(queue) { queue = false }
+    val pending = remember(entries) { entries.pendingPublicationImports() }
+    BackHandler(queue) { onQueueChange(false) }
     if (queue) {
-        ActiveImportQueue(pending, fileJobs.filter { it.pending }, onBack = { queue = false }, onOpen = onOpen,
+        ActiveImportQueue(pending, fileJobs.filter { it.pending }, onBack = { onQueueChange(false) }, onOpen = onOpen,
             onSource = onSource, onCancel = onCancel, onStopFiles = ::stop)
         return
     }
@@ -108,7 +113,7 @@ internal fun DownloadHistoryScreen(
     }
     val date = remember { DateTimeFormatter.ofPattern("d MMM uuuu · HH:mm", Locale.forLanguageTag("ru-RU")).withZone(ZoneId.systemDefault()) }
     LibraryManagementScreen(LibraryManagement.Imports.title, onBack) {
-        OutlinedButton(onClick = { queue = true }, modifier = Modifier.align(Alignment.End)
+        OutlinedButton(onClick = { onQueueChange(true) }, modifier = Modifier.align(Alignment.End)
             .padding(horizontal = 12.dp).heightIn(min = 48.dp).testTag("open-import-queue")) {
             Glyph("list", HubPalette.Accent, 16.dp)
             Spacer(Modifier.width(6.dp))
@@ -179,7 +184,7 @@ private fun ActiveImportQueue(
     onCancel: (String) -> Unit,
     onStopFiles: (ImportFileJob) -> Unit,
 ) {
-    LibraryManagementScreen("Очередь загрузок", onBack) {
+    LibraryManagementScreen(LibraryManagement.ImportQueue.title, onBack) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("import-queue"),
             contentPadding = PaddingValues(horizontal = HubDimensions.PagePadding, vertical = HubDimensions.ItemGap),
             verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {

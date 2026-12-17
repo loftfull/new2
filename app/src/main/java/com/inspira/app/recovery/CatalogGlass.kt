@@ -120,18 +120,27 @@ internal fun CatalogMoreMenu(
 }
 
 @Composable
-internal fun CatalogLayoutBar(columns: Int, feedView: Boolean, onLayoutSelect: (Int, Boolean) -> Unit) {
+internal fun CatalogLayoutBar(columns: Int, feedView: Boolean, compact: Boolean, singleColumn: Boolean, onChooseLayout: () -> Unit,
+    onLayoutSelect: (Int, Boolean) -> Unit) {
+    val options = listOf("Автоматически" to "stack", "В строку" to "list", "2 столбца" to "grid2",
+        "3 столбца" to "grid3", "Лента" to "feed")
+    val activeIndex = if (feedView) options.lastIndex else columns.coerceIn(0, 3)
+    if (compact) {
+        val (label, icon) = options[activeIndex]
+        val description = if (singleColumn && !feedView && columns != 1) "Вид каталога: один столбец при крупном шрифте"
+            else "Вид каталога: $label"
+        CatalogBareIcon(if (singleColumn && !feedView) "list" else icon, description,
+            tag = "catalog-layout-trigger", onClick = onChooseLayout)
+        return
+    }
     Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-        val options = listOf("Лента" to "feed", "В строку" to "list", "2 столбца" to "grid2", "3 столбца" to "grid3")
-        options.forEachIndexed { index, (label, icon) ->
-            val active = if (feedView) index == 0 else columns != AutomaticCatalogColumns && index == columns
-            CatalogBareIcon(icon, label, active, width = 34.dp, height = 40.dp, glyphSize = 17.dp, tag = "catalog-mode-$index") {
-                onLayoutSelect(index.coerceAtLeast(1), index == 0)
+        for (index in listOf(4, 1, 2, 3, 0)) {
+            val (label, icon) = options[index]
+            val feed = index == options.lastIndex
+            val tag = if (index == AutomaticCatalogColumns) "catalog-mode-auto" else "catalog-mode-${if (feed) 0 else index}"
+            CatalogBareIcon(icon, label, index == activeIndex, tag = tag) {
+                onLayoutSelect(if (feed) columns else index, feed)
             }
-        }
-        CatalogBareIcon("stack", "Автоматически", active = !feedView && columns == AutomaticCatalogColumns,
-            width = 34.dp, height = 40.dp, glyphSize = 17.dp, tag = "catalog-mode-auto") {
-            onLayoutSelect(AutomaticCatalogColumns, false)
         }
     }
 }

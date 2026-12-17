@@ -480,53 +480,61 @@ private fun AiCenterWorkspace(
         val language = speechLanguage
         val installed = localSpeechModelInstalled(app, language)
         RecoverySheet(onDismiss = { if (!busy) speechOptions = false }, busy = busy) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
                 RecoverySheetHeader("Распознавание речи", "Закрыть распознавание", { speechOptions = false }, busy)
-                Text("Первые 3 минуты видео. Распознавание выполняется на устройстве.", color = HubPalette.Muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (option in LocalSpeechLanguage.entries) {
-                        FilterChip(selected = option == language, enabled = !busy,
-                            onClick = { speechLanguage = option }, label = { Text(option.label) })
+                Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Первые 3 минуты видео. Распознавание выполняется на устройстве.", color = HubPalette.Muted)
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (option in LocalSpeechLanguage.entries) {
+                            FilterChip(selected = option == language, enabled = !busy,
+                                onClick = { speechLanguage = option }, label = { Text(option.label) })
+                        }
                     }
+                    if (!installed) Text("Для первого запуска нужна модель языка · ${language.bytes / 1_000_000} МБ",
+                        fontSize = 13.sp, color = HubPalette.Muted)
+                    val automatic = speechAuto == language.name
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Switch(checked = automatic, enabled = !busy && (installed || automatic), onCheckedChange = { enable ->
+                            speechAuto = language.name.takeIf { enable }
+                            speechPrefs.edit().putString("instagram-speech-language", speechAuto).apply()
+                        }, modifier = Modifier.testTag("auto-instagram-speech"))
+                        Text(if (installed || automatic) "Автоматически уточнять темы Instagram"
+                            else "Автоклассификация станет доступна после установки модели", fontSize = 13.sp)
+                    }
+                    if (installed || automatic) Text("При загрузке видео без темы анализируются первые 45 секунд. Аудио остаётся на устройстве. Текст этой проверки не сохраняется.",
+                        fontSize = 13.sp, color = HubPalette.Muted)
+                    error?.let { Text(it, color = HubPalette.Danger) }
                 }
-                if (!installed) Text("Для первого запуска нужна модель языка · ${language.bytes / 1_000_000} МБ",
-                    fontSize = 13.sp, color = HubPalette.Muted)
-                val automatic = speechAuto == language.name
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Switch(checked = automatic, enabled = !busy && (installed || automatic), onCheckedChange = { enable ->
-                        speechAuto = language.name.takeIf { enable }
-                        speechPrefs.edit().putString("instagram-speech-language", speechAuto).apply()
-                    }, modifier = Modifier.testTag("auto-instagram-speech"))
-                    Text(if (installed || automatic) "Автоматически уточнять темы Instagram"
-                        else "Автоклассификация станет доступна после установки модели", fontSize = 13.sp)
-                }
-                if (installed || automatic) Text("При загрузке видео без темы анализируются первые 45 секунд. Аудио остаётся на устройстве. Текст этой проверки не сохраняется.",
-                    fontSize = 13.sp, color = HubPalette.Muted)
-                error?.let { Text(it, color = HubPalette.Danger) }
                 if (busy) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(action, color = HubPalette.Muted)
-                    TextButton(onClick = { operation?.cancel() }) { Text("Отмена") }
-                }
-                Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-                    perform(if (installed) "Распознаём речь" else "Загружаем модель речи") {
-                        if (!installed) installLocalSpeechModel(app, language)
-                        action = "Распознаём речь"
-                        val file = withContext(Dispatchers.IO) { store.usableVideoFile(video, verifySha256 = true) }
-                            ?: error("Файл видео недоступен или повреждён")
-                        val result = try {
-                            transcribeLocalVideo(app, file, language)
-                        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-                            error("Распознавание заняло слишком много времени")
-                        } catch (_: LinkageError) {
-                            error("Распознавание речи недоступно на этом устройстве")
-                        }
-                        workspace.transcripts[transcriptKey] = result.asWebVtt()
-                        speechOptions = false
-                        addTranscript = true
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(action, Modifier.weight(1f), color = HubPalette.Muted)
+                        TextButton(onClick = { operation?.cancel() }) { Text("Отмена") }
                     }
-                }) { Text(if (installed) "Распознать" else "Скачать модель и распознать") }
+                } else {
+                    Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
+                        perform(if (installed) "Распознаём речь" else "Загружаем модель речи") {
+                            if (!installed) installLocalSpeechModel(app, language)
+                            action = "Распознаём речь"
+                            val file = withContext(Dispatchers.IO) { store.usableVideoFile(video, verifySha256 = true) }
+                                ?: error("Файл видео недоступен или повреждён")
+                            val result = try {
+                                transcribeLocalVideo(app, file, language)
+                            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                                error("Распознавание заняло слишком много времени")
+                            } catch (_: LinkageError) {
+                                error("Распознавание речи недоступно на этом устройстве")
+                            }
+                            workspace.transcripts[transcriptKey] = result.asWebVtt()
+                            speechOptions = false
+                            addTranscript = true
+                        }
+                    }) { Text(if (installed) "Распознать" else "Скачать модель и распознать") }
+                }
                 Spacer(Modifier.height(8.dp))
             }
         }

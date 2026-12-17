@@ -60,7 +60,11 @@ class CatalogGesturesDeviceTest {
 
     @Test fun pinchChangesOneStepInEachDirectionWithoutLosingTheVisibleMaterial() {
         start()
-        compose.onNodeWithTag("catalog-mode-0").performClick()
+        val compact = compose.onAllNodesWithTag("catalog-layout-trigger").fetchSemanticsNodes().isNotEmpty()
+        if (compact) {
+            compose.onNodeWithTag("catalog-layout-trigger").performClick()
+            compose.onNodeWithText("Лента новостей").performClick()
+        } else compose.onNodeWithTag("catalog-mode-0").performClick()
         val grid = compose.onNodeWithTag("material-grid")
         val key = "catalog-gesture-12"
         grid.performScrollToKey(key)
@@ -69,14 +73,16 @@ class CatalogGesturesDeviceTest {
             val fixed = center + Offset(0f, height * .25f)
             pinch(center - Offset(0f, height * .17f), center + Offset(0f, height * .12f), fixed, fixed)
         }
-        compose.onNodeWithTag("catalog-mode-2").assertIsSelected()
+        if (compact) compose.onNodeWithContentDescription("Вид каталога: 2 столбца").assertIsDisplayed()
+        else compose.onNodeWithTag("catalog-mode-2").assertIsSelected()
         card.assertIsDisplayed()
         compose.onNodeWithTag("material-catalog-gesture-0").assertIsNotDisplayed()
         card.performTouchInput {
             pinch(center - Offset(width * .15f, 0f), center - Offset(width * .34f, 0f),
                 center + Offset(width * .15f, 0f), center + Offset(width * .34f, 0f))
         }
-        compose.onNodeWithTag("catalog-mode-0").assertIsSelected()
+        if (compact) compose.onNodeWithContentDescription("Вид каталога: Лента").assertIsDisplayed()
+        else compose.onNodeWithTag("catalog-mode-0").assertIsSelected()
         card.assertIsDisplayed().performTouchInput { click() }
         compose.onNodeWithText("Материал").assertExists()
     }

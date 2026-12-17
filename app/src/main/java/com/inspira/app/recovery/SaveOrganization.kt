@@ -162,6 +162,7 @@ internal fun MaterialTopicSheet(
     onClose: () -> Unit,
     savedTopics: List<String> = emptyList(),
     editTitle: Boolean = false,
+    error: String? = null,
     onSave: (String?, MaterialOrganizationEdit?) -> Unit,
 ) {
     val raw = entry.json.text("topic")
@@ -197,6 +198,7 @@ internal fun MaterialTopicSheet(
             }
             if (effectiveTopic != null) TopicSectionChoices(entries, effectiveTopic, section, !busy) { section = it }
         }
+        error?.let { Text(it, color = HubPalette.Danger, style = HubType.Metadata) }
         HubPrimaryButton(if (editTitle) "Сохранить" else "Сохранить тему",
             enabled = changedTitle?.isBlank() != true && (changedTitle != null || organizationChanged),
             busy = busy, modifier = Modifier.testTag("material-topic-save"), onClick = {

@@ -523,8 +523,15 @@ internal class LibraryStore(
         })
     }
 
-    @Synchronized fun edit(id: String, block: (JSONObject) -> Unit) {
-        val e = find(id) ?: return
+    fun edit(id: String, block: (JSONObject) -> Unit) {
+        edit(id, requirePresent = false, block = block)
+    }
+
+    @Synchronized fun edit(id: String, requirePresent: Boolean, block: (JSONObject) -> Unit) {
+        val e = find(id) ?: run {
+            check(!requirePresent) { "Материал больше недоступен" }
+            return
+        }
         val oldTopic = e.topic
         val oldSection = e.topicSection
         block(e.json)

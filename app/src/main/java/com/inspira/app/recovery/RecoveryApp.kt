@@ -38,8 +38,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -97,6 +99,10 @@ private fun RecoveryLibrary(
     val context = LocalContext.current
     val store = remember(context, project.id) { LibraryStore.get(context, project.id) }
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
+    val fileJobs by store.fileJobs.collectAsState()
+    val pendingImportCount = remember(all, fileJobs) {
+        all.pendingPublicationImports().size + fileJobs.count(ImportFileJob::pending)
+    }
     val tagAliases by store.tagAliases.collectAsState()
     val hiddenLegacyTags by store.hiddenLegacyTagKeys.collectAsState()
     val relatedIndex by produceState<RelatedMaterials?>(null, all, tagAliases, hiddenLegacyTags) {
@@ -104,7 +110,7 @@ private fun RecoveryLibrary(
     }
     val prefs = remember(context, project.id) { topicCatalogPreferences(context, project.id) }
     val aiChatSession = rememberRecoveryAiChatSession(project.id)
-    var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
+    var loading by remember{mutableStateOf(true)}
     var nav by rememberSaveable{mutableStateOf("Библиотека")};var selected by rememberSaveable{mutableStateOf<String?>(null)}
     var detailIds by rememberSaveable{mutableStateOf(listOf<String>())}
     var readerHistory by rememberSaveable { mutableStateOf(arrayListOf<ReaderReturn>()) }
@@ -157,6 +163,7 @@ private fun RecoveryLibrary(
     var editId by rememberSaveable{mutableStateOf<String?>(null)}
     var quickEditId by rememberSaveable { mutableStateOf<String?>(null) }
     var savingQuickEdit by remember { mutableStateOf(false) }
+    var shareError by rememberSaveable { mutableStateOf(false) }
     var collectionItem by rememberSaveable { mutableStateOf<String?>(null) }
     var createCollection by rememberSaveable { mutableStateOf(false) }
     var collectionParent by rememberSaveable { mutableStateOf<String?>(null) }
@@ -246,6 +253,9 @@ private fun RecoveryLibrary(
         "Не удалось загрузить результаты"
     } else null
     val snackbar=remember{SnackbarHostState()}
+    fun postNotice(text: String) {
+        scope.launch { snackbar.showSnackbar(text, withDismissAction = true, duration = SnackbarDuration.Long) }
+    }
     val stateHolder=rememberSaveableStateHolder()
     val coverPreview = remember { CatalogCoverPreview() }
     var catalogBottomPadding by remember { mutableStateOf(0.dp) }
@@ -367,7 +377,19 @@ private fun RecoveryLibrary(
         detailIds = listOf(id)
         selected = id
     }
-    fun task(onSuccess:()->Unit={},block:suspend()->String?) {scope.launch { try { val result=withContext(Dispatchers.IO){block()};onSuccess();if(result!=null)message=result }catch(e:CancellationException){throw e}catch(e:Exception){message=e.message?.take(250)?:"Операция не завершена"} }}
+    fun task(onSuccess: () -> Unit = {}, block: suspend () -> String?) {
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { block() }
+                onSuccess()
+                if (result != null) postNotice(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                postNotice(e.message?.take(250) ?: "Операция не завершена")
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         try {
             withContext(Dispatchers.IO) {
@@ -408,7 +430,7 @@ private fun RecoveryLibrary(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            message = "Восстановление материалов: ${e.message}"
+            postNotice(e.message?.take(250) ?: "Не удалось восстановить материалы")
         } finally {
             loading = false
         }
@@ -425,10 +447,30 @@ private fun RecoveryLibrary(
     val visible = remember(filterScope, materialFilters, activeSection, tagAliases) {
         materialFilters.ordered(materialFilters.copy(section = activeSection).matching(filterScope, tagAliases))
     }
-    var saveAsset by rememberSaveable{mutableStateOf<String?>(null)}
-    val saveFile=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
-        val a=saveAsset?.let(::JSONObject);saveAsset=null
-        if(uri!=null&&a!=null)task { val file=store.localFile(a)?:error("Файл не найден");context.contentResolver.openOutputStream(uri)?.use { out->file.inputStream().use { it.copyTo(out) } }?:error("Не удалось открыть файл назначения");"Файл сохранён" }
+    val fullscreenExportSnackbar = remember { SnackbarHostState() }
+    var mediaFileError by rememberSaveable { mutableStateOf<String?>(null) }
+    var saveAsset by rememberSaveable { mutableStateOf<String?>(null) }
+    var saveInFullscreen by rememberSaveable { mutableStateOf(false) }
+    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val asset = saveAsset?.let(::JSONObject)
+        val fullscreen = saveInFullscreen
+        saveAsset = null
+        saveInFullscreen = false
+        if (uri != null && asset != null) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val file = store.localFile(asset) ?: error("Файл не найден")
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("Не удалось открыть файл назначения")
+                    output.use { out -> file.inputStream().use { it.copyTo(out) } }
+                }
+                if (fullscreen) fullscreenExportSnackbar.showSnackbar("Файл сохранён")
+                else postNotice("Файл сохранён")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                mediaFileError = failure.message?.take(250) ?: "Попробуйте сохранить файл ещё раз."
+            }
+        }
     }
     var preparedArchive by remember { mutableStateOf<LibraryStore.ArchiveExport?>(null) }
     var preparingArchive by remember { mutableStateOf(false) }
@@ -463,7 +505,7 @@ private fun RecoveryLibrary(
                 throw e
             } catch (e: Exception) {
                 preparedArchive = null
-                message = e.message?.take(250) ?: "Не удалось подготовить архив"
+                postNotice(e.message?.take(250) ?: "Не удалось подготовить архив")
             } finally {
                 preparingArchive = false
             }
@@ -483,7 +525,7 @@ private fun RecoveryLibrary(
                 }
                 if (createNew) profiles = projects.list()
                 stagedArchiveUri = null
-                message = buildList {
+                postNotice(buildList {
                     add("«${target.name}» · добавлено ${report.visibleImported}")
                     if (report.collectionsImported > 0) add("коллекций ${report.collectionsImported}")
                     if (report.enriched > 0) add("дополнено ${report.enriched}")
@@ -491,7 +533,7 @@ private fun RecoveryLibrary(
                     if (report.tagAliasesImported > 0) add("вариантов тегов ${report.tagAliasesImported}")
                     if (report.topicAppearanceImported) add("оформление тем восстановлено")
                     if (report.topicAppearancePending) add("оформление тем будет применено при открытии профиля")
-                }.joinToString(" · ")
+                }.joinToString(" · "))
             } catch (e: ArchiveMergeConflictException) {
                 stagedArchiveUri = uri
                 conflictTarget = target
@@ -500,7 +542,7 @@ private fun RecoveryLibrary(
                 throw e
             } catch (e: Exception) {
                 stagedArchiveUri = null
-                message = e.message?.take(250) ?: "Не удалось прочитать архив"
+                postNotice(e.message?.take(250) ?: "Не удалось прочитать архив")
             } finally {
                 importingArchive = false
             }
@@ -514,7 +556,7 @@ private fun RecoveryLibrary(
         if (uri != null) {
             val target = if (newName != null && targetId != null) LibraryProject(targetId, newName)
                 else projects.list().firstOrNull { it.id == targetId }
-            if (target == null) message = "Профиль недоступен. Выберите его заново."
+            if (target == null) postNotice("Профиль недоступен. Выберите его заново.")
             else importArchive(uri, target, createNew = newName != null)
         }
     }
@@ -531,7 +573,7 @@ private fun RecoveryLibrary(
         } catch (_: android.content.ActivityNotFoundException) {
             archiveTargetId = null
             archiveNewName = null
-            message = "Не удалось открыть выбор архива"
+            postNotice("Не удалось открыть выбор архива")
         }
     }
     var pendingFiles by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
@@ -553,8 +595,10 @@ private fun RecoveryLibrary(
         linkedArticle = null
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
-            if (snackbar.showSnackbar("Файлы добавлены в очередь", "Очередь") == SnackbarResult.ActionPerformed) {
-                management = LibraryManagement.Imports
+            val result = snackbar.showSnackbar("Файлы добавлены в очередь", actionLabel = "Очередь",
+                withDismissAction = true, duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed && selected == null && !reelsOpen && aiMaterialId == null) {
+                management = LibraryManagement.ImportQueue
             }
         }
     }
@@ -581,11 +625,25 @@ private fun RecoveryLibrary(
             "Файлы доступны в материале"
         }
     }
-    fun saveMediaFile(asset: JSONObject) {
+    fun saveMediaFile(asset: JSONObject, fullscreen: Boolean = false) {
+        saveInFullscreen = fullscreen
         saveAsset = asset.toString()
-        saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") })
+        runCatching { saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") }) }
+            .onFailure {
+                saveAsset = null
+                saveInFullscreen = false
+                mediaFileError = "Не удалось открыть выбор файла назначения"
+            }
     }
-    fun send(a:JSONObject) {runCatching { val file=store.localFile(a)?:error("Файл не найден");val uri=FileProvider.getUriForFile(context,context.packageName+".files",file);context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(a.text("mimeType")).putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"Поделиться файлом")) }.onFailure{message="Не удалось открыть меню «Поделиться»"}}
+    fun send(asset: JSONObject) {
+        runCatching {
+            val file = store.localFile(asset) ?: error("Файл не найден")
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+            val sendIntent = Intent(Intent.ACTION_SEND).setType(asset.text("mimeType"))
+                .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(Intent.createChooser(sendIntent, "Поделиться файлом"))
+        }.onFailure { shareError = true }
+    }
     BackHandler(aiMaterialId == null && (selected != null || reelsOpen)) {
         if (selected != null) closeDetail() else reelsOpen = false
     }
@@ -636,7 +694,9 @@ private fun RecoveryLibrary(
                     }) { store.setDeleted(id, true); null }
                 },
                 onRetry = { id -> task { store.requestImportRetry(id); null } },
-                onSave = ::saveMediaFile,
+                onSave = { saveMediaFile(it) },
+                onSaveFullscreen = { saveMediaFile(it, fullscreen = true) },
+                fullscreenExportSnackbar = fullscreenExportSnackbar,
                 onSend = ::send,
                 onSaveLinkedArticle = { url ->
                     linkedArticle = url
@@ -648,7 +708,7 @@ private fun RecoveryLibrary(
                         pickAttachments.launch(arrayOf("image/*", "video/*"))
                     } catch (_: android.content.ActivityNotFoundException) {
                         attachmentTarget = null
-                        message = "Не удалось открыть выбор файлов"
+                        postNotice("Не удалось открыть выбор файлов")
                     }
                 },
             )
@@ -689,6 +749,7 @@ private fun RecoveryLibrary(
                 },
                 onFilters = { openCatalogFilters("Фильтры") },
                 onLayoutSelect = ::selectCatalogLayout,
+                onChooseLayout = { layoutOpen = true },
                 savedTopics = savedTopics,
                 illustratedTopics = illustratedTopics,
                 projectId = project.id,
@@ -738,11 +799,17 @@ private fun RecoveryLibrary(
     val layoutDirection = LocalLayoutDirection.current
     val drawerVisible = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
     var importSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(selected, reelsOpen, aiMaterialId) {
+        if (selected != null || reelsOpen || aiMaterialId != null) {
+            snackbar.currentSnackbarData?.takeIf { it.visuals.actionLabel == "Очередь" }?.dismiss()
+        }
+    }
+    val showBottomNavigation = selected == null && !reelsOpen && aiMaterialId == null && management == null
     val overlayOpen = importSettingsOpen || searchOpen || addOpen || sheet != null || layoutOpen || sourceAppearanceOpen || topicDesignOpen || newTopicOpen ||
         aiConnectionsOpen || addingProfile || editingProfile != null || showBackup || chooseImportProject ||
         importConflict != null || importingArchive || preparingArchive || buildingCarousel ||
         editId != null || quickEditId != null || collectionItem != null || createCollection || editCollectionRule != null ||
-        moveCollectionParent != null || coverActions != null || coverEditor != null || message != null
+        moveCollectionParent != null || coverActions != null || coverEditor != null
     LaunchedEffect(pendingShare, overlayOpen, drawerVisible) {
         if (pendingShare != null && !overlayOpen) {
             if (drawerVisible) drawerState.close()
@@ -761,7 +828,7 @@ private fun RecoveryLibrary(
                 onActivate = { profile -> leaveSettings {
                     runCatching { onActivate(profile) }
                         .onSuccess { aiChatSession.cancel() }
-                        .onFailure { message = it.message ?: "Не удалось переключить профиль" }
+                        .onFailure { postNotice(it.message ?: "Не удалось переключить профиль") }
                 } },
                 onEditProfile = { profile -> leaveSettings { editingProfile = profile.id } },
                 onAddProfile = { leaveSettings { addingProfile = true } },
@@ -779,8 +846,20 @@ private fun RecoveryLibrary(
             .then(if (drawerVisible) Modifier.semantics { hideFromAccessibility() }
             else Modifier.openSettingsFromLeftEdge(settingsSwipeEnabled,
                 WindowInsets.systemGestures.getLeft(density, layoutDirection), ::openSettings)),
-            contentWindowInsets=WindowInsets(0,0,0,0),containerColor=HubPalette.Background,snackbarHost={SnackbarHost(snackbar)},bottomBar={if(selected==null && !reelsOpen && aiMaterialId == null && management == null) {
-            Box(Modifier.onSizeChanged { catalogBottomPadding = with(density) { it.height.toDp() } }) {
+            contentWindowInsets=WindowInsets(0,0,0,0), containerColor=HubPalette.Background,
+            snackbarHost = {
+                SnackbarHost(snackbar, if (showBottomNavigation) Modifier else Modifier.navigationBarsPadding())
+            }, bottomBar = { if (showBottomNavigation) {
+            Column(Modifier.onSizeChanged { catalogBottomPadding = with(density) { it.height.toDp() } }) {
+                if (pendingImportCount > 0) {
+                    TextButton(onClick = { management = LibraryManagement.ImportQueue },
+                        modifier = Modifier.align(Alignment.End).padding(horizontal = HubDimensions.ItemGap)
+                            .heightIn(min = HubDimensions.TouchTarget).testTag("active-import-queue")) {
+                        Glyph("download", HubPalette.Accent, 18.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Загрузки · $pendingImportCount", style = HubType.Metadata)
+                    }
+                }
                 RecoveryBottomBar(nav) { label ->
                     when (label) {
                         "Добавить" -> addOpen = true
@@ -855,7 +934,7 @@ private fun RecoveryLibrary(
                                 stateHolder.SaveableStateProvider("reels") {
                                     ReelsViewer(entries, store, onClose = { reelsOpen = false },
                                         onDetails = { id -> detailIds = reelsIds; selected = id },
-                                        onSave = ::saveMediaFile, onShare = ::send,
+                                        onSave = { saveMediaFile(it) }, onShare = ::send,
                                         resumedPlayback = reelsFullscreenPlayback,
                                         playingAllowed = !overlayOpen && !drawerVisible && frameRequest == null,
                                         onPlaybackEnd = { id, asset, playback ->
@@ -870,9 +949,9 @@ private fun RecoveryLibrary(
                                         }, onRetry = { id -> task { store.requestImportRetry(id); null } },
                                         onOpenSource = { url ->
                                             val canonical = instagramPostIdentity(url)?.let { canonicalUrl(url) }
-                                            if (canonical == null) message = "Ссылка на источник недоступна"
+                                            if (canonical == null) postNotice("Ссылка на источник недоступна")
                                             else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(canonical))) }
-                                                .onFailure { message = "Не удалось открыть источник" }
+                                                .onFailure { postNotice("Не удалось открыть источник") }
                                         }, onFrame = { entry, asset, time ->
                                             frameRequest = videoFrameRequest(entry, asset, time)
                                         })
@@ -880,10 +959,10 @@ private fun RecoveryLibrary(
                                 frameRequest?.let { request ->
                                     VideoFrameCaptureSheet(request, store, onDismiss = { frameRequest = null }) {
                                         frameRequest = null
-                                        message = "Кадр сохранён в материале"
+                                        postNotice("Кадр сохранён в материале")
                                     }
                                 }
-                            } else if (management == LibraryManagement.Imports) {
+                            } else if (management == LibraryManagement.Imports || management == LibraryManagement.ImportQueue) {
                                 stateHolder.SaveableStateProvider("import-queue") {
                                     DownloadHistoryScreen(all, store, onBack = { management = null }, onOpen = { id ->
                                         detailIds = listOf(id)
@@ -902,13 +981,16 @@ private fun RecoveryLibrary(
                                     }, onSource = { url ->
                                         val uri = Uri.parse(url)
                                         if (uri.scheme !in setOf("https", "http") || uri.host.isNullOrBlank()) {
-                                            message = "Ссылка на источник недоступна"
+                                            postNotice("Ссылка на источник недоступна")
                                         } else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                                            .onFailure { message = "Не удалось открыть источник" }
+                                            .onFailure { postNotice("Не удалось открыть источник") }
                                     }, onCancel = { id -> task {
                                         store.cancelPendingImport(id)
                                         null
-                                    } }, onRetry = { id -> task { store.requestImportRetry(id); null } })
+                                    } }, onRetry = { id -> task { store.requestImportRetry(id); null } },
+                                        queue = management == LibraryManagement.ImportQueue, onQueueChange = {
+                                            management = if (it) LibraryManagement.ImportQueue else LibraryManagement.Imports
+                                        })
                                 }
                             } else if (management == LibraryManagement.Trash) {
                                 val deleted by produceState<Result<List<DeletedMaterial>>?>(null, all, trashReload) {
@@ -1303,18 +1385,21 @@ private fun RecoveryLibrary(
         }
         quickEditId?.let { id ->
             materialById[id]?.let { entry ->
+                var quickEditError by rememberSaveable(id) { mutableStateOf<String?>(null) }
                 MaterialTopicSheet(entry, catalogEntries, savingQuickEdit, onClose = { quickEditId = null },
-                    savedTopics = assignableTopics, editTitle = true) { title, organization ->
+                    savedTopics = assignableTopics, editTitle = true, error = quickEditError) { title, organization ->
                     if (!savingQuickEdit) {
                         savingQuickEdit = true
+                        quickEditError = null
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) { store.updateMaterialMetadata(id, title, organization) }
                                 quickEditId = null
+                                postNotice("Материал обновлён")
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                message = e.message?.take(250) ?: "Не удалось сохранить материал"
+                                quickEditError = e.message?.take(250) ?: "Попробуйте сохранить изменения ещё раз."
                             } finally {
                                 savingQuickEdit = false
                             }
@@ -1325,17 +1410,44 @@ private fun RecoveryLibrary(
         }
         editId?.let { id ->
             all.find { it.id == id }?.let { entry ->
+                var saving by remember(id) { mutableStateOf(false) }
+                var error by rememberSaveable(id) { mutableStateOf<String?>(null) }
                 MaterialEditor(entry,
                     suggestions = remember(catalogEntries) { catalogEntries.flatMap(LibraryEntry::manualTags) }, aliases = tagAliases,
+                    topics = assignableTopics, saving = saving, error = error,
                     onDismiss = { editId = null }, onSave = { title, note, newTopic, newTags ->
-                    task(onSuccess = { editId = null }) {
-                        store.edit(id) { record ->
-                            note?.let { record.put("note", it) }
-                            title?.let { record.put("title", it).put("recoveryTitleOrigin", "user") }
-                            newTopic?.let { record.put("topic", it).put("recoveryTopicEdited", true) }
-                            newTags?.let { record.put("tags", JSONArray(it)).put("recoveryTagsEdited", true) }
+                    if (!saving) {
+                        if (title == null && note == null && newTopic == null && newTags == null) {
+                            editId = null
+                            return@MaterialEditor
                         }
-                        null
+                        saving = true
+                        error = null
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    store.edit(id, requirePresent = true) { record ->
+                                        note?.let { record.put("note", it) }
+                                        title?.let {
+                                            if (entry.source == "Instagram" && record.text("recoveryTitleOrigin") != "user") {
+                                                record.put("recoverySourceHeading", entry.title)
+                                            }
+                                            record.put("title", it).put("recoveryTitleOrigin", "user")
+                                        }
+                                        newTopic?.let { record.put("topic", it).put("recoveryTopicEdited", true) }
+                                        newTags?.let { record.put("tags", JSONArray(it)).put("recoveryTagsEdited", true) }
+                                    }
+                                }
+                                editId = null
+                                postNotice("Материал обновлён")
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                error = failure.message?.take(250) ?: "Не удалось сохранить материал"
+                            } finally {
+                                saving = false
+                            }
+                        }
                     }
                 })
             }
@@ -1403,6 +1515,7 @@ private fun RecoveryLibrary(
             var chosen by rememberSaveable(id) { mutableStateOf<List<String>?>(null) }
             var updating by remember(id) { mutableStateOf(false) }
             var query by rememberSaveable(id) { mutableStateOf("") }
+            var updateError by rememberSaveable(id) { mutableStateOf<String?>(null) }
             val destinations = collections.filter { it.settings.rule == null }
             LaunchedEffect(id) {
                 if (chosen == null) chosen = withContext(Dispatchers.IO) { store.collectionsFor(id).toList() }
@@ -1422,16 +1535,22 @@ private fun RecoveryLibrary(
                 }
                 if (matching.isEmpty()) Text(if (query.isBlank()) "У вас пока нет коллекций" else "Коллекции не найдены",
                     style = HubType.Body)
+                updateError?.let {
+                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = HubType.Body, color = MaterialTheme.colorScheme.error)
+                }
                 if (destinations.isNotEmpty()) HubPrimaryButton("Сохранить выбор", enabled = chosen != null, busy = updating, onClick = {
                     if (chosen != null && !updating) {
+                        updateError = null
                         updating = true
                         scope.launch {
                             try {
                                 val shown = destinations.mapTo(hashSetOf(), LibraryCollection::id)
                                 withContext(Dispatchers.IO) { store.setMaterialCollections(id, chosen.orEmpty().toSet().intersect(shown), shown) }
                                 collectionItem = null
+                                postNotice("Коллекции обновлены")
                             } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { message = "Не удалось обновить коллекции" }
+                            catch (_: Exception) { updateError = "Не удалось обновить коллекции. Попробуйте ещё раз." }
                             finally { updating = false }
                         }
                     }
@@ -1445,7 +1564,16 @@ private fun RecoveryLibrary(
                 }
             }
         }
-        message?.let{text->AlertDialog(onDismissRequest={message=null},title={Text("Результат операции")},text={Text(text)},confirmButton={TextButton(onClick={message=null}){Text("Понятно")}})}
+        mediaFileError?.let { error ->
+            AlertDialog(onDismissRequest = { mediaFileError = null }, title = { Text("Не удалось сохранить файл") },
+                text = { Text(error) },
+                confirmButton = { TextButton(onClick = { mediaFileError = null }) { Text("Закрыть") } })
+        }
+        if (shareError) {
+            AlertDialog(onDismissRequest = { shareError = false },
+                title = { Text("Не удалось открыть меню «Поделиться»") },
+                confirmButton = { TextButton(onClick = { shareError = false }) { Text("Закрыть") } })
+        }
     }
 }
 

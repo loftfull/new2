@@ -1,12 +1,20 @@
 package com.inspira.app.recovery
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
 import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,5 +39,30 @@ class RecoveryAiRuntimeTest {
         compose.onNodeWithText("OpenRouter Free").performClick()
         compose.onNodeWithText("openrouter/free").assertIsDisplayed()
         compose.onNodeWithTag("ai-provider-key").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp-xhdpi")
+    fun keepsAiSettingsHeaderAndSaveInPlaceAtLargeFontSize() {
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                RecoveryTheme { RecoveryAiSettingsSheet(rememberRecoveryAiChatSession()) {} }
+            }
+        }
+
+        val close = compose.onNodeWithContentDescription("Закрыть настройки AI")
+        val save = compose.onNodeWithText("Сохранить")
+        val provider = compose.onNodeWithText("GigaChat")
+        val initialClose = close.assertIsDisplayed().getUnclippedBoundsInRoot()
+        val initialSave = save.assertIsDisplayed().getUnclippedBoundsInRoot()
+        val initialProvider = provider.getUnclippedBoundsInRoot()
+
+        compose.onNodeWithText("Проверить подключение").performScrollTo().assertIsDisplayed()
+
+        assertTrue(provider.getUnclippedBoundsInRoot().top < initialProvider.top)
+        assertEquals(initialClose, close.assertIsDisplayed().getUnclippedBoundsInRoot())
+        assertEquals(initialSave, save.assertIsDisplayed().getUnclippedBoundsInRoot())
+        compose.onRoot().captureRoboImage("recovery-ai-settings-large-font.png")
     }
 }

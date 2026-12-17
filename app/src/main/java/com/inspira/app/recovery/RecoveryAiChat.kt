@@ -199,85 +199,94 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
     var verified by remember(candidate, dirty) { mutableStateOf(false) }
     val busy = saving || checking
     RecoverySheet(onDismiss = onClose, busy = busy, containerColor = catalogFrost) {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
             RecoverySheetHeader("Настройки AI", "Закрыть настройки AI", onClose, busy)
-            Box {
-                Surface(onClick = { choose = true }, enabled = !busy, color = HubPalette.Soft,
-                    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(selected.label, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                        Glyph("down", HubPalette.Muted, 16.dp)
+            Column(
+                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box {
+                    Surface(onClick = { choose = true }, enabled = !busy, color = HubPalette.Soft,
+                        shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(selected.label, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                            Glyph("down", HubPalette.Muted, 16.dp)
+                        }
+                    }
+                    DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
+                        RecoveryAiProvider.entries.forEach { provider ->
+                            DropdownMenuItem(text = { Text(provider.label) }, onClick = {
+                                val saved = session.savedConfig(provider)
+                                selected = provider
+                                model = saved.model
+                                endpoint = saved.customUrl
+                                key = ""
+                                removeKey = false
+                                failure = null
+                                choose = false
+                            })
+                        }
                     }
                 }
-                DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
-                    RecoveryAiProvider.entries.forEach { provider ->
-                        DropdownMenuItem(text = { Text(provider.label) }, onClick = {
-                            val saved = session.savedConfig(provider)
-                            selected = provider
-                            model = saved.model
-                            endpoint = saved.customUrl
-                            key = ""
-                            removeKey = false
-                            failure = null
-                            choose = false
-                        })
-                    }
+                val fieldShape = RoundedCornerShape(12.dp)
+                val fieldColors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = HubPalette.Surface,
+                    unfocusedContainerColor = HubPalette.Surface.copy(alpha = .7f),
+                    unfocusedBorderColor = HubPalette.Border,
+                    focusedBorderColor = HubPalette.Accent,
+                )
+                Text(selected.help, color = HubPalette.Muted, fontSize = 13.sp)
+                if (selected == RecoveryAiProvider.Custom) {
+                    OutlinedTextField(endpoint, {
+                        endpoint = recoveryAiPrefix(it, 1500)
+                        removeKey = false
+                        key = ""
+                    }, Modifier.fillMaxWidth(), enabled = !busy, shape = fieldShape, colors = fieldColors, label = { Text("HTTPS-адрес API") }, singleLine = true,
+                        placeholder = { Text("https://api.example.com/v1/chat/completions") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                }
+                OutlinedTextField(model, { model = recoveryAiPrefix(it, 160) }, Modifier.fillMaxWidth(), enabled = !busy,
+                    shape = fieldShape, colors = fieldColors,
+                    label = { Text("Модель") }, singleLine = true)
+                OutlinedTextField(key, { key = recoveryAiPrefix(it, AiCredentialLimit); removeKey = false },
+                    Modifier.fillMaxWidth().testTag("ai-provider-key"), enabled = !busy,
+                    shape = fieldShape, colors = fieldColors,
+                    label = { Text(if (selected == RecoveryAiProvider.GigaChat) "Authorization Key" else "Ключ API") },
+                    placeholder = { Text(if (hasCredential && !removeKey) "Ключ сохранён" else "Введите ключ") },
+                    visualTransformation = PasswordVisualTransformation(), singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                if (hasCredential && !removeKey) TextButton(onClick = { key = ""; removeKey = true }, enabled = !busy) { Text("Удалить ключ") }
+                if (removeKey) Text("Ключ будет удалён после сохранения.", color = HubPalette.Muted, fontSize = 13.sp)
+                if (selected.infoUrl.isNotEmpty()) TextButton(onClick = { runCatching { uri.openUri(selected.infoUrl) } }, enabled = !busy) {
+                    Text("Получить ключ у провайдера")
+                }
+                val invalid = failure ?: candidate.error ?: if (!validAiCredential(key.trim())) "В ключе есть недопустимые символы" else null
+                invalid?.let { Text(it, color = HubPalette.Danger, fontSize = 13.sp) }
+                if (!checking) {
+                    OutlinedButton(onClick = { probe = candidate }, enabled = ready && !busy && !dirty,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Проверить подключение") }
+                    if (dirty) Text("Для проверки сначала сохраните изменения.", color = HubPalette.Muted, fontSize = 13.sp)
+                    if (verified) Text("Получен текстовый ответ модели", color = HubPalette.Accent, fontSize = 13.sp)
                 }
             }
-            val fieldShape = RoundedCornerShape(12.dp)
-            val fieldColors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = HubPalette.Surface,
-                unfocusedContainerColor = HubPalette.Surface.copy(alpha = .7f),
-                unfocusedBorderColor = HubPalette.Border,
-                focusedBorderColor = HubPalette.Accent,
-            )
-            Text(selected.help, color = HubPalette.Muted, fontSize = 13.sp)
-            if (selected == RecoveryAiProvider.Custom) {
-                OutlinedTextField(endpoint, {
-                    endpoint = recoveryAiPrefix(it, 1500)
-                    removeKey = false
-                    key = ""
-                }, Modifier.fillMaxWidth(), enabled = !busy, shape = fieldShape, colors = fieldColors, label = { Text("HTTPS-адрес API") }, singleLine = true,
-                    placeholder = { Text("https://api.example.com/v1/chat/completions") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-            }
-            OutlinedTextField(model, { model = recoveryAiPrefix(it, 160) }, Modifier.fillMaxWidth(), enabled = !busy,
-                shape = fieldShape, colors = fieldColors,
-                label = { Text("Модель") }, singleLine = true)
-            OutlinedTextField(key, { key = recoveryAiPrefix(it, AiCredentialLimit); removeKey = false },
-                Modifier.fillMaxWidth().testTag("ai-provider-key"), enabled = !busy,
-                shape = fieldShape, colors = fieldColors,
-                label = { Text(if (selected == RecoveryAiProvider.GigaChat) "Authorization Key" else "Ключ API") },
-                placeholder = { Text(if (hasCredential && !removeKey) "Ключ сохранён" else "Введите ключ") },
-                visualTransformation = PasswordVisualTransformation(), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-            if (hasCredential && !removeKey) TextButton(onClick = { key = ""; removeKey = true }, enabled = !busy) { Text("Удалить ключ") }
-            if (removeKey) Text("Ключ будет удалён после сохранения.", color = HubPalette.Muted, fontSize = 13.sp)
-            if (selected.infoUrl.isNotEmpty()) TextButton(onClick = { runCatching { uri.openUri(selected.infoUrl) } }, enabled = !busy) {
-                Text("Получить ключ у провайдера")
-            }
-            val invalid = failure ?: candidate.error ?: if (!validAiCredential(key.trim())) "В ключе есть недопустимые символы" else null
-            invalid?.let { Text(it, color = HubPalette.Danger, fontSize = 13.sp) }
             if (checking) {
-                TextButton(onClick = { probeJob?.cancel() }) { Text("Остановить проверку") }
-            } else {
-                OutlinedButton(onClick = { probe = candidate }, enabled = ready && !busy && !dirty,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Проверить подключение") }
-                if (dirty) Text("Для проверки сначала сохраните изменения.", color = HubPalette.Muted, fontSize = 13.sp)
-                if (verified) Text("Получен текстовый ответ модели", color = HubPalette.Accent, fontSize = 13.sp)
-            }
-            Button(onClick = {
-                saving = true
-                failure = null
-                scope.launch {
-                    try { session.save(candidate, key.trim(), removeKey); key = ""; onClose() }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { failure = "Не удалось сохранить ключ на устройстве. Повторите попытку." }
-                    finally { saving = false }
+                OutlinedButton(onClick = { probeJob?.cancel() },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Остановить проверку")
                 }
-            }, enabled = !busy && candidate.error == null && validAiCredential(key.trim()), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (saving) "Сохраняем…" else "Сохранить")
+            } else {
+                Button(onClick = {
+                    saving = true
+                    failure = null
+                    scope.launch {
+                        try { session.save(candidate, key.trim(), removeKey); key = ""; onClose() }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { failure = "Не удалось сохранить ключ на устройстве. Повторите попытку." }
+                        finally { saving = false }
+                    }
+                }, enabled = !busy && candidate.error == null && validAiCredential(key.trim()), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(if (saving) "Сохраняем…" else "Сохранить")
+                }
             }
         }
     }

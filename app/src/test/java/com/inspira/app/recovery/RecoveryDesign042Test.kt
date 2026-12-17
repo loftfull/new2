@@ -66,7 +66,7 @@ class RecoveryDesign042Test {
         compose.onRoot().captureRoboImage("recovery-navigation-centered.png")
     }
 
-    @Test fun narrowNavigationKeepsAllFiveVisibleLabelsAt130And200Percent() {
+    @Test fun narrowNavigationKeepsFourLabelsAndAddActionAt130And200Percent() {
         var selected: String? = null
         val fontScale = mutableStateOf(1.3f)
         compose.setContent {
@@ -87,15 +87,17 @@ class RecoveryDesign042Test {
                 assertTrue("$title touch width", bounds.right - bounds.left >= 48.dp)
                 assertTrue("$title touch height", bounds.bottom - bounds.top >= 48.dp)
                 action.assertHasClickAction()
-                compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed()
+                if (title == "Добавить") return@forEach
+                val caption = title
+                compose.onNodeWithText(caption, useUnmergedTree = true).assertIsDisplayed()
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get ->
                         val results = mutableListOf<TextLayoutResult>()
                         get(results)
                         val layout = results.single()
-                        assertTrue(title, layout.lineCount in 1..2)
+                        assertEquals(caption, 1, layout.lineCount)
                         val lastLine = layout.lineCount - 1
                         assertTrue(title, !layout.isLineEllipsized(lastLine))
-                        assertEquals(title, title.length, layout.getLineEnd(lastLine, visibleEnd = true))
+                        assertEquals(caption, caption.length, layout.getLineEnd(lastLine, visibleEnd = true))
                     }
             }
         }

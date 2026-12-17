@@ -6,10 +6,12 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -150,7 +152,7 @@ class ImportScreenTest {
             compose.onNodeWithText("Сохранить").assertIsNotEnabled()
         }
     }
-    @Test fun originalLongLinkWrapsAndCopiesThenClears() {
+    @Test fun originalLongLinkStaysCompactAndCopiesThenClears() {
         LibraryStore(context).use { store ->
             val clipboard = context.getSystemService(ClipboardManager::class.java)
             val longLink = "$sample?original=" + "mixed-case_123".repeat(18)
@@ -159,10 +161,13 @@ class ImportScreenTest {
             compose.onNodeWithTag("paste-link").performClick()
             compose.onNodeWithText("Копировать").assertDoesNotExist()
             capture("ADD-02-empty")
+            val field = compose.onNodeWithTag("import-url")
+            val emptyHeight = field.getUnclippedBoundsInRoot().height
             clipboard.setPrimaryClip(ClipData.newPlainText("URL", longLink))
             compose.onNodeWithText("Вставить").performClick()
             compose.onNodeWithText("Вставить").assertDoesNotExist()
-            compose.onNodeWithTag("import-url").assertTextContains(longLink)
+            field.assertTextContains(longLink)
+            assertTrue(field.getUnclippedBoundsInRoot().height <= emptyHeight + 4.dp)
             compose.onNodeWithText("Копировать").performScrollTo().performClick()
             assertEquals(longLink, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
             capture("ADD-02-long-original")

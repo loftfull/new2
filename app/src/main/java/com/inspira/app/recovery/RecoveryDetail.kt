@@ -90,6 +90,8 @@ internal fun displayText(raw: String): String =
     playbackAllowed: Boolean = foreground,
     relatedIndex: RelatedMaterials? = null,
     topicDisplayLabels: Map<String, String> = emptyMap(),
+    onSaveFullscreen: (JSONObject) -> Unit = onSave,
+    fullscreenExportSnackbar: SnackbarHostState? = null,
 ) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val pager=rememberPagerState(initialPage=entries.indexOfFirst{it.id==initialId}.coerceAtLeast(0),pageCount={entries.size})
@@ -171,7 +173,6 @@ internal fun displayText(raw: String): String =
     var aiJob by remember { mutableStateOf<Job?>(null) }
     var comparePhotoResult by rememberSaveable { mutableStateOf(false) }
     var operation by remember { mutableStateOf<String?>(null) }
-    var created by remember { mutableStateOf<MediaTarget?>(null) }
     var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }
     var noteFor by rememberSaveable { mutableStateOf<String?>(null) }
     var tagsFor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -199,9 +200,24 @@ internal fun displayText(raw: String): String =
         noteFor != null || tagsFor != null || topicFor != null || sourceActions != null || removal != null ||
         editImage != null || scanImage != null || framingImage != null || scanResult != null || photoHistory != null ||
         editText != null || removeText != null || proofreadText != null || collectPhotos != null ||
-        collectEntry != null || pendingPart != null || frameRequest != null || created != null || versionEntry != null
+        collectEntry != null || pendingPart != null || frameRequest != null || versionEntry != null
     fun notify(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
+    }
+    fun notifySavedCopy(target: MediaTarget, frame: Boolean) {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(
+                if (frame) "Кадр сохранён в материале" else "Копия сохранена в материале",
+                actionLabel = "Открыть копию", duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                mediaAttachment = target.attachmentId
+                playbackStart = 0
+                playbackStartState = null
+                showMedia = target.entryId
+            }
+        }
     }
     val collections by store.collections.collectAsState()
     fun dismissPart() {
@@ -903,7 +919,7 @@ internal fun displayText(raw: String): String =
                     },
                     onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(entry.id, asset)] = time.coerceAtLeast(0L) },
                     onEdit = { openImage(entry, it, scan = false) }, onScan = { openImage(entry, it, scan = true) },
-                    onSave = onSave, onShare = onSend, onCollect = { asset ->
+                    onSave = onSaveFullscreen, onShare = onSend, exportSnackbar = fullscreenExportSnackbar, onCollect = { asset ->
                         showMedia = null
                         selectPart(entry.id, PostPart.Media(asset), collectionOnly = true)
                     }, onRemove = { confirmMediaRemoval(entry, it) },
@@ -1011,21 +1027,8 @@ internal fun displayText(raw: String): String =
         VideoFrameCaptureSheet(request, store, onDismiss = { frameRequest = null }) {
             frameRequest = null
             showMedia = null
-            created = MediaTarget(request.entryId, it.text("id"))
+            notifySavedCopy(MediaTarget(request.entryId, it.text("id")), frame = true)
         }
-    }
-    SelectedLocalMedia(mediaEntries, store, created) { target, _, asset, file ->
-        AlertDialog(onDismissRequest = { created = null }, containerColor = HubPalette.Surface,
-            title = { Text(if (asset.text("role") == "FRAME") "Кадр сохранён в материале" else "Копия сохранена в материале") },
-            text = { LocalPicture(file, asset.text("displayName"), Modifier.fillMaxWidth().height(220.dp), fit = true) },
-            confirmButton = { TextButton(onClick = {
-                created = null
-                mediaAttachment = target.attachmentId
-                playbackStart = 0
-                playbackStartState = null
-                showMedia = target.entryId
-            }) { Text("Открыть копию") } },
-            dismissButton = { TextButton(onClick = { created = null }) { Text("Готово") } })
     }
     if (editImage == null && aiImage == null && eraseImage == null && photoHistory == null && scanImage == null && tagsFor == null && topicFor == null && scanResult == null && pendingPart == null && collectPhotos == null) operation?.let { label ->
         AlertDialog(onDismissRequest = {}, title = { Text(label) }, text = {
@@ -1169,9 +1172,11 @@ internal fun displayText(raw: String): String =
                             dismissPart()
                             if (part is PostPart.Media) {
                                 closeImageEditor(reopenFullscreen = false)
-                                created = savedAsset?.let { MediaTarget(id, it.text("id")) }
-                            } else returnFromScan()
-                            notify(if (ocrActivated) "Сохранено в материале" else "Новый результат сохранён в версиях OCR. Выверенный текст остаётся активным.")
+                                savedAsset?.let { notifySavedCopy(MediaTarget(id, it.text("id")), frame = false) }
+                            } else {
+                                returnFromScan()
+                                notify(if (ocrActivated) "Сохранено в материале" else "Новый результат сохранён в версиях OCR. Выверенный текст остаётся активным.")
+                            }
                         })
                     }
                 }
@@ -1381,7 +1386,8 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
     }
 }
 @Composable internal fun MaterialEditor(
-    e: LibraryEntry, suggestions: List<String>, aliases: TagAliases,
+    e: LibraryEntry, suggestions: List<String>, aliases: TagAliases, topics: List<String>,
+    saving: Boolean, error: String?,
     onDismiss: () -> Unit, onSave: (String?, String?, String?, List<String>?) -> Unit,
 ) {
     val initialTitle = rememberSaveable(e.id) { e.title }
@@ -1394,22 +1400,39 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
     var tags by rememberSaveable(e.id) { mutableStateOf(initialTags) }
     var tagInput by rememberSaveable(e.id) { mutableStateOf("") }
     var editingTag by rememberSaveable(e.id) { mutableStateOf<String?>(null) }
+    var choosingTopic by rememberSaveable(e.id) { mutableStateOf(false) }
     val finalTags = applyTagInput(tags, tagInput, editingTag, suggestions, aliases)
-    AlertDialog(onDismissRequest=onDismiss,title={Text("Редактирование")},text={LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        item{OutlinedTextField(title,{title=it},label={Text("Название")},modifier=Modifier.fillMaxWidth())}
-        item {
-            OutlinedTextField(note, { note = it }, label = { Text("Моя заметка") }, minLines = 3, maxLines = 7,
-                modifier = Modifier.fillMaxWidth())
-            MaterialNoteActions(note, { note = it })
+    RecoverySheet(onDismiss = onDismiss, busy = saving) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = HubDimensions.PagePadding)) {
+            RecoverySheetHeader("Редактирование", "Закрыть редактирование", onDismiss, saving)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(title, { title = it }, label = { Text("Название") },
+                    modifier = Modifier.fillMaxWidth(), enabled = !saving, maxLines = 3)
+                OutlinedTextField(note, { note = it }, label = { Text("Моя заметка") }, minLines = 3, maxLines = 7,
+                    modifier = Modifier.fillMaxWidth(), enabled = !saving)
+                MaterialNoteActions(note, { note = it }, enabled = !saving)
+                OrganizationRail("folder", "Тема", topic.takeUnless { it == "Без темы" } ?: "Входящие",
+                    choosingTopic, !saving, onToggle = { choosingTopic = !choosingTopic }) {
+                    TopicChoices(topics, topic, !saving, showAutomatic = false) { choice ->
+                        topic = choice ?: "Без темы"
+                        choosingTopic = false
+                    }
+                }
+                TagPicker(tags, { tags = it }, tagInput, { tagInput = it.take(400) }, suggestions, aliases,
+                    enabled = !saving, editing = editingTag, onEdit = { editingTag = it },
+                    sources = TagSuggestionSources(legacy = e.automaticTags))
+            }
+            error?.let { Text(it, color = HubPalette.Danger, style = HubType.Metadata) }
+            HubPrimaryButton("Сохранить", enabled = title.isNotBlank() &&
+                (tagInput == editingTag || tagInputCanSave(tagInput)), busy = saving,
+                modifier = Modifier.padding(vertical = 8.dp), onClick = {
+                    onSave(title.trim().takeIf { it != initialTitle }, note.takeIf { it != initialNote },
+                        topic.takeIf { it != initialTopic }, alphabeticalTags(finalTags)
+                            .takeIf { it != alphabeticalTags(initialTags) })
+                })
         }
-        item{OutlinedTextField(topic,{topic=it},label={Text("Тема")},modifier=Modifier.fillMaxWidth())}
-        item { TagPicker(tags, { tags = it }, tagInput, { tagInput = it.take(400) }, suggestions, aliases, enabled = true,
-            editing = editingTag, onEdit = { editingTag = it }, sources = TagSuggestionSources(legacy = e.automaticTags)) }
-    }},confirmButton={TextButton(enabled=title.isNotBlank() && (tagInput == editingTag || tagInputCanSave(tagInput)),onClick={
-        onSave(title.trim().takeIf { it != initialTitle }, note.takeIf { it != initialNote },
-            topic.trim().ifBlank { "Без темы" }.takeIf { it != initialTopic },
-            alphabeticalTags(finalTags).takeIf { it != alphabeticalTags(initialTags) })
-    }){Text("Сохранить")}},dismissButton={TextButton(onClick=onDismiss){Text("Отмена")}})
+    }
 }
 internal val filterChoiceIcons = mapOf(
     "Фото" to "image", "Видео" to "play", "Reels" to "video", "Карусель" to "stack", "Статья" to "article",

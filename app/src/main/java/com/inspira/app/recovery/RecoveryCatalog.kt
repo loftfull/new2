@@ -184,15 +184,17 @@ internal fun catalogTitleFontSize(title: String, columns: Int): Float {
 
 internal fun catalogTitleMaxLines(columns: Int): Int = if (columns == 1) 2 else 3
 
+private val catalogShortDate = java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.forLanguageTag("ru-RU"))
+
 internal fun relativeMaterialDate(savedAt: Long): String {
     if (savedAt <= 0L) return ""
-    val age = (System.currentTimeMillis() - savedAt).coerceAtLeast(0L)
-    val day = 24L * 60L * 60L * 1000L
+    val date = java.time.Instant.ofEpochMilli(savedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    val days = java.time.temporal.ChronoUnit.DAYS.between(date, java.time.LocalDate.now()).coerceAtLeast(0)
     return when {
-        age < day -> "сегодня"
-        age < day * 2 -> "вчера"
-        age < day * 7 -> "${age / day} дн."
-        else -> java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(java.util.Date(savedAt))
+        days == 0L -> "сегодня"
+        days == 1L -> "вчера"
+        days < 7L -> "$days дн."
+        else -> date.format(catalogShortDate)
     }
 }
 
@@ -227,6 +229,7 @@ internal fun LibraryCatalog(
     sourceIconShape: SourceIconShape = SourceIconShape.ROUND,
     onSourceSettings: () -> Unit,
     onLayoutSelect: (Int, Boolean) -> Unit = { _, _ -> },
+    onChooseLayout: () -> Unit = {},
     savedTopics: List<String> = emptyList(),
     illustratedTopics: Boolean = true,
     projectId: String = "",
@@ -361,7 +364,9 @@ internal fun LibraryCatalog(
                         }) {
                             Text("Knowledge Hub", Modifier.semantics { heading() }, fontSize = 20.sp,
                                 lineHeight = 23.sp, fontWeight = FontWeight.Bold, color = HubPalette.Ink)
-                            Text("Ваша интеллектуальная медиатека", fontSize = 11.sp, lineHeight = 14.sp, color = HubPalette.Muted)
+                            if (fontScale < 1.5f) {
+                                Text("Ваша интеллектуальная медиатека", fontSize = 11.sp, lineHeight = 14.sp, color = HubPalette.Muted)
+                            }
                         }
                         CatalogMoreMenu("Прочее · темы", topicMenu, { topicMenu = it }) {
                             DropdownMenuItem(text = { Text("Все темы") }, onClick = { topicMenu = false; topicsOpen = true })
@@ -382,32 +387,35 @@ internal fun LibraryCatalog(
                 }
             }
             stickyHeader(key = "catalog-controls") {
-                Row(Modifier.fillMaxWidth().background(catalogFrost).heightIn(min = 40.dp).testTag("catalog-controls"),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    val label = when {
-                        filtering -> "Поиск…"
-                        filterError != null -> "Ошибка"
-                        else -> materialCount(visible.size)
-                    }
-                    Column(Modifier.weight(1f).padding(end = 4.dp, top = 2.dp, bottom = 2.dp)) {
-                        val topicLabel = collectionName ?: topic?.let(::topicTitle)
-                            ?: filters.tags.singleOrNull()?.let { "#$it" }
-                            ?: topicTitle(ALL_TOPICS_COVER)
-                        Text(topicLabel, Modifier.testTag("catalog-scope").semantics { contentDescription = topicLabel },
-                            fontSize = 12.sp, lineHeight = 14.sp, color = HubPalette.Ink,
-                            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(label, Modifier.testTag("catalog-count"),
-                            fontSize = 10.sp, lineHeight = 13.sp, color = HubPalette.Muted)
-                    }
-                    CatalogLayoutBar(columns, feedView, onLayoutSelect)
-                    Box {
-                        CatalogBareIcon("filter", "Фильтры", active = activeFilterCount > 0,
-                            width = 40.dp, height = 40.dp, onClick = onFilters)
-                        if (activeFilterCount > 0) Text(activeFilterCount.toString(),
-                            Modifier.align(Alignment.TopEnd).padding(top = 3.dp).testTag("active-filter-count")
-                                .background(HubPalette.Accent, androidx.compose.foundation.shape.CircleShape)
-                                .padding(horizontal = 4.dp).clearAndSetSemantics {},
-                            color = Color.White, fontSize = 8.sp, lineHeight = 10.sp)
+                BoxWithConstraints(Modifier.fillMaxWidth().background(catalogFrost).testTag("catalog-controls")) {
+                    val compactControls = maxWidth < 396.dp || fontScale >= 1.3f
+                    Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        val label = when {
+                            filtering -> "Поиск…"
+                            filterError != null -> "Ошибка"
+                            else -> materialCount(visible.size)
+                        }
+                        Column(Modifier.weight(1f).padding(end = 4.dp, top = 2.dp, bottom = 2.dp)) {
+                            val topicLabel = collectionName ?: topic?.let(::topicTitle)
+                                ?: filters.tags.singleOrNull()?.let { "#$it" }
+                                ?: topicTitle(ALL_TOPICS_COVER)
+                            Text(topicLabel, Modifier.testTag("catalog-scope").semantics { contentDescription = topicLabel },
+                                fontSize = 12.sp, lineHeight = 14.sp, color = HubPalette.Ink,
+                                fontWeight = FontWeight.Medium, maxLines = if (fontScale >= 1.3f) 2 else 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(label, Modifier.testTag("catalog-count"),
+                                fontSize = 10.sp, lineHeight = 13.sp, color = HubPalette.Muted)
+                        }
+                        CatalogLayoutBar(columns, feedView, compactControls, fontScale >= 1.5f, onChooseLayout, onLayoutSelect)
+                        Box {
+                            CatalogBareIcon("filter", "Фильтры", active = activeFilterCount > 0, onClick = onFilters)
+                            if (activeFilterCount > 0) Text(activeFilterCount.toString(),
+                                Modifier.align(Alignment.TopEnd).padding(top = 3.dp).testTag("active-filter-count")
+                                    .background(HubPalette.Accent, androidx.compose.foundation.shape.CircleShape)
+                                    .padding(horizontal = 4.dp).clearAndSetSemantics {},
+                                color = Color.White, fontSize = 8.sp, lineHeight = 10.sp)
+                        }
                     }
                 }
             }
@@ -538,9 +546,13 @@ private fun CatalogSourcesHeader(
             .clickable(role = Role.Button) { onSource(ALL_CATALOG_SOURCES) }
             .semantics { this.selected = unfiltered; contentDescription = resetLabel }
             .testTag("catalog-source-Все"), contentAlignment = Alignment.Center) {
-            if (unfiltered) Text("Все", style = HubType.Metadata, color = HubPalette.Muted,
+            if (unfiltered && LocalDensity.current.fontScale < 1.5f) Text("Все", style = HubType.Metadata, color = HubPalette.Muted,
                 modifier = Modifier.background(HubPalette.Selected, RoundedCornerShape(12.dp))
                     .padding(horizontal = 8.dp, vertical = 6.dp).clearAndSetSemantics {})
+            else if (unfiltered) Box(
+                Modifier.size(36.dp).background(HubPalette.Selected, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) { Glyph("grid2", HubPalette.Accent, 18.dp) }
             else Glyph("reset", HubPalette.Ink, 18.dp)
         }
         Box(Modifier.weight(1f)) {
@@ -724,10 +736,15 @@ private fun CatalogSourcesHeader(
 internal fun CatalogLayoutSheet(columns: Int, feedView: Boolean, onClose: () -> Unit,
     onReels: () -> Unit, onSelect: (Int, Boolean) -> Unit) {
     RecoverySheet(onDismiss = onClose, containerColor = HubPalette.Background) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        Column(Modifier.fillMaxWidth()
             .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) {
             RecoverySheetHeader("Вид каталога", "Закрыть вид каталога", onClose)
-            Column(Modifier.selectableGroup().testTag("catalog-layout-choices")) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                .selectableGroup().testTag("catalog-layout-choices")) {
+                if (LocalDensity.current.fontScale >= 1.5f) {
+                    Text("При крупном шрифте материалы показаны в один столбец.",
+                        modifier = Modifier.padding(vertical = 8.dp), color = HubPalette.Muted, style = HubType.Metadata)
+                }
                 CatalogLayoutOption("Автоматически", 2, active = !feedView && columns == AutomaticCatalogColumns) {
                     onSelect(AutomaticCatalogColumns, false)
                 }
@@ -740,8 +757,8 @@ internal fun CatalogLayoutSheet(columns: Int, feedView: Boolean, onClose: () -> 
                         onSelect(count, false)
                     }
                 }
+                Box(Modifier.testTag("catalog-layout-reels")) { CatalogLayoutOption("Reels", 1, reels = true, onClick = onReels) }
             }
-            Box(Modifier.testTag("catalog-layout-reels")) { CatalogLayoutOption("Reels", 1, reels = true, onClick = onReels) }
         }
     }
 }
@@ -832,11 +849,12 @@ private fun TopicRails(
         val scale = LocalDensity.current.fontScale
         val gap = 5.dp
         val density = LocalDensity.current
-        val tileWidth = if (illustrated) with(density) {
+        val tileWidth = if (illustrated && scale >= 1.5f) {
+            (maxWidth * .42f).coerceIn(120.dp, 160.dp)
+        } else if (illustrated) with(density) {
             ((constraints.maxWidth - gap.roundToPx() * 3) / 4).coerceAtLeast(1).toDp().coerceAtMost(138.dp)
         } else if (scale > 1.3f) 132.dp else 114.dp
-        val tileHeight = (tileWidth * 1.13f).coerceIn(74.dp, 124.dp) +
-            if (scale > 1.45f) 22.dp else 0.dp
+        val tileHeight = if (scale >= 1.5f) 112.dp else (tileWidth * 1.13f).coerceIn(74.dp, 124.dp)
         LazyRow(Modifier.fillMaxWidth().testTag("topics-row-0"), state = rail,
             horizontalArrangement = Arrangement.spacedBy(gap),
             contentPadding = PaddingValues(vertical = 1.dp)) {
@@ -1235,10 +1253,9 @@ internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
                 Box(Modifier.size(42.dp, 28.dp).background(fill, RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center) { Glyph(icon, tint, 22.dp, active = active) }
             }
-            if (!primary || stacked) {
-                BasicText(label, style = HubType.Navigation.copy(
-                    color = if (primary) HubPalette.Accent else tint, textAlign = TextAlign.Center),
-                    maxLines = if (stacked) 2 else 1, modifier = Modifier.fillMaxWidth(),
+            if (!primary) {
+                BasicText(label, style = HubType.Navigation.copy(color = tint, textAlign = TextAlign.Center),
+                    maxLines = 1, softWrap = false, modifier = Modifier.fillMaxWidth(),
                     overflow = TextOverflow.Ellipsis,
                     autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = HubType.Navigation.fontSize,
                         stepSize = .5.sp))
@@ -1260,7 +1277,7 @@ internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
                         Destination("Библиотека", "home", Modifier.fillMaxWidth(), stacked = true)
                         Destination("Коллекции", "folder", Modifier.fillMaxWidth(), stacked = true)
                     }
-                    Destination("Добавить", "add", Modifier.width(92.dp), stacked = true)
+                    Destination("Добавить", "add", Modifier.width(56.dp), stacked = true)
                     Column(Modifier.weight(1f)) {
                         Destination("Поиск", "search", Modifier.fillMaxWidth(), stacked = true)
                         Destination("AI", "star", Modifier.fillMaxWidth(), stacked = true)
