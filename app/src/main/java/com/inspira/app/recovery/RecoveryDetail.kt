@@ -507,9 +507,17 @@ internal fun displayText(raw: String): String =
                             style = HubType.Metadata, color = HubPalette.Muted)
                     }
                     if (article || instagram || e.source == "X") {
-                        val byline = listOf(e.web?.text("author").orEmpty().takeUnless { sameReaderText(it, e.readerTitle) }.orEmpty(),
-                            e.web?.text("publishedAt").orEmpty()
-                            .substringBefore('T')).filter(String::isNotBlank).joinToString(" · ")
+                        val author = e.web?.text("author").orEmpty()
+                            .ifBlank { e.json.optJSONObject("publication")?.text("author").orEmpty() }
+                            .ifBlank { e.json.optJSONObject("recoveryPreviewMetadata")?.text("author").orEmpty() }
+                            .ifBlank {
+                                if (instagram) splitInstagramHeading(
+                                    e.json.text("recoverySourceHeading").ifBlank { e.title }
+                                ).let { (name, caption) -> if (caption != null) name else "" } else ""
+                            }
+                        val byline = listOf(author.takeUnless { sameReaderText(it, catalogTitle(e)) }.orEmpty(),
+                            e.web?.text("publishedAt").orEmpty().substringBefore('T'))
+                            .filter(String::isNotBlank).joinToString(" · ")
                         if (byline.isNotBlank()) Text(byline, style = HubType.Metadata, color = HubPalette.Muted)
                     }
                 }
