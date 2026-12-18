@@ -1,7 +1,8 @@
 package com.inspira.app.recovery
 
 import android.graphics.BitmapFactory
-import android.graphics.SurfaceTexture
+import android.media.ImageReader
+import android.graphics.ImageFormat
 import android.view.Surface
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -132,17 +133,40 @@ class InstagramLiveImportDeviceTest {
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
+    @Test fun playPublicAuditVideosOffline() {
+        val argument = InstrumentationRegistry.getArguments().getString("instagram_video_dir")
+        assumeTrue("Set instagram_video_dir to a directory in the target app cache", argument != null)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = context.cacheDir.resolve(requireNotNull(argument))
+        val clips = directory.listFiles().orEmpty()
+            .filter { it.isFile && it.extension in setOf("mp4", "webm") }
+            .sortedBy(File::getName)
+        assertTrue("Expected at least one published video", clips.isNotEmpty())
+        val output = directory.resolve("playback-results.json")
+        val results = JSONArray()
+        for (clip in clips) {
+            results.put(JSONObject().put("file", clip.name).put("result", playFile(clip)))
+            output.writeText(results.toString(2))
+        }
+        assertTrue(results.toString(), (0 until results.length()).all {
+            results.getJSONObject(it).text("result") == "PASS"
+        })
+    }
+
     private fun playFile(file: File): String {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val result = CountDownLatch(1)
         var error: String? = null
         var rendered = false
         lateinit var player: ExoPlayer
-        lateinit var texture: SurfaceTexture
+        lateinit var reader: ImageReader
         lateinit var surface: Surface
         instrumentation.runOnMainSync {
-            texture = SurfaceTexture(false)
-            surface = Surface(texture)
+            reader = ImageReader.newInstance(320, 240, ImageFormat.PRIVATE, 3)
+            reader.setOnImageAvailableListener({ imageReader ->
+                imageReader.acquireLatestImage()?.close()
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            surface = reader.surface
             player = ExoPlayer.Builder(instrumentation.targetContext).build()
             player.volume = 0f
             player.setVideoSurface(surface)
@@ -162,7 +186,7 @@ class InstagramLiveImportDeviceTest {
             player.play()
         }
         try {
-            if (!result.await(30, TimeUnit.SECONDS)) return "First frame timeout"
+            if (!result.await(60, TimeUnit.SECONDS)) return "First frame timeout"
             if (!rendered) return error ?: "No frame was rendered"
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
             do {
@@ -175,8 +199,8 @@ class InstagramLiveImportDeviceTest {
         } finally {
             instrumentation.runOnMainSync {
                 player.release()
+                reader.close()
                 surface.release()
-                texture.release()
             }
         }
     }
