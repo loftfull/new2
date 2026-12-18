@@ -59,6 +59,7 @@ class NotesRuntimeTest {
         pager.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Слайд 1 из 2"))
         compose.onNodeWithTag("title-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("material-edit-${entry.id}", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Редактировать заметку").performClick()
         val image = compose.onNodeWithTag("feed-carousel-slide-first", useUnmergedTree = true)
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("feed-carousel-slide-first", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         image.performTouchInput { swipeLeft() }
@@ -81,6 +82,7 @@ class NotesRuntimeTest {
         compose.waitUntil(15_000) { store.entries.value.any { it.savedInNotes && it.title == "План поездки" } }
         val id = store.entries.value.single { it.savedInNotes && it.title == "План поездки" }.id
         compose.onNodeWithTag("material-edit-$id", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Редактировать заметку").performClick()
         compose.onNodeWithTag("notes-body-field").performTextReplacement("Маршрут обновлён")
         compose.onNodeWithText("Сохранить заметку").performClick()
         compose.waitUntil(15_000) { store.entries.value.any { it.id == id && "Маршрут обновлён" in it.readerBody } }

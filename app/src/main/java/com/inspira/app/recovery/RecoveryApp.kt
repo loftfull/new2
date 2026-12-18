@@ -105,6 +105,7 @@ private fun RecoveryLibrary(
     }
     val tagAliases by store.tagAliases.collectAsState()
     val hiddenLegacyTags by store.hiddenLegacyTagKeys.collectAsState()
+    val tagCatalog by store.tagCatalog.collectAsState()
     val relatedIndex by produceState<RelatedMaterials?>(null, all, tagAliases, hiddenLegacyTags) {
         value = withContext(Dispatchers.Default) { RelatedMaterials(all, tagAliases, hiddenLegacyTags) }
     }
@@ -1339,6 +1340,11 @@ private fun RecoveryLibrary(
                     ).joinToString(" · "),
                     count = count.takeUnless { filtering || filterError != null },
                     scopedEntries = filterScope, aliases = tagAliases, hiddenLegacyTags = hiddenLegacyTags,
+                    tagCatalog = tagCatalog, onChangeCatalogTag = { label, visible ->
+                        task { store.setCatalogTag(label, visible); if (visible) "Тег добавлен" else "Тег убран из списка" }
+                    }, onHideAutoTag = { label ->
+                        task { store.setLegacyTagVisibility(setOf(label), true); "Автоматический тег скрыт" }
+                    },
                     tagsExpanded = filterTagsExpanded,
                     onToggleTags = { filterTagsExpanded = !filterTagsExpanded },
                     onRenameTag = { old, new ->
@@ -1441,7 +1447,7 @@ private fun RecoveryLibrary(
                 var saving by remember(id) { mutableStateOf(false) }
                 var error by rememberSaveable(id) { mutableStateOf<String?>(null) }
                 MaterialEditor(entry,
-                    suggestions = remember(catalogEntries) { catalogEntries.flatMap(LibraryEntry::manualTags) }, aliases = tagAliases,
+                    suggestions = remember(catalogEntries, tagCatalog, tagAliases) { tagCatalog.ownTags(catalogEntries.flatMap(LibraryEntry::manualTags), tagAliases) }, aliases = tagAliases,
                     topics = assignableTopics, saving = saving, error = error,
                     onDismiss = { editId = null }, onSave = { title, note, newTopic, newTags ->
                     if (!saving) {

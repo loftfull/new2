@@ -52,16 +52,25 @@ class InstagramLiveImportDeviceTest {
             folder.resolve("result.json").writeText(JSONArray(reports.sortedBy { it.optInt("index") }).toString(2))
         }
 
-        // Keep a small network window while allowing saves that already reached READY
-        // to move forward independently of their optional OCR work.
-        val waiting = ArrayDeque(urls.withIndex().toList())
-        val pending = mutableListOf<Pair<IndexedValue<String>, String>>()
-        val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(10)
-        while (waiting.isNotEmpty() || pending.isNotEmpty()) {
-            val batch = buildList {
-                repeat(minOf(8 - pending.size, waiting.size)) { add(waiting.removeFirst()) }
+        val pending = urls.withIndex().zip(store.saveLinks(urls)).toMutableList()
+        var playedDuringImport = false
+        val concurrentPlayback = folder.resolve("playback-during-import.json")
+        concurrentPlayback.delete()
+        val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(20)
+        while (pending.isNotEmpty()) {
+            if (!playedDuringImport && pending.any { (_, id) -> store.find(id)?.needsImport == true }) {
+                val clip = pending.asSequence().mapNotNull { (_, id) -> store.find(id) }
+                    .flatMap { entry -> entry.content.asSequence().map { entry to it } }
+                    .firstOrNull { (_, asset) -> store.usableVideoFile(asset) != null }
+                if (clip != null) {
+                    val (entry, asset) = clip
+                    val result = playFile(requireNotNull(store.usableVideoFile(asset, verifySha256 = true)))
+                    concurrentPlayback.writeText(JSONObject()
+                        .put("url", entry.url).put("state", entry.state).put("result", result).toString(2))
+                    playedDuringImport = true
+                    if (result != "PASS") failures += "Playback during import: $result"
+                }
             }
-            if (batch.isNotEmpty()) pending += batch.zip(store.saveLinks(batch.map { it.value }))
             val finishedOrExpired = pending.filter { (_, id) ->
                 val entry = store.find(id) ?: return@filter false
                 // READY is saved before optional OCR finishes. PARTIAL may still be retried.
@@ -84,7 +93,7 @@ class InstagramLiveImportDeviceTest {
                         .put("format", entry.format).put("captionChars", entry.readerBody.length)
                         .put("authorProfile", entry.authorProfileUrl() != null).put("poster", entry.localCover(store) != null)
                         .put("expected", entry.web?.optInt("instagramExpectedAssets") ?: 0).put("message", entry.error)
-                    check(entry.state == "READY" || queue.isNotEmpty() && queue.all { it.state.isFinished }) {
+                    check(queue.isEmpty() && entry.state == "READY" || queue.isNotEmpty() && queue.all { it.state.isFinished }) {
                         "Import is still running"
                     }
                     check(entry.url == indexed.value && entry.state in setOf("READY", "PARTIAL"))

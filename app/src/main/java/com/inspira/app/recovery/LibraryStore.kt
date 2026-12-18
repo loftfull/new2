@@ -45,6 +45,7 @@ internal fun canonicalUrl(raw: String): String {
     val instagramPost = instagramPostIdentity(raw)
     if (instagramPost != null) return "https://www.instagram.com/${instagramPost.first}/${instagramPost.second}/"
     xPostId(raw)?.let { return xCanonicalPost(it) }
+    maxMessagePath(raw)?.let { return "https://max.ru$it" }
     val path = u.rawPath.ifBlank { "/" }
     val query = when {
         host == "youtu.be" -> null
@@ -77,7 +78,7 @@ internal fun sourceName(url: String): String {
     fun domain(d: String) = h == d || h.endsWith(".$d")
     return when { domain("instagram.com") -> "Instagram"; domain("youtube.com") || domain("youtu.be") -> "YouTube"
         domain("t.me") || domain("telegram.me") || domain("telegram.org") -> "Telegram"
-        xHost(h) -> "X"; domain("vc.ru") -> "VC"; h.isBlank() -> "Файлы"; else -> "Internet" }
+        xHost(h) -> "X"; h == "max.ru" || h == "web.max.ru" -> "MAX"; domain("vc.ru") -> "VC"; h.isBlank() -> "Файлы"; else -> "Internet" }
 }
 internal data class LibraryEntry(val json: JSONObject) {
     val id get() = json.text("id")
@@ -219,6 +220,12 @@ internal class LibraryStore(
         legacyTagVisibility.getStringSet("hidden", emptySet()).orEmpty().toSet()
     )
     val hiddenLegacyTagKeys = mutableHiddenLegacyTagKeys.asStateFlow()
+    private val mutableTagCatalog = MutableStateFlow(TagCatalogPreferences(
+        legacyTagVisibility.getStringSet("custom", emptySet()).orEmpty().toSet(),
+        legacyTagVisibility.getStringSet("hiddenManual", emptySet()).orEmpty().toSet(),
+    ))
+    val tagCatalog = mutableTagCatalog.asStateFlow()
+
     val mediaRoot = File(app.filesDir, "library-media").apply { mkdirs() }
     private val topicAppearanceArchive by lazy { TopicAppearanceArchive(app, projectId, mediaRoot) }
     private val mutableTopicAppearanceRevision = MutableStateFlow(0)
@@ -621,6 +628,19 @@ internal class LibraryStore(
             "Не удалось изменить видимость импортированных тегов"
         }
         mutableHiddenLegacyTagKeys.value = updated
+    }
+
+    @Synchronized fun setCatalogTag(raw: String, visible: Boolean) {
+        val label = cleanTags(listOf(raw)).singleOrNull() ?: return
+        val key = tagKey(tagAliases.value.canonical(label))
+        val current = tagCatalog.value
+        val added = current.added.filterNot { tagKey(tagAliases.value.canonical(it)) == key }.toSet()
+        val hidden = current.hidden.filterNot { tagKey(tagAliases.value.canonical(it)) == key }.toSet()
+        val updated = if (visible) TagCatalogPreferences(added + label, hidden)
+            else TagCatalogPreferences(added, hidden + key)
+        check(legacyTagVisibility.edit().putStringSet("custom", updated.added)
+            .putStringSet("hiddenManual", updated.hidden).commit()) { "Не удалось изменить каталог тегов" }
+        mutableTagCatalog.value = updated
     }
 
     private fun saveTagAliases(value: TagAliases) {
@@ -1251,8 +1271,20 @@ internal class LibraryStore(
         val exact = readableDatabase.rawQuery("SELECT id,deleted FROM materials WHERE url=?", arrayOf(normalized)).use { c ->
             if (c.moveToFirst()) c.getString(0) to (c.getLong(1) != 0L) else null
         }
-        val matches = listOfNotNull(exact, findLegacyInstagram(normalized), findLegacyX(normalized), findLegacyYouTube(normalized))
+        val matches = listOfNotNull(exact, findLegacyInstagram(normalized), findLegacyX(normalized),
+            findLegacyYouTube(normalized), findLegacyMax(normalized))
         return matches.firstOrNull { !it.second } ?: matches.firstOrNull()
+    }
+
+    private fun findLegacyMax(normalized: String): Pair<String, Boolean>? {
+        val path = maxMessagePath(normalized) ?: return null
+        return readableDatabase.rawQuery("SELECT id,deleted,url FROM materials WHERE url LIKE ? ORDER BY deleted,rowid",
+            arrayOf("%max.ru/c/%")).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (maxMessagePath(cursor.getString(2)) == path) return@use cursor.getString(0) to (cursor.getLong(1) != 0L)
+            }
+            null
+        }
     }
 
     private fun findLegacyYouTube(normalized: String): Pair<String, Boolean>? {

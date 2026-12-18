@@ -156,7 +156,8 @@ internal fun AddMaterialSheet(
         listOf(preview?.title.orEmpty(), preview?.originalCaption.orEmpty().ifBlank { preview?.description.orEmpty() },
             sharedCaption).filter(String::isNotBlank).distinct().joinToString("\n").take(2400)
     }
-    val existingTags = remember(entries, tagAliases) { tagAliases.display(entries.flatMap(LibraryEntry::manualTags)) }
+    val tagCatalog by store.tagCatalog.collectAsState()
+    val existingTags = remember(entries, tagAliases, tagCatalog) { tagCatalog.ownTags(entries.flatMap(LibraryEntry::manualTags), tagAliases) }
     val aiTopics = topicCatalog.take(100)
     val aiCollections = destinations.take(80)
     LaunchedEffect(urlText, requestNumber) {

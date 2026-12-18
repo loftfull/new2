@@ -530,7 +530,7 @@ internal fun displayText(raw: String): String =
                         if (e.textPart == null && e.collectionPhotos.isEmpty()) onCollection(e.id) else collectEntry = e.id
                     })
                     val url = e.url.ifBlank { e.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() }
-                    if (url.isNotBlank()) add(Triple("link", "Источник") {
+                    if (url.isNotBlank()) add(Triple("link", if (maxMessagePath(url) != null) "Открыть в MAX" else "Источник") {
                         sourceAuthor = e.authorProfileUrl(url)
                         sourceActions = url
                     })
@@ -959,7 +959,10 @@ internal fun displayText(raw: String): String =
     tagsFor?.let { id ->
         entries.find { it.id == id }?.let { entry ->
             val aliases by store.tagAliases.collectAsState()
-            val suggestions = remember(referenceLibrary) { referenceLibrary.flatMap(LibraryEntry::manualTags) }
+            val catalog by store.tagCatalog.collectAsState()
+            val suggestions = remember(referenceLibrary, catalog, aliases) {
+                catalog.ownTags(referenceLibrary.flatMap(LibraryEntry::manualTags), aliases)
+            }
             MaterialTagSheet(entry, operation != null, onDismiss = { tagsFor = null }, suggestions, aliases) { tags ->
                 if (tags == alphabeticalTags(entry.manualTags)) tagsFor = null
                 else perform("Сохранение тегов", work = { store.setMaterialTags(id, tags) }, done = { tagsFor = null })
@@ -1100,7 +1103,7 @@ internal fun displayText(raw: String): String =
                 Uri.parse(url).host?.let { host -> Text(host, color = HubPalette.Muted, style = HubType.Metadata) }
                 SelectionContainer { Text(url, color = HubPalette.Ink, style = HubType.Body) }
             }
-            PostAction("link", "Открыть") { sourceActions = null; openSourceUrl(url) }
+            PostAction("link", if (maxMessagePath(url) != null) "Открыть в MAX" else "Открыть") { sourceActions = null; openSourceUrl(url) }
             sourceAuthor?.let { profile ->
                 PostAction("link", "Профиль автора") { sourceActions = null; openSourceUrl(profile) }
             }

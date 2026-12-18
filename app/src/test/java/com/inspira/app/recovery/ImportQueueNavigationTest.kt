@@ -67,6 +67,7 @@ class ImportQueueNavigationTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("material-edit-$id").fetchSemanticsNodes().isNotEmpty() }
 
         compose.onNodeWithTag("material-edit-$id").performClick()
+        compose.onNodeWithText("Изменить название, тему или раздел").performClick()
         compose.onNodeWithTag("quick-material-title").performTextReplacement("Готовый материал")
         compose.onNodeWithTag("material-topic-save").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Материал обновлён").fetchSemanticsNodes().isNotEmpty() }

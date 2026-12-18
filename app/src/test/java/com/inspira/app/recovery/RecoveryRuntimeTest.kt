@@ -438,6 +438,7 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("catalog-scope", useUnmergedTree = true).assertTextEquals("Дизайн")
         val menu = compose.onNodeWithTag("material-edit-$id")
         menu.performClick()
+        compose.onNodeWithText("Изменить название, тему или раздел").performClick()
         compose.onNodeWithTag("quick-material-title").assertIsDisplayed().performTextReplacement("Новое название")
         compose.onNodeWithTag("material-topic-save").performClick()
         compose.waitUntil(10_000) { store.find(id)?.readerTitle == "Новое название" }
@@ -446,6 +447,7 @@ class RecoveryRuntimeTest {
         assertEquals("Моя заметка", store.find(id)?.note)
         assertEquals(listOf("Пример"), store.find(id)?.tags)
         menu.performClick()
+        compose.onNodeWithText("Изменить название, тему или раздел").performClick()
         compose.onNode(hasText("Разработка") and hasAnyAncestor(hasTestTag("organization-topics"))).performScrollTo().performClick()
         compose.onNodeWithTag("material-topic-save").performClick()
         compose.waitUntil(10_000) { store.find(id)?.topic == "Разработка" }
@@ -509,10 +511,10 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("topics-row-0").performScrollToNode(hasTestTag("topic-tile-Без темы"))
         compose.onNodeWithTag("topic-cover-inbox", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithTag("filter-more-tags").performScrollTo().performClick()
+        compose.onNodeWithTag("filter-own-tag-rail").performScrollTo()
         compose.onNodeWithTag("inline-tag-Ручная метка").assertExists()
         compose.onNodeWithTag("inline-tag-Автоматическая метка").assertDoesNotExist()
-        compose.onNodeWithText("Авто теги").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("filter-more-tags").performScrollTo().performClick()
         compose.onNodeWithTag("inline-tag-Автоматическая метка").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithTag("inline-tag-Скрытая метка").assertDoesNotExist()
         compose.onNodeWithText("Показать 1").assertIsDisplayed()

@@ -3,6 +3,10 @@
 package com.inspira.app.recovery
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -11,8 +15,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.YearMonth
 import java.util.Locale
 
@@ -53,87 +58,110 @@ internal fun InlineTagFilters(
     onSelect: (List<String>) -> Unit,
     onRename: (String, String) -> Unit,
     onManage: () -> Unit,
-    hiddenLegacyTags: Set<String> = emptySet(),
+    hiddenLegacyTags: Set<String>,
+    automaticExpanded: Boolean,
+    onToggleAutomatic: () -> Unit,
+    tagCatalog: TagCatalogPreferences,
+    onChangeCatalogTag: (String, Boolean) -> Unit,
+    onHideAutoTag: (String) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    var sort by rememberSaveable { mutableStateOf("А–Я") }
-    var sortOpen by remember { mutableStateOf(false) }
-    var automatic by rememberSaveable { mutableStateOf(false) }
-    var limit by rememberSaveable(query, sort, automatic) { mutableIntStateOf(30) }
-    var renameFrom by rememberSaveable { mutableStateOf<String?>(null) }
-    var renameTo by rememberSaveable { mutableStateOf("") }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var tagToEdit by rememberSaveable { mutableStateOf<String?>(null) }
+    var newLabel by rememberSaveable { mutableStateOf("") }
+    var autoToHide by rememberSaveable { mutableStateOf<String?>(null) }
+    var visibleAutoRows by rememberSaveable(query) { mutableIntStateOf(3) }
     val (manual, auto) = remember(entries, aliases, hiddenLegacyTags) { catalogTagsByOrigin(entries, aliases, hiddenLegacyTags) }
-    val counts = remember(entries, aliases) { tagUsageCounts(entries, aliases) }
-    val options = remember(manual, auto, counts, automatic, query, sort, selected, aliases) {
-        val visible = if (automatic) auto else manual
-        val autoKeys = (auto.mapTo(hashSetOf(), ::tagKey) + hiddenLegacyTags) - manual.mapTo(hashSetOf(), ::tagKey)
-        val canonical = alphabeticalTags(visible + aliases.display(selected).filter { (tagKey(it) in autoKeys) == automatic })
-        val wanted = canonical.filter { aliases.matches(it, tagKey(query)) }
-        when (sort) {
-            "Я–А" -> wanted.asReversed()
-            "По частоте" -> wanted.sortedByDescending { counts[tagKey(it)] ?: 0 }
-            else -> wanted
-        }
+    val ownTags = remember(manual, aliases, tagCatalog, query) {
+        tagCatalog.ownTags(manual, aliases).filter { aliases.matches(it, tagKey(query)) }
     }
-    Column(Modifier.fillMaxWidth().background(HubPalette.Background, RoundedCornerShape(14.dp)).padding(horizontal = 9.dp, vertical = 6.dp)
-        .testTag("tag-filter-sheet")) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            FilterOption("Мои теги", !automatic, Modifier.weight(1f)) {
-                automatic = false
-                renameFrom = null
+    val autoRows = remember(auto, aliases, tagCatalog.added, query) {
+        val addedKeys = aliases.display(tagCatalog.added.toList()).mapTo(hashSetOf(), ::tagKey)
+        auto.filter { tagKey(it) !in addedKeys && aliases.matches(it, tagKey(query)) }.chunked(20)
+    }
+    val selectedKeys = selected.mapTo(hashSetOf()) { tagKey(aliases.canonical(it)) }
+    fun toggle(label: String) {
+        val key = tagKey(label)
+        onSelect(if (key in selectedKeys) selected.filterNot { tagKey(aliases.canonical(it)) == key } else selected + label)
+    }
+
+    Column(Modifier.fillMaxWidth().background(HubPalette.Background, RoundedCornerShape(14.dp))
+        .padding(horizontal = 8.dp, vertical = 6.dp).testTag("tag-filter-sheet")) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Мои теги", Modifier.weight(1f), color = HubPalette.Ink, style = HubType.Metadata)
+            CatalogBareIcon("add", "Добавить тег", tag = "filter-create-tag") {
+                tagToEdit = ""
+                newLabel = query
             }
-            FilterOption("Авто теги", automatic, Modifier.weight(1f)) {
-                automatic = true
-                renameFrom = null
-            }
+            CatalogBareIcon(if (editing) "check" else "edit", if (editing) "Завершить редактирование" else "Редактировать теги",
+                active = editing) { editing = !editing }
+            CatalogBareIcon("tune", "Управление тегами", onClick = onManage)
         }
         HubSearchField(query, { query = it.take(128) }, "Найти тег")
-        SelectedTagChips(aliases.display(selected), onRemove = { tag ->
-            onSelect(selected.filterNot { tagKey(aliases.canonical(it)) == tagKey(tag) })
-        }, removeLabel = "Снять тег")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box {
-                CatalogPill(sort, "sort", description = "Сортировка тегов") { sortOpen = true }
-                DropdownMenu(sortOpen, { sortOpen = false }) {
-                    listOf("А–Я", "Я–А", "По частоте").forEach { style ->
-                        DropdownMenuItem(text = { Text(style) }, onClick = { sort = style; sortOpen = false })
-                    }
-                }
+        LazyRow(Modifier.fillMaxWidth().testTag("filter-own-tag-rail"),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            item {
+                FilterOption("Все теги", selected.isEmpty()) { onSelect(emptyList()) }
             }
-            CatalogPill("Изменить", "edit", description = "Редактировать теги") {
-                renameFrom = if (renameFrom == null) "" else null
-                renameTo = ""
-            }
-            CatalogPill("Управление", "tune", description = "Управление тегами", onClick = onManage)
-            if (selected.isNotEmpty()) CatalogPill("Очистить", "close", description = "Снять выбор тегов") { onSelect(emptyList()) }
-        }
-        val editing = renameFrom != null
-        if (editing) Text("Выберите тег для переименования", fontSize = 12.sp, color = HubPalette.Muted)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            options.take(limit).forEach { label ->
-                val chosen = selected.any { tagKey(aliases.canonical(it)) == tagKey(label) }
-                TagChip(label, picked = if (editing) renameFrom == label else chosen,
+            items(ownTags, key = ::tagKey) { label ->
+                TagChip(label, picked = tagKey(label) in selectedKeys,
                     modifier = Modifier.testTag("inline-tag-$label"), onClick = {
-                        if (editing) { renameFrom = label; renameTo = label }
-                        else onSelect(if (chosen) selected.filterNot { tagKey(aliases.canonical(it)) == tagKey(label) } else selected + label)
+                        if (editing) { tagToEdit = label; newLabel = label } else toggle(label)
                     })
             }
         }
-        if (options.isEmpty()) Text(if (query.isNotBlank()) "Теги не найдены"
-            else if (automatic) "Автоматических тегов пока нет" else "Своих тегов пока нет",
-            Modifier.padding(6.dp), color = HubPalette.Muted)
-        if (options.size > limit) TextButton(onClick = { limit += 30 }) { Text("Показать ещё") }
-        renameFrom?.takeIf(String::isNotBlank)?.let { old ->
-            OutlinedTextField(renameTo, { renameTo = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("Новое название тега") })
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { renameFrom = null }) { Text("Отмена") }
-                TextButton(onClick = {
-                    onRename(old, renameTo)
-                    renameFrom = null
-                }, enabled = cleanTags(listOf(renameTo)).isNotEmpty() && tagKey(old) != tagKey(renameTo)) { Text("Сохранить тег") }
-            }
+        SelectedTagChips(aliases.display(selected), onRemove = ::toggle, removeLabel = "Снять тег")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Авто теги", Modifier.weight(1f), color = HubPalette.Muted, style = HubType.Metadata)
+            CatalogBareIcon(if (automaticExpanded) "up" else "down",
+                if (automaticExpanded) "Свернуть автоматические теги" else "Раскрыть автоматические теги",
+                active = automaticExpanded, tag = "filter-more-tags", onClick = onToggleAutomatic)
         }
+        if (automaticExpanded) {
+            if (autoRows.isEmpty()) Text(if (query.isBlank()) "Автоматических тегов пока нет" else "Теги не найдены",
+                Modifier.padding(6.dp), color = HubPalette.Muted, style = HubType.Metadata)
+            for (row in autoRows.take(visibleAutoRows)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).semantics {
+                    stateDescription = "${row.size} тегов"
+                }, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (label in row) {
+                        TagChip(label, picked = tagKey(label) in selectedKeys,
+                            modifier = Modifier.testTag("inline-tag-$label"), onClick = {
+                                if (editing) autoToHide = label else toggle(label)
+                            })
+                    }
+                }
+            }
+            if (autoRows.size > visibleAutoRows) TextButton(onClick = { visibleAutoRows += 3 }) { Text("Показать ещё") }
+        }
+    }
+
+    tagToEdit?.let { old ->
+        val title = if (old.isBlank()) "Добавить тег" else "Изменить тег"
+        AlertDialog(onDismissRequest = { tagToEdit = null }, title = { Text(title) }, text = {
+            Column {
+                OutlinedTextField(newLabel, { newLabel = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Название тега") })
+                if (old.isNotBlank()) TextButton(onClick = {
+                    onChangeCatalogTag(old, false)
+                    if (tagKey(old) in selectedKeys) toggle(old)
+                    tagToEdit = null
+                }) { Text("Убрать из списка") }
+            }
+        }, confirmButton = {
+            TextButton(onClick = {
+                if (old.isBlank()) onChangeCatalogTag(newLabel, true) else onRename(old, newLabel)
+                tagToEdit = null
+            }, enabled = cleanTags(listOf(newLabel)).isNotEmpty() && tagKey(old) != tagKey(newLabel)) { Text("Сохранить тег") }
+        }, dismissButton = { TextButton(onClick = { tagToEdit = null }) { Text("Отмена") } })
+    }
+    autoToHide?.let { label ->
+        AlertDialog(onDismissRequest = { autoToHide = null }, title = { Text("Скрыть тег «$label»?") },
+            confirmButton = { TextButton(onClick = {
+                onHideAutoTag(label)
+                if (tagKey(label) in selectedKeys) toggle(label)
+                autoToHide = null
+            }) { Text("Скрыть") } },
+            dismissButton = { TextButton(onClick = { autoToHide = null }) { Text("Отмена") } })
     }
 }

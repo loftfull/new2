@@ -445,7 +445,7 @@ internal fun LibraryCatalog(
                     MaterialTile(entry, store, if (wide) 1 else layoutColumns, feedView = wide,
                         selectedTopic = topic, onEdit = onEditMaterial?.let { edit -> { edit(entry.id) } },
                         onOpenSlide = onOpenSlide?.let { open -> { attachment -> open(entry.id, attachment) } },
-                        preservePortrait = denseMedia && wide && entry.id in portraits,
+                        automaticCover = automatic,
                         mediaPresentation = presentation) { onOpen(entry.id) }
                 }
             }
@@ -919,7 +919,7 @@ internal fun MaterialTile(
     onEdit: (() -> Unit)? = null,
     editLabel: String = "Изменить название, тему или раздел",
     onOpenSlide: ((String) -> Unit)? = null,
-    preservePortrait: Boolean = false,
+    automaticCover: Boolean = false,
     mediaPresentation: CatalogMediaPresentation? = null,
     onClick: () -> Unit,
 ) {
@@ -990,8 +990,9 @@ internal fun MaterialTile(
     val posterRatio = if (file != null) rememberPhotoRatio(cover, file) else null
     val sourceRatio = if (prefersVideoFrame) assetAspectRatio(video) ?: posterRatio else posterRatio
     val portrait = sourceRatio?.takeIf { it < 1f && (isVideo || kind in listOf("image", "stack", "scan") || instagramPosterOnly) }
-    val fitPreview = (mediaPresentation == null && !feedView && portrait != null) || instagramPosterOnly || missingVideo
+    val fitPreview = !automaticCover && ((mediaPresentation == null && !feedView && portrait != null) || instagramPosterOnly || missingVideo)
     val previewRatio = when {
+        automaticCover -> if (feedView) 16f / 9f else 4f / 3f
         mediaPresentation != null -> mediaPresentation.ratio
         feedView -> 16f / 9f
         portrait != null -> portrait.coerceAtLeast(if (compact) .84f else .72f)
@@ -1051,10 +1052,37 @@ internal fun MaterialTile(
     }
 
     @Composable
+    fun More(onCover: Boolean) {
+        val edit = onEdit ?: return
+        var expanded by remember { mutableStateOf(false) }
+        Box {
+            if (onCover) {
+                Box(Modifier.size(HubDimensions.TouchTarget).clickable(role = Role.Button, onClick = { expanded = true })
+                    .semantics { contentDescription = "Прочее" }.testTag("material-edit-${entry.id}"),
+                    contentAlignment = Alignment.Center) {
+                    Box(Modifier.offset(x = .8.dp, y = 1.dp)) { Glyph("more", Color.Black.copy(alpha = .8f), 19.dp) }
+                    Glyph("more", Color.White, 19.dp)
+                }
+            } else {
+                CatalogBareIcon("more", "Прочее", glyphSize = 19.dp, tag = "material-edit-${entry.id}") { expanded = true }
+            }
+            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuItem(text = { Text(editLabel) }, onClick = { expanded = false; edit() })
+                if (!automaticCover && file != null) {
+                    DropdownMenuItem(text = { Text("Настроить кадр обложки") }, onClick = {
+                        expanded = false
+                        framingAttachment = cover.text("id")
+                    })
+                }
+            }
+        }
+    }
+
+    @Composable
     fun Preview(modifier: Modifier) {
         val previewShape = if (photoTile) cardShape else if (row) RoundedCornerShape(HubDimensions.FieldRadius)
             else RoundedCornerShape(topStart = HubDimensions.CardRadius, topEnd = HubDimensions.CardRadius)
-        val gestures = if (!swipeSlides && cover != null && file != null) Modifier.combinedClickable(
+        val gestures = if (!automaticCover && !swipeSlides && cover != null && file != null) Modifier.combinedClickable(
             onClick = ::open, onLongClickLabel = "Настроить кадр обложки", onLongClick = { framingAttachment = cover.text("id") },
         ) else Modifier
         Box(modifier.onSizeChanged { size ->
@@ -1084,21 +1112,21 @@ internal fun MaterialTile(
                             .combinedClickable(onClickLabel = "Открыть материал",
                                 onClick = { onOpenSlide?.invoke(asset.text("id")) ?: open() },
                                 onLongClickLabel = "Настроить кадр изображения",
-                                onLongClick = if (isVideoSlide) null else { { framingAttachment = asset.text("id") } }),
-                        fit = true, target = 512,
+                                onLongClick = if (isVideoSlide || automaticCover) null else { { framingAttachment = asset.text("id") } }),
+                        fit = !automaticCover, fillBounds = automaticCover, target = 512,
                         videoFile = local.takeIf { isVideoSlide }, preferVideoFrame = isVideoSlide,
-                        framing = entry.imageFraming(asset))
+                        framing = entry.imageFraming(asset).takeUnless { automaticCover })
                 }
                 MediaCornerBadge(kind, typeLabel, "${pager.settledPage + 1}/${slides.size}",
                     "Слайд ${pager.settledPage + 1} из ${slides.size}", Modifier.align(Alignment.BottomEnd).padding(5.dp),
                     contentTag = entry.id)
             } else if (hasPreview) {
                 LocalPicture(file, entry.readerTitle,
-                    Modifier.fillMaxSize(), fit = fitPreview || preservePortrait, target = 512, videoFile = videoFile,
+                    Modifier.fillMaxSize(), fit = fitPreview, fillBounds = automaticCover, target = 512, videoFile = videoFile,
                     preferVideoFrame = kind == "video",
                     catalogCover = coverKey, coverShape = previewShape,
                     onPictureReady = if (motion != null && coverKey != null) ({ previewBitmap = it }) else null,
-                    framing = framing)
+                    framing = framing.takeUnless { automaticCover })
                 MediaCornerBadge(kind, typeLabel, measure, measureDescription,
                     Modifier.align(if (mediaPresentation == CatalogMediaPresentation.Portrait) Alignment.TopStart else Alignment.BottomEnd)
                         .padding(if (compact || row) 3.dp else 5.dp),
@@ -1111,15 +1139,7 @@ internal fun MaterialTile(
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (onEdit != null && !(row && !photoTile)) Box(Modifier.align(Alignment.TopEnd).size(HubDimensions.TouchTarget)
-                .clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onEdit)
-                .semantics { contentDescription = editLabel }
-                .testTag("material-edit-${entry.id}"), contentAlignment = Alignment.TopEnd) {
-                Box(Modifier.padding(4.dp).size(30.dp).background(Color(0xD9212E40), RoundedCornerShape(9.dp)),
-                    contentAlignment = Alignment.Center) {
-                    Glyph("edit", Color.White, 16.dp)
-                }
-            }
+            if (onEdit != null && !row) Box(Modifier.align(Alignment.TopEnd)) { More(onCover = hasPreview || swipeSlides) }
         }
     }
 
@@ -1133,8 +1153,7 @@ internal fun MaterialTile(
                 color = HubPalette.Ink)
             else Spacer(Modifier.weight(1f))
             if (editInText) {
-                CatalogBareIcon("edit", editLabel,
-                    glyphSize = 18.dp, tag = "material-edit-${entry.id}", onClick = checkNotNull(onEdit))
+                More(onCover = false)
             }
         }
     }
@@ -1210,7 +1229,7 @@ internal fun MaterialTile(
     if (editAsset != null && editFile != null) {
         val videoFrame = editAsset == cover && prefersVideoFrame
         ImageFramingSheet(entry, editAsset, editFile, store, renderedPreviewRatio, onDismiss = { framingAttachment = null },
-            fillByDefault = !swipeSlides && !fitPreview && !preservePortrait, videoFrameSource = videoFile.takeIf { videoFrame },
+            fillByDefault = !swipeSlides && !fitPreview, videoFrameSource = videoFile.takeIf { videoFrame },
             videoFrameRatio = previewBitmap?.takeIf { videoFrame }?.let { it.width.toFloat() / it.height }
                 ?: assetAspectRatio(video).takeIf { videoFrame })
     }

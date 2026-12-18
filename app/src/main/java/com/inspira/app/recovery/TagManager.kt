@@ -28,6 +28,7 @@ private enum class TagCatalogPage(val title: String) {
 internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClose: () -> Unit) {
     val aliases by store.tagAliases.collectAsState()
     val hiddenLegacy by store.hiddenLegacyTagKeys.collectAsState()
+    val tagCatalog by store.tagCatalog.collectAsState()
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
     var chosen by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -44,7 +45,7 @@ internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClos
     val counts = remember(entries, aliases) { tagUsageCounts(entries, aliases) }
     val groups = remember(aliases) { aliases.rules.entries.groupBy({ it.value }, { it.key }) }
     val names = when (page) {
-        TagCatalogPage.Confirmed -> manual
+        TagCatalogPage.Confirmed -> tagCatalog.ownTags(manual, aliases)
         TagCatalogPage.Legacy -> automatic
         TagCatalogPage.Aliases -> alphabeticalTags(groups.keys.toList())
     }

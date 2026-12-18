@@ -68,7 +68,7 @@ class CatalogBadgeRuntimeTest {
         compose.waitForIdle()
     }
 
-    @Test fun automaticCatalogUsesThreePortraitTilesOrTwoAndAWideCard() {
+    @Test fun automaticCatalogUsesLandscapePreviewsAndFillsRows() {
         fun video(id: String, url: String, color: Int, portrait: Boolean = true): LibraryEntry = LibraryEntry(JSONObject()
             .put("id", id).put("title", "Материал $id").put("sourceUrl", url).put("state", "PARTIAL")
             .put("attachments", JSONArray().put(image(id, color, "POSTER",
@@ -93,12 +93,12 @@ class CatalogBadgeRuntimeTest {
             val rect = bounds(entry)
             return (rect.right - rect.left) / (rect.bottom - rect.top)
         }
-        assertEquals(.75f, ratio(shorts[0]), .02f)
+        assertEquals(4f / 3f, ratio(shorts[0]), .02f)
         assertEquals(bounds(shorts[0]).top, bounds(shorts[2]).top)
         assertTrue(bounds(shorts[0]).right < bounds(shorts[1]).left)
         compose.onRoot().captureRoboImage("recovery-auto-mosaic.png")
         compose.runOnIdle { media.value = shorts.take(2) + wide }
-        assertEquals(2f / 3f, ratio(shorts[0]), .02f)
+        assertEquals(4f / 3f, ratio(shorts[0]), .02f)
         assertEquals(bounds(shorts[0]).top, bounds(shorts[1]).top)
         val shortRow = bounds(shorts[0]).left to bounds(shorts[1]).right
         compose.onNodeWithTag("material-grid").performScrollToNode(hasTestTag("material-wide"))

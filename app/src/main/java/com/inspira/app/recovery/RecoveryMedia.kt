@@ -134,10 +134,15 @@ internal fun rememberVideoPlaybackHistory(): MutableMap<String, VideoPlayback> =
     catalogCover: CoverMotionKey? = null, coverShape: Shape? = null,
     onPictureReady: ((android.graphics.Bitmap?) -> Unit)? = null,
     preferVideoFrame: Boolean = false,
+    fillBounds: Boolean = false,
 ) {
     val context = LocalContext.current
     val motion = LocalCatalogCoverMotion.current?.takeIf { it.entryId == catalogCover?.entryId }
-    val contentScale = if (fit) ContentScale.Fit else ContentScale.Crop
+    val contentScale = when {
+        fillBounds -> ContentScale.FillBounds
+        fit -> ContentScale.Fit
+        else -> ContentScale.Crop
+    }
     val bitmap by key(file, videoFile, target, preferVideoFrame) {
         produceState<android.graphics.Bitmap?>(null) {
             suspend fun decodePoster() = file?.let {
@@ -232,6 +237,14 @@ internal fun orientJpeg(bitmap: android.graphics.Bitmap, file: File): android.gr
     return android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
         .also { if (it !== bitmap) bitmap.recycle() }
 }
+internal fun LibraryEntry.instagramMediaOrder(): List<String> {
+    if (source != "Instagram") return emptyList()
+    return web?.optJSONArray("instagramOriginalIds")?.strings().orEmpty().ifEmpty {
+        readerBlocks.filter { it.text("kind") in setOf("IMAGE", "VIDEO") }
+            .map { it.text("attachmentId") }.filter(String::isNotBlank).distinct()
+    }
+}
+
 internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSONObject> {
     val visuals = entry.visualAttachments.filter {
         val mime = it.text("mimeType")
@@ -244,7 +257,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     val originals = visuals.filter { it.text("role") in setOf("CONTENT", "ORIGINAL", "") }
     if (originals.isEmpty() && requestedId == null && entry.hiddenMedia.isNotEmpty()) return emptyList()
     val socialOrder = entry.orderedSocialMedia
-    val order = entry.web?.optJSONArray("instagramOriginalIds")?.strings().orEmpty().ifEmpty {
+    val order = entry.instagramMediaOrder().ifEmpty {
         if ((entry.web?.optInt("pinterestExpectedAssets") ?: 0) > 0) {
             entry.readerBlocks.filter { it.text("kind") == "IMAGE" }.map { it.text("attachmentId") }.filter(String::isNotBlank)
         } else socialOrder
@@ -347,6 +360,14 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     val ready = !playbackError && (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)
     val canSeek = !playbackError && hasPrepared && durationMs > 0 && player?.isCurrentMediaItemSeekable == true
     val buffering = playbackState == Player.STATE_BUFFERING && wantsPlayback
+    var resumedActivity by remember(lifecycle) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    val videoRequested = resumedActivity && playingAllowed && wantsPlayback && !playbackError && !leavingPlayer
+    DisposableEffect(videoRequested) {
+        if (videoRequested) instagramPlaybackActivity(true)
+        onDispose { if (videoRequested) instagramPlaybackActivity(false) }
+    }
     val audioAttributes = remember { AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).build() }
 
     fun currentPosition() = if (hasPrepared) player?.currentPosition ?: position else position
@@ -452,6 +473,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    resumedActivity = false
                     if (seeking) {
                         seeking = false
                         media.setScrubbingModeEnabled(false)
@@ -460,7 +482,10 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                     publishPosition()
                     media.pause()
                 }
-                Lifecycle.Event.ON_RESUME -> syncPlayback(media)
+                Lifecycle.Event.ON_RESUME -> {
+                    resumedActivity = true
+                    syncPlayback(media)
+                }
                 else -> Unit
             }
         }

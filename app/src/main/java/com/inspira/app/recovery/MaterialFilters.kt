@@ -5,6 +5,7 @@ package com.inspira.app.recovery
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
@@ -90,6 +91,9 @@ internal fun MaterialFiltersSheet(
     onApply: () -> Unit,
     onClose: () -> Unit,
     hiddenLegacyTags: Set<String> = emptySet(),
+    tagCatalog: TagCatalogPreferences = TagCatalogPreferences(),
+    onChangeCatalogTag: (String, Boolean) -> Unit = { _, _ -> },
+    onHideAutoTag: (String) -> Unit = {},
 ) {
     var periodExpanded by rememberSaveable { mutableStateOf(false) }
     CompositionLocalProvider(LocalRippleConfiguration provides null) {
@@ -149,7 +153,7 @@ internal fun MaterialFiltersSheet(
                     }
                     if ((totals["Текст"] ?: 0) > 0) Text("Текстовые материалы доступны в поиске",
                         Modifier.padding(horizontal = 4.dp), color = HubPalette.Muted, fontSize = 11.sp)
-                    FacetBand("Период", "calendar", trailing = {
+                    FacetBand("Период", "calendar", horizontal = true, trailing = {
                         CatalogBareIcon(if (periodExpanded) "up" else "down",
                             if (periodExpanded) "Свернуть календарь" else "Раскрыть календарь",
                             tag = "filter-period-toggle") { periodExpanded = !periodExpanded }
@@ -181,18 +185,11 @@ internal fun MaterialFiltersSheet(
                     }
                     MaterialSortControl(draft.oldestFirst) { onChange(draft.copy(sort = it)) }
                     val selectedTags = aliases.display(draft.tags)
-                    FacetBand("Теги", "tag", trailing = {
-                        CatalogBareIcon(if (tagsExpanded) "up" else "down",
-                            if (tagsExpanded) "Свернуть теги" else "Раскрыть теги",
-                            tag = "filter-more-tags", onClick = onToggleTags)
-                    }) {
-                        FilterOption(if (selectedTags.isEmpty()) "Все теги" else "Выбрано ${selectedTags.size}",
-                            selectedTags.isNotEmpty(), onClick = onToggleTags)
-                        if (selectedTags.isNotEmpty()) FilterOption("Очистить", false) { onChange(draft.copy(tags = emptyList())) }
-                    }
-                    if (tagsExpanded) InlineTagFilters(scopedEntries, aliases, selectedTags,
+                    InlineTagFilters(scopedEntries, aliases, selectedTags,
                         onSelect = { onChange(draft.copy(tags = it)) }, onRename = onRenameTag,
-                        onManage = { onOpen("Управление тегами") }, hiddenLegacyTags = hiddenLegacyTags)
+                        onManage = { onOpen("Управление тегами") }, hiddenLegacyTags = hiddenLegacyTags,
+                        automaticExpanded = tagsExpanded, onToggleAutomatic = onToggleTags,
+                        tagCatalog = tagCatalog, onChangeCatalogTag = onChangeCatalogTag, onHideAutoTag = onHideAutoTag)
                     if (scopeLabel.isNotBlank()) TextButton(onClick = onResetCatalog) { Text("Сбросить область каталога") }
                     if (hasSections) FilterSummaryRow("Разделы", "folder", draft.section?.ifBlank { "Без раздела" } ?: "Все разделы") { onOpen("Разделы") }
                 }
@@ -234,6 +231,7 @@ private fun FilterHeading(title: String, icon: String) {
 private fun FacetBand(
     title: String,
     icon: String,
+    horizontal: Boolean = false,
     trailing: @Composable (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -243,7 +241,12 @@ private fun FacetBand(
             Box(Modifier.weight(1f)) { FilterHeading(title, icon) }
             trailing()
         }
-        FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+        if (horizontal) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()
+                .testTag("filter-period-rail"), horizontalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+        } else {
+            FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+        }
     }
 }
 

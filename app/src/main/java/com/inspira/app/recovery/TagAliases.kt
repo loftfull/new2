@@ -66,6 +66,13 @@ internal class TagAliases(val rules: Map<String, String> = emptyMap()) {
     }
 }
 
+internal data class TagCatalogPreferences(val added: Set<String> = emptySet(), val hidden: Set<String> = emptySet()) {
+    fun ownTags(assigned: List<String>, aliases: TagAliases): List<String> {
+        val hiddenKeys = hidden.mapTo(hashSetOf()) { tagKey(aliases.canonical(it)) }
+        return alphabeticalTags(aliases.display(assigned + added).filterNot { tagKey(it) in hiddenKeys })
+    }
+}
+
 internal fun catalogTagsByOrigin(
     entries: List<LibraryEntry>, aliases: TagAliases, hiddenLegacy: Set<String> = emptySet(),
 ): Pair<List<String>, List<String>> {

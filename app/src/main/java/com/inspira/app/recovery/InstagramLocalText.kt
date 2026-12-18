@@ -31,6 +31,7 @@ internal suspend fun instagramLocalText(context: Context, files: List<Pair<File,
         }
         samples.take(4).mapNotNull { load ->
             ensureActive()
+            waitForInstagramPlaybackIdle()
             val bitmap = try {
                 load()
             } catch (_: java.io.IOException) {
