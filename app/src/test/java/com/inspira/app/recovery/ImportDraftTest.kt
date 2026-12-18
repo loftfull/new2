@@ -189,7 +189,8 @@ class ImportDraftTest {
         val page = extractImportPreviewPage(html.toByteArray(), "text/html; charset=utf-8", url, url)
         val preview = requireNotNull(buildImportPreview(url, page))
         assertEquals("Лаборатория", preview.author)
-        assertEquals("Практический эксперимент #Физика", preview.title)
+        assertEquals("", preview.title)
+        assertEquals("Практический эксперимент #Физика", preview.description)
         assertEquals(listOf("#Физика"), preview.hashtags)
     }
 
