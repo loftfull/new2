@@ -403,7 +403,7 @@ def capabilities() -> list[Capability]:
         Capability("runtime.linkOrganization", "runtime", "Разбор ссылок", LINK_ORGANIZATION,
                    ("internal fun linksFromText(", "internal fun extractSharedUrl(")),
         Capability("runtime.saveOrganization", "runtime", "Сохранение по разделам", SAVE_ORGANIZATION,
-                   ("internal enum class SaveDestination",)),
+                   ("internal enum class SaveDestination", "internal enum class OrganizationSection")),
         Capability("runtime.savedDays", "runtime", "Границы сохранённых дней", SAVED_DAYS,
                    ("internal fun savedDayBounds(",)),
         Capability("runtime.librarian", "runtime", "Библиотекарь тем", LIBRARIAN,

@@ -83,7 +83,8 @@ same run is wired into `.github/workflows/recovery-android.yml`.
 bar: three destinations and two actions, each with its label and its glyph.
 The screens compare typed values, and no navigation file spells a label out
 on its own - `tools/visual_qa/tests/test_recovery_navigation_contract.py`
-pins both.
+pins both. The rail of the sheet of saving follows the same rule:
+`OrganizationSection` names its three sections.
 
 ## APK contract
 `tools/verify_recovery_apk.py` guards the artefact the user receives: the

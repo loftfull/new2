@@ -84,6 +84,29 @@ def test_the_bottom_bar_draws_the_typed_entries() -> None:
     assert 'listOf("Библиотека" to "home"' not in catalog
 
 
+def test_the_organization_sections_are_typed() -> None:
+    """The rail of the sheet of saving is typed as well."""
+    source = (PACKAGE / "SaveOrganization.kt").read_text(encoding="utf-8")
+    assert "internal enum class OrganizationSection" in source
+    for route in ("topic", "collection", "tags"):
+        assert f'"{route}"' in source
+    app = _source(APP)
+    assert "OrganizationSection.Topic" in app
+    assert "OrganizationSection.Collection" in app
+    assert "OrganizationSection.Tags" in app
+    # The rail outlives the process, so it is stored as the route of its
+    # section.
+    assert "OrganizationSection.ofRoute(railRoute)" in app
+
+
+def test_no_navigation_file_spells_a_route_out() -> None:
+    """A route outside the enumeration is a route that can drift."""
+    app = _source(APP)
+    for route in ("topic", "collection", "tags"):
+        assert f'rail == "{route}"' not in app
+        assert f'toggle("{route}")' not in app
+
+
 def test_the_actions_open_an_overlay_instead_of_a_screen() -> None:
     """Adding and searching do not change the destination of the screen."""
     source = _source(DESTINATIONS)

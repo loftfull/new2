@@ -1398,7 +1398,10 @@ internal fun sharedPayloadText(intent: Intent?): String {
     var collectionIds by rememberSaveable(initialCollection, share) { mutableStateOf(listOfNotNull(initialCollection)) }
     var collectionName by rememberSaveable(share) { mutableStateOf("") }
     var newCollection by rememberSaveable(share) { mutableStateOf(false) }
-    var rail by rememberSaveable(share) { mutableStateOf<String?>(null) }
+    var railRoute by rememberSaveable(share) { mutableStateOf<String?>(null) }
+    // The rail outlives the process, so it is stored as the route of its
+    // section; the sheet itself works with the typed section.
+    val rail = remember(railRoute) { OrganizationSection.ofRoute(railRoute) }
     var topic by rememberSaveable(share, initialTopic) { mutableStateOf(initialTopic) }
     var tags by rememberSaveable(share) { mutableStateOf(emptyList<String>()) }
     var newTag by rememberSaveable(share) { mutableStateOf(false) }
@@ -1479,7 +1482,7 @@ internal fun sharedPayloadText(intent: Intent?): String {
             Text("Сохранить в", fontWeight = FontWeight.SemiBold)
             SaveDestinationSelector(destination, !saving) { choice ->
                 destination = choice
-                if (choice == SaveDestination.Topics && rail == "collection") rail = null
+                if (choice == SaveDestination.Topics && rail == OrganizationSection.Collection) railRoute = null
             }
             val destinations = collections.filter { it.settings.rule == null }
             val byId = collections.associateBy(LibraryCollection::id)
@@ -1493,14 +1496,14 @@ internal fun sharedPayloadText(intent: Intent?): String {
                 else -> "Выбрано коллекций · $targetCount"
             }
             val automatic = draftTopic?.let { "Автоматически · $it" } ?: "Автоматически"
-            fun toggle(section: String) { rail = section.takeUnless { rail == it } }
+            fun toggle(section: OrganizationSection) { railRoute = if (rail == section) null else section.route }
             val inheritedSection = initialSection.takeIf { topic == initialTopic }
             val topicSummary = listOfNotNull(topic, inheritedSection).joinToString(" · ").ifBlank { automatic }
-            OrganizationRail("folder", "Выбрать тему", topicSummary, rail == "topic", !saving, { toggle("topic") }) {
+            OrganizationRail("folder", "Выбрать тему", topicSummary, rail == OrganizationSection.Topic, !saving, { toggle(OrganizationSection.Topic) }) {
                 TopicChoices(availableTopics, topic, !saving) { topic = it }
             }
             if (destination == SaveDestination.Collections) {
-                OrganizationRail("folder", "Выбрать коллекцию", targetLabel, rail == "collection", !saving, { toggle("collection") }) {
+                OrganizationRail("folder", "Выбрать коллекцию", targetLabel, rail == OrganizationSection.Collection, !saving, { toggle(OrganizationSection.Collection) }) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth().testTag("organization-collections")) {
                         item { CompactChip("Новая коллекция", newCollection) { if (!saving) newCollection = !newCollection } }
@@ -1518,7 +1521,7 @@ internal fun sharedPayloadText(intent: Intent?): String {
                         Modifier.fillMaxWidth(), label = { Text("Название коллекции") }, singleLine = true, enabled = !saving)
                 }
             }
-            OrganizationRail("tag", "Выбрать тег", tags.joinToString(", ").ifBlank { "Автоматически" }, rail == "tags", !saving, { toggle("tags") }) {
+            OrganizationRail("tag", "Выбрать тег", tags.joinToString(", ").ifBlank { "Автоматически" }, rail == OrganizationSection.Tags, !saving, { toggle(OrganizationSection.Tags) }) {
                 val options = remember(tags, availableTags) { alphabeticalTags(tags + availableTags) }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxWidth().testTag("organization-tags")) {

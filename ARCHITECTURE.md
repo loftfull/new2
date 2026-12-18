@@ -109,6 +109,10 @@ label and read back into the typed destination. A label that no destination
 owns - an older build, a restored state of another profile - falls back to
 the catalogue.
 
+The rail of the sheet of saving is typed the same way: `OrganizationSection`
+names the three sections - theme, collection, tag - and the sheet stores
+the route of the section it has open.
+
 ## Background processing and user decisions
 
 `RecoveryProcessingSettings` stores the two decisions that belong to the user
