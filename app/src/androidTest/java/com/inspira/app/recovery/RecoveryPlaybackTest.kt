@@ -235,6 +235,8 @@ class RecoveryPlaybackTest {
         surface.performTouchInput { click(center) }
         awaitPlaybackState("Воспроизведение")
         compose.waitUntil(30_000) { position.get() > 9_000L }
+        // Playback advances in real time, while the Compose clock drives the hide delay and exit animation.
+        compose.mainClock.advanceTimeBy(1_600)
         compose.waitUntil(30_000) { compose.onAllNodesWithTag("video-controls").fetchSemanticsNodes().isEmpty() }
 
         surface.performTouchInput { click(center) }
