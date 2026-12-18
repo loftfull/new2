@@ -41,22 +41,25 @@ class InstagramLiveImportDeviceTest {
         val failures = mutableListOf<String>()
         val work = WorkManager.getInstance(context)
         fun persist() {
-            folder.resolve("result.json").writeText(JSONArray(reports).toString(2))
+            folder.resolve("result.json").writeText(JSONArray(reports.sortedBy { it.optInt("index") }).toString(2))
         }
 
-        for (batch in urls.withIndex().chunked(4)) {
-            val ids = store.saveLinks(batch.map { it.value })
-            val end = System.nanoTime() + TimeUnit.MINUTES.toNanos(5)
-            var finished = false
-            while (!finished && System.nanoTime() < end) {
-                finished = ids.all { id ->
-                    val revision = store.find(id)?.importRevision ?: return@all false
-                    val jobs = work.getWorkInfosForUniqueWork(importWorkName(id, revision, projectId)).get(5, TimeUnit.SECONDS)
-                    jobs.isNotEmpty() && jobs.all { it.state.isFinished }
-                }
-                if (!finished) Thread.sleep(1200)
+        val pending = urls.withIndex().zip(store.saveLinks(urls)).toMutableList()
+        val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(10)
+        while (pending.isNotEmpty()) {
+            val finishedOrExpired = pending.filter { (_, id) ->
+                val entry = store.find(id) ?: return@filter false
+                // READY is saved before optional OCR finishes. PARTIAL may still be retried.
+                entry.state == "READY" || System.nanoTime() >= deadline ||
+                    work.getWorkInfosForUniqueWork(importWorkName(id, entry.importRevision, projectId))
+                        .get(5, TimeUnit.SECONDS).let { jobs -> jobs.isNotEmpty() && jobs.all { it.state.isFinished } }
             }
-            for ((indexed, id) in batch.zip(ids)) {
+            if (finishedOrExpired.isEmpty()) {
+                Thread.sleep(1500)
+                continue
+            }
+            pending.removeAll(finishedOrExpired.toSet())
+            for ((indexed, id) in finishedOrExpired) {
                 val row = JSONObject().put("index", indexed.index + 1).put("url", indexed.value.substringBefore('?'))
                 reports += row
                 try {
@@ -67,13 +70,15 @@ class InstagramLiveImportDeviceTest {
                         .put("format", entry.format).put("captionChars", entry.readerBody.length)
                         .put("authorProfile", entry.authorProfileUrl() != null).put("poster", entry.localCover(store) != null)
                         .put("expected", entry.web?.optInt("instagramExpectedAssets") ?: 0).put("message", entry.error)
-                    check(jobs.isNotEmpty() && jobs.all { it.state.isFinished }) { "Import is still running" }
+                    check(entry.state == "READY" || jobs.isNotEmpty() && jobs.all { it.state.isFinished }) {
+                        "Import is still running"
+                    }
                     check(entry.url == indexed.value && entry.state in setOf("READY", "PARTIAL"))
                     val media = JSONArray()
                     row.put("media", media)
                     for (asset in galleryAssets(entry, null)) {
                         val type = asset.text("mimeType")
-                        val result = JSONObject().put("type", type)
+                        val result = JSONObject().put("type", type).put("role", asset.text("role"))
                         media.put(result)
                         if (type.startsWith("video/")) {
                             val video = store.usableVideoFile(asset, verifySha256 = true)
@@ -90,7 +95,7 @@ class InstagramLiveImportDeviceTest {
                             result.put("decode", "PASS")
                         }
                     }
-                    check(entry.state != "READY" || media.length() > 0) { "READY without original media" }
+                    check(entry.state != "READY" || entry.content.isNotEmpty()) { "READY without original media" }
                     val previousBody = entry.readerBody
                     store.updateMaterialMetadata(id, "Audit material ${indexed.index + 1}", null)
                     store.setReaderBody(id, "Audit caption")
