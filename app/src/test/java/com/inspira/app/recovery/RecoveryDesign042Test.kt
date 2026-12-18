@@ -56,7 +56,7 @@ class RecoveryDesign042Test {
     @Test fun navigationUsesEqualCenteredSlotsAtPhoneWidth() {
         compose.setContent { RecoveryTheme { RecoveryBottomBar("Библиотека") {} } }
         val bar = compose.onNodeWithTag("bottom-navigation-surface").getUnclippedBoundsInRoot()
-        val actions = listOf("Библиотека", "Коллекции", "Добавить", "Поиск", "AI").map {
+        val actions = listOf("Библиотека", "Коллекции", "Добавить", "Заметки", "AI").map {
             compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot()
         }
         assertEquals((bar.left + bar.right).value / 2, (actions[2].left + actions[2].right).value / 2, .5f)
@@ -81,7 +81,7 @@ class RecoveryDesign042Test {
         }
         for (scale in listOf(1.3f, 2f)) {
             compose.runOnIdle { fontScale.value = scale }
-            listOf("Библиотека", "Коллекции", "Добавить", "Поиск", "AI").forEach { title ->
+            listOf("Библиотека", "Коллекции", "Добавить", "Заметки", "AI").forEach { title ->
                 val action = compose.onNodeWithContentDescription(title)
                 val bounds = action.getUnclippedBoundsInRoot()
                 assertTrue("$title touch width", bounds.right - bounds.left >= 48.dp)

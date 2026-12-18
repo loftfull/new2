@@ -415,7 +415,8 @@ internal fun LibrarySearchSheet(
                     }
                 }
             }
-            if (showsMaterials && query.isNotBlank() && result?.complete == true && materials.any { !it.collectionOnly } && allowedIds == null) {
+            if (showsMaterials && query.isNotBlank() && result?.complete == true &&
+                materials.any { !it.collectionOnly && !it.savedInNotes } && allowedIds == null) {
                 OutlinedButton(onClick = { rememberQuery(); onApply(query) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(bottom = 4.dp)) { Text("Показать в каталоге") }
             }

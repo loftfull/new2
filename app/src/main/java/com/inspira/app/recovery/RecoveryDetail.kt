@@ -329,6 +329,14 @@ internal fun displayText(raw: String): String =
         }
         returnToPhoto = null
     }
+    fun savePartInNotes(id: String, part: PostPart) {
+        perform("Сохранение в заметках", work = { store.savePartToNotes(id, part) }, done = {
+            dismissPart()
+            if (part is PostPart.Media && part.prepared != null) closeImageEditor()
+            if (part is PostPart.Text && part.source != null) returnFromScan()
+            notify("Сохранено в заметках")
+        })
+    }
     val partDocumentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val part = pendingPart?.second.takeIf { launchingDocument }
         launchingDocument = false
@@ -1097,6 +1105,10 @@ internal fun displayText(raw: String): String =
                     collectEntry = null
                     selectPart(id, part, collectionOnly = true)
                 }
+                PostAction("edit", "Текст в заметки") {
+                    collectEntry = null
+                    savePartInNotes(id, part)
+                }
             }
         }
     } }
@@ -1111,7 +1123,7 @@ internal fun displayText(raw: String): String =
     pendingPart?.let { (id, part) ->
         val busy = operation != null || launchingDocument
         if (chooseCollection) {
-            PartCollectionSheet(part.label, collections, busy, ::dismissPart) { target, name ->
+            PartCollectionSheet(part.label, collections, busy, ::dismissPart, onNotes = { savePartInNotes(id, part) }) { target, name ->
                 perform("Сохранение в коллекцию", work = { store.savePartToCollection(id, part, target, name) }, done = {
                     dismissPart()
                     notify("Сохранено в коллекции")
@@ -1140,6 +1152,7 @@ internal fun displayText(raw: String): String =
                     }
                 }
                 PostAction("folder", "В коллекцию") { if (!busy) chooseCollection = true }
+                PostAction("edit", "В заметки") { if (!busy) savePartInNotes(id, part) }
                 PostAction("download", "На смартфон · Проводник") {
                     if (!busy) {
                         launchingDocument = true

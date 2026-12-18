@@ -98,6 +98,7 @@ internal data class LibraryEntry(val json: JSONObject) {
         return sourceTopic.orEmpty().ifBlank { json.text("recoveryAutoTopic") }.ifBlank { "Без темы" }
     }
     val note get() = json.text("note")
+    val savedInNotes get() = json.optBoolean("recoverySavedInNotes")
     val manualTags get(): List<String> = json.optJSONArray("tags")?.strings().orEmpty()
     val automaticTags get(): List<String> =
         if (json.optBoolean("recoveryTagsEdited") || json.optBoolean(ConfirmedImportTagsKey)) emptyList()
@@ -1397,7 +1398,7 @@ internal class LibraryStore(
     @Synchronized fun saveSharedContent(text: String, attachments: JSONArray, topic: String? = null,
         tags: List<String> = emptyList(), collectionId: String? = null, newCollectionName: String? = null,
         collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null,
-        importEdits: ImportEdits = ImportEdits(), preventDuplicateFiles: Boolean = false): String {
+        importEdits: ImportEdits = ImportEdits(), preventDuplicateFiles: Boolean = false, saveInNotes: Boolean = false): String {
         val body = text.take(32_000).trim()
         require(body.isNotBlank() || attachments.length() != 0) { "Добавьте текст или файл" }
         if (preventDuplicateFiles && body.isBlank() && attachments.length() > 0) {
@@ -1414,7 +1415,8 @@ internal class LibraryStore(
             .put("recoveryTopicEdited", topic != null).put("tags", JSONArray(cleanTags(tags)))
             .put("savedAt", System.currentTimeMillis()).put("attachments", attachments).put("state", "READY")
         importEdits.apply(record)
-        record.applyAutomaticOrganization(organizeLink("", sharedCaption = body))
+        if (saveInNotes) record.put("recoverySavedInNotes", true).put("recoveryTopicEdited", true)
+        else record.applyAutomaticOrganization(organizeLink("", sharedCaption = body))
         if (topicSection != null) applyTopicSection(record, topic, topicSection)
         val db = writableDatabase
         val nested = db.inTransaction()
@@ -2208,21 +2210,28 @@ internal class LibraryStore(
         part: PostPart,
         collectionId: String?,
         newCollectionName: String? = null,
-    ): String {
+    ): String = savePart(sourceId, part, collectionId, newCollectionName, saveInNotes = false)
+
+    @Synchronized fun savePartToNotes(sourceId: String, part: PostPart): String =
+        savePart(sourceId, part, null, null, saveInNotes = true)
+
+    private fun savePart(sourceId: String, part: PostPart, collectionId: String?, newCollectionName: String?,
+        saveInNotes: Boolean): String {
         val source = checkNotNull(find(sourceId)) { "Исходный материал недоступен" }
-        require((collectionId == null) != (newCollectionName == null))
+        require(saveInNotes || (collectionId == null) != (newCollectionName == null))
         val db = writableDatabase
         val nested = db.inTransaction()
         db.beginTransaction()
         try {
-            val target = collectionId ?: createCollection(checkNotNull(newCollectionName))
-            requireManualCollection(target)
+            val target = if (saveInNotes) null else collectionId ?: createCollection(checkNotNull(newCollectionName))
+            target?.let(::requireManualCollection)
             val id = UUID.randomUUID().toString()
             val origin = JSONObject().put("materialId", sourceId)
                 .put("url", source.url.ifBlank { source.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() })
             val record = JSONObject().put("id", id).put("recoveryPartKind", part.label)
                 .put("state", "READY").put("savedAt", System.currentTimeMillis())
                 .put("attachments", JSONArray()).put("recoveryPartOrigin", origin)
+            if (saveInNotes) record.put("recoverySavedInNotes", true).put("topic", source.topic)
             val sourceAsset = when (part) {
                 is PostPart.Media -> part.prepared?.asset?.let { item ->
                     storedActiveAsset(source,item.text("sourceAttachmentId"),item.text("sourceSha256"))
@@ -2265,7 +2274,7 @@ internal class LibraryStore(
                 }
             }
             upsert(LibraryEntry(record))
-            db.insertOrThrow("collection_members", null, ContentValues().apply {
+            if (target != null) db.insertOrThrow("collection_members", null, ContentValues().apply {
                 put("collection_id", target)
                 put("material_id", id)
             })

@@ -66,12 +66,20 @@ internal enum class TopicCoverPreset(val label: String, @param:DrawableRes val i
     Planning("Планирование", R.drawable.topic_cover_planning, TopicColor.Sky),
     News("Новости и медиа", R.drawable.topic_cover_news, TopicColor.Blue),
     Science("Наука", R.drawable.topic_cover_science, TopicColor.Teal),
+    English("Английский язык", R.drawable.topic_cover_english, TopicColor.Blue),
+    Construction("Строительство и ремонт", R.drawable.topic_cover_construction, TopicColor.Clay),
+    Humor("Юмор", R.drawable.topic_cover_humor, TopicColor.Violet),
+    Hobbies("Хобби и творчество", R.drawable.topic_cover_hobbies, TopicColor.Rose),
 }
 
 internal fun topicCoverFor(name: String): TopicCoverPreset? {
     TopicCoverPreset.entries.firstOrNull { it.label.equals(name, ignoreCase = true) }?.let { return it }
     val normalized = name.lowercase()
     return when {
+        listOf("английск", "english").any(normalized::contains) -> TopicCoverPreset.English
+        listOf("строитель", "ремонт", "renovation").any(normalized::contains) -> TopicCoverPreset.Construction
+        listOf("юмор", "мемы", "humor").any(normalized::contains) -> TopicCoverPreset.Humor
+        listOf("хобби", "рукодел", "hobby").any(normalized::contains) -> TopicCoverPreset.Hobbies
         listOf("музык", "подкаст", "аудио", "music").any(normalized::contains) -> TopicCoverPreset.Audio
         listOf("природ", "садов", "эколог", "nature").any(normalized::contains) -> TopicCoverPreset.Nature
         listOf("наук", "науч", "science").any(normalized::contains) -> TopicCoverPreset.Science
@@ -142,7 +150,7 @@ internal fun IllustratedTopicCard(
         if (photo != null) {
             LocalPicture(photo, "", Modifier.matchParentSize().testTag("topic-cover-photo"), target = 640)
         } else if (artwork != null) {
-            val focalAlignment = if (allTopics || cover in topAlignedTopicCovers) Alignment.TopCenter else Alignment.Center
+            val focalAlignment = if (cover in topAlignedTopicCovers) Alignment.TopCenter else Alignment.Center
             Image(painterResource(artwork), null, Modifier.matchParentSize()
                 .testTag("topic-cover-${cover?.name ?: if (allTopics) "all" else "inbox"}"),
                 alignment = focalAlignment, contentScale = ContentScale.Crop)

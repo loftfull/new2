@@ -44,10 +44,12 @@ import kotlinx.coroutines.withContext
     onFavorite: () -> Unit, onOpen: (String) -> Unit, onCreate: () -> Unit, onEdit: (String) -> Unit,
     materialById: Map<String, LibraryEntry> = emptyMap(), childCounts: Map<String, Int> = emptyMap(),
     onSettings: (() -> Unit)? = null,
+    onSearch: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().testTag("collection-board")) {
         HubPageHeader("Мои коллекции", Modifier.padding(start = HubDimensions.PagePadding, end = 12.dp),
             leading = onSettings?.let { open -> { HubIcon("menu", "Настройки и архивы", open) } }) {
+            onSearch?.let { HubIcon("search", "Поиск в библиотеке", it) }
             if (LocalDensity.current.fontScale >= 1.5f) HubIcon("add", "Создать коллекцию", onCreate)
             else FilledTonalButton(onClick = onCreate, modifier = Modifier.heightIn(min = 48.dp)
                 .semantics { contentDescription = "Создать коллекцию" }, contentPadding = PaddingValues(horizontal = 12.dp)) {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.key as keyedContent
@@ -43,8 +44,23 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val SourceSquircle = GenericShape { size, _ ->
+    val w = size.width
+    val h = size.height
+    moveTo(w * .5f, 0f)
+    cubicTo(w * .9f, 0f, w, h * .1f, w, h * .5f)
+    cubicTo(w, h * .9f, w * .9f, h, w * .5f, h)
+    cubicTo(w * .1f, h, 0f, h * .9f, 0f, h * .5f)
+    cubicTo(0f, h * .1f, w * .1f, 0f, w * .5f, 0f)
+    close()
+}
+
 internal val SourceIconShape.badgeShape
-    get() = if (this == SourceIconShape.ROUND) CircleShape else RoundedCornerShape(22)
+    get() = when (this) {
+        SourceIconShape.ROUND -> CircleShape
+        SourceIconShape.ROUNDED_SQUARE -> RoundedCornerShape(22)
+        SourceIconShape.SQUIRCLE -> SourceSquircle
+    }
 
 internal enum class SourceBrand { Instagram, YouTube, Telegram, Pinterest, VC, VK, X }
 
@@ -127,7 +143,11 @@ private fun SourceBadgeArtwork(key: String, brand: SourceBrand?, cached: File?, 
         else -> TopicColor.entries[key.hashCode().mod(TopicColor.entries.size)].surface
     }
     Box(Modifier.fillMaxSize().clip(outline).background(background)
-        .testTag(if (round) "source-round-$key" else "source-square-$key"),
+        .testTag(when (shape) {
+            SourceIconShape.ROUND -> "source-round-$key"
+            SourceIconShape.ROUNDED_SQUARE -> "source-square-$key"
+            SourceIconShape.SQUIRCLE -> "source-squircle-$key"
+        }),
         contentAlignment = Alignment.Center) {
         when {
             brand == SourceBrand.Instagram || brand == SourceBrand.Telegram ||

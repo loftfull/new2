@@ -74,7 +74,7 @@ internal enum class SourceDisplayMode(val label: String) {
 }
 
 internal enum class SourceIconShape(val label: String) {
-    ROUND("Круглые"), ROUNDED_SQUARE("Скруглённые квадраты"),
+    ROUND("Круглые"), ROUNDED_SQUARE("Скруглённые квадраты"), SQUIRCLE("Сквиркл"),
 }
 
 internal class CatalogSourcePreferences(context: android.content.Context) {

@@ -210,7 +210,7 @@ private fun RecoveryLibrary(
         prefs.edit().putString("topic-covers", JSONObject(topicCovers.mapValues { it.value.name }).toString())
             .putStringSet("illustrated-topic-overrides", illustratedOverrides).apply()
     }
-    val catalogEntries = remember(all) { all.filterNot { it.collectionOnly } }
+    val catalogEntries = remember(all) { all.filterNot { it.collectionOnly || it.savedInNotes } }
     val availableTopics = remember(catalogEntries, savedTopics) {
         (catalogEntries.map { it.topic } + savedTopics).filter { it.isNotBlank() && it != "Без темы" }.distinct().sorted()
     }
@@ -717,6 +717,7 @@ private fun RecoveryLibrary(
             LibraryCatalog(catalogEntries, visible, store, selectedSources, topic, columns, feedView, materialFilters,
                 contextName, query, "$query|$favoritesOnly|$saveRevision", filtering, filterError,
                 onAdd = { addOpen = true }, onOpenSettings = ::openSettings,
+                onSearch = { openSearch() },
                 onSource = { selectedSources = toggleCatalogSource(selectedSources, it) }, onTopic = {
                     topic = if (topic == it) null else it
                     materialFilters = materialFilters.copy(section = null)
@@ -752,6 +753,12 @@ private fun RecoveryLibrary(
                     detailIds = visible.map(LibraryEntry::id)
                     selectedFromCatalog = true
                     selected = it
+                },
+                onOpenSlide = { id, attachment ->
+                    detailIds = visible.map(LibraryEntry::id)
+                    initialCollectionAttachment = attachment
+                    selectedFromCatalog = true
+                    selected = id
                 },
                 topicSection = activeSection,
                 onEditMaterial = { quickEditId = it },
@@ -881,7 +888,6 @@ private fun RecoveryLibrary(
                 RecoveryBottomBar(nav) { label ->
                     when (label) {
                         "Добавить" -> addOpen = true
-                        "Поиск" -> openSearch()
                         else -> {
                             if (label != "Библиотека") restoreCatalogBeforeSearch()
                             nav = label
@@ -1049,10 +1055,18 @@ private fun RecoveryLibrary(
                                     CollectionBoard(collectionChildren[null].orEmpty(), all.count { it.favorite }, store,
                                         onFavorite = { resetCatalog(); favoritesOnly = true; nav = "Библиотека" },
                                         onOpen = ::openCollection, onCreate = { startCollection() }, onEdit = { coverActions = it },
-                                        materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings)
+                                        materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings,
+                                        onSearch = { openSearch() })
                                 }
                                 "AI" -> stateHolder.SaveableStateProvider("ai-center") {
-                                    RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openReferencedMaterial)
+                                    RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openReferencedMaterial,
+                                        onSearch = { openSearch() })
+                                }
+                                "Заметки" -> stateHolder.SaveableStateProvider("notes") {
+                                    RecoveryNotes(all, store, onSearch = { openSearch() }, onOpen = { id, attachment ->
+                                        openReferencedMaterial(id)
+                                        initialCollectionAttachment = attachment
+                                    })
                                 }
                                 else -> CatalogScreen()
                             }
@@ -1616,6 +1630,8 @@ internal fun readSharedAttachments(
     stagingDirectory: File? = null,
     checkActive: () -> Unit = {},
     fileCopied: (Int) -> Unit = {},
+    imageOnly: Boolean = false,
+    draftMediaRoot: File? = null,
 ): JSONArray {
     require(uris.size<=40){"Можно добавить до 40 файлов за раз"}
     val arrays=JSONArray()
@@ -1641,7 +1657,9 @@ internal fun readSharedAttachments(
             .filterNotNull().firstOrNull {
                 !it.endsWith("/*") && (it.startsWith("image/") || it.startsWith("video/") || it == "application/pdf")
             } ?: throw IllegalArgumentException("Формат файла не поддерживается")
-        val tmp = if (stagingDirectory == null) File(store.mediaRoot, ".incoming-${UUID.randomUUID()}")
+        require(!imageOnly || mime.startsWith("image/")) { "В заметку можно добавить только изображения" }
+        val targetRoot = draftMediaRoot ?: store.mediaRoot
+        val tmp = if (stagingDirectory == null) File(targetRoot, ".incoming-${UUID.randomUUID()}")
             else stagingDirectory.resolve("$index.part")
         try {
             resolver.openInputStream(uri)?.use { input ->
@@ -1674,7 +1692,7 @@ internal fun readSharedAttachments(
                 }catch(_:RuntimeException){ /* Original bytes remain available for the platform player. */ }finally{retriever.release()}
             }
             checkActive()
-            installVerifiedMediaDownload(tmp, store.mediaRoot)
+            installVerifiedMediaDownload(tmp, targetRoot)
             if (checkpoint != null) {
                 val output = checkpoint.startWrite()
                 try {

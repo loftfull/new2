@@ -96,6 +96,17 @@ class SourceAppearanceRuntimeTest {
                 .assertWidthIsEqualTo(28.dp).assertHeightIsEqualTo(28.dp)
         }
         assertEquals(SourceIconShape.ROUNDED_SQUARE, CatalogSourcePreferences(context).shape)
+        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-settings"))
+        settings.performClick()
+        compose.onNodeWithTag("source-shape-SQUIRCLE").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithContentDescription("Закрыть настройки источников").performClick()
+        restore.emulateSavedInstanceStateRestore()
+        brands.forEach { key ->
+            compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-$key"))
+            compose.onNodeWithTag("source-squircle-$key", useUnmergedTree = true)
+                .assertWidthIsEqualTo(28.dp).assertHeightIsEqualTo(28.dp)
+        }
+        assertEquals(SourceIconShape.SQUIRCLE, CatalogSourcePreferences(context).shape)
     }
 
     @Test fun narrowTextOnlyRowsUseTheWholeWidthAndShowTwoLineSourceExcerpt() {

@@ -20,6 +20,27 @@ internal enum class CatalogMediaPresentation(val ratio: Float) {
     Mosaic(3f / 4f),
 }
 
+/** Six grid units allow three equal tiles or a trailing pair of equal tiles without reordering. */
+internal fun automaticCatalogSpans(ids: List<String>, portraitIds: Set<String>, columns: Int): Map<String, Int> {
+    if (columns <= 1) return emptyMap()
+    val spans = HashMap<String, Int>()
+    var start = 0
+    while (start < ids.size) {
+        if (ids[start] !in portraitIds) {
+            spans[ids[start++]] = 6
+            continue
+        }
+        var end = start + 1
+        while (end < ids.size && ids[end] in portraitIds) end++
+        val remainder = (end - start) % columns
+        for (index in start until end) {
+            spans[ids[index]] = if (remainder != 0 && index >= end - remainder) 6 / remainder else 6 / columns
+        }
+        start = end
+    }
+    return spans
+}
+
 internal fun LibraryEntry.isPortraitCatalogVideo(): Boolean {
     if (isReel() || youtubeVideoId(url) != null && url.contains("/shorts/")) return true
     return format == "Видео" && content.firstOrNull { it.text("mimeType").startsWith("video/") }

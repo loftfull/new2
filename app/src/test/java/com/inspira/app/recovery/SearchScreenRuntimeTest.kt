@@ -75,7 +75,7 @@ class SearchScreenRuntimeTest {
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithContentDescription("Поиск").performClick()
+            compose.onNodeWithContentDescription("Поиск в библиотеке").performClick()
             compose.onNodeWithTag("library-search").performTextInput("дизайн")
             val topicHit = compose.onNodeWithTag("search-destination-Topic-Дизайн")
             val tagHit = compose.onNodeWithTag("search-destination-Tag-Дизайн")

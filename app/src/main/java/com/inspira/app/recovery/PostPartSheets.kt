@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
     collections: List<LibraryCollection>,
     busy: Boolean,
     onDismiss: () -> Unit,
+    onNotes: (() -> Unit)? = null,
     onSelect: (String?, String?) -> Unit,
 ) {
     var creating by rememberSaveable { mutableStateOf(false) }
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.dp
             HubPrimaryButton("Создать и сохранить", { onSelect(null, name.trim()) },
                 Modifier.fillMaxWidth().padding(top = 8.dp), enabled = name.isNotBlank() && !busy)
         } else {
+            if (onNotes != null) PostAction("edit", "В заметки") { if (!busy) onNotes() }
             HubSearchField(query, { query = it.take(100) }, "Поиск коллекции", enabled = !busy)
             if (matching.isEmpty()) Text(if (query.isBlank()) "У вас пока нет коллекций" else "Коллекции не найдены",
                 Modifier.padding(vertical = HubDimensions.ItemGap), style = HubType.Body)

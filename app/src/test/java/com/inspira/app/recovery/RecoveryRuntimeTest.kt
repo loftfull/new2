@@ -344,8 +344,7 @@ class RecoveryRuntimeTest {
         val firstMaterialFraction = (post.top - catalog.top) / (catalog.bottom - catalog.top)
         assertTrue("First material starts at ${firstMaterialFraction * 100}% of the catalog",
             post.top <= catalog.top + (catalog.bottom - catalog.top) * .40f + 1.dp)
-        compose.onNodeWithContentDescription("Поиск в библиотеке").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Поиск").performClick()
+        compose.onNodeWithContentDescription("Поиск в библиотеке").assertIsDisplayed().performClick()
         compose.onNodeWithTag("library-search").assertIsDisplayed()
         compose.onNodeWithContentDescription("Закрыть поиск").performClick()
         compose.onNodeWithContentDescription("Прочее · темы").performClick()
@@ -1260,7 +1259,7 @@ class RecoveryRuntimeTest {
         val article = store.entries.value.first { it.url.contains(SYNTHETIC_READER_HOST) }
         compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
         compose.onNodeWithTag("catalog-source-Telegram").performClick()
-        compose.onAllNodesWithContentDescription("Поиск")[0].performClick()
+        compose.onAllNodesWithContentDescription("Поиск в библиотеке")[0].performClick()
         compose.onNodeWithTag("library-search").performTextInput(SYNTHETIC_READER_QUERY)
         val hit = "search-hit-${article.id}"
         compose.waitUntil(10000) { compose.onAllNodesWithTag(hit).fetchSemanticsNodes().isNotEmpty() }
@@ -1277,7 +1276,7 @@ class RecoveryRuntimeTest {
 
     @Test fun catalogResultsExposeQueryAndCancelLeavesPriorResults() {
         start()
-        compose.onAllNodesWithContentDescription("Поиск")[0].performClick()
+        compose.onAllNodesWithContentDescription("Поиск в библиотеке")[0].performClick()
         compose.onNodeWithTag("library-search").performTextInput(SYNTHETIC_READER_QUERY)
         compose.waitUntil(10000) {
             compose.onAllNodesWithText("Показать в каталоге").fetchSemanticsNodes().isNotEmpty()
@@ -1287,7 +1286,7 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("«$SYNTHETIC_READER_QUERY»").assertExists()
         compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
         compose.waitUntil(10000) { compose.onNodeWithTag("catalog-count", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Text].any { it.text == "1 материал" } }
-        compose.onAllNodesWithContentDescription("Поиск")[0].performClick()
+        compose.onAllNodesWithContentDescription("Поиск в библиотеке")[0].performClick()
         compose.onNodeWithTag("library-search").performTextReplacement("несуществующийзапрос")
         compose.waitUntil(10000) { compose.onAllNodesWithText("Ничего не найдено").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Закрыть поиск").performClick()
@@ -1436,7 +1435,7 @@ class RecoveryLargeFontTest {
         checkCentered("collection-board")
         compose.onNodeWithContentDescription("AI").performClick()
         checkCentered("ai-center")
-        compose.onNodeWithContentDescription("Поиск").performClick()
+        compose.onNodeWithContentDescription("Поиск в библиотеке").performClick()
         checkCentered("library-search-screen")
     }
 

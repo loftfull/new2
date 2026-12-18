@@ -80,6 +80,7 @@ internal fun RecoveryAiCenter(
     initialMode: AiCenterMode? = null,
     scopeName: String? = null,
     collectionId: String? = null,
+    onSearch: (() -> Unit)? = null,
 ) {
     val owner = LocalView.current.findViewTreeViewModelStoreOwner()
     val drafts = remember(owner, session) { owner?.let { ViewModelProvider(it)[AiWorkspaceDrafts::class.java] } ?: session.workspaceDrafts }
@@ -109,7 +110,7 @@ internal fun RecoveryAiCenter(
         }
         else -> Column(Modifier.fillMaxSize().testTag("ai-center").verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            CenterHeader("AI-центр", onBack, { settings = true }, backLabel = "К материалу")
+            CenterHeader("AI-центр", onBack, { settings = true }, backLabel = "К материалу", onSearch = onSearch)
             if (origin != null) Text(origin.readerTitle, color = HubPalette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (origin == null && scopeName == null) {
                 val count = remember(entries) { entries.count { !it.collectionOnly && it.topic == "Без темы" } }
@@ -151,10 +152,12 @@ internal fun RecoveryAiCenter(
 }
 
 @Composable
-private fun CenterHeader(title: String, onBack: (() -> Unit)?, onSettings: () -> Unit, backLabel: String = "К AI-центру") {
+private fun CenterHeader(title: String, onBack: (() -> Unit)?, onSettings: () -> Unit, backLabel: String = "К AI-центру",
+    onSearch: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) HubIcon("back", backLabel, onBack)
         Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        onSearch?.let { HubIcon("search", "Поиск в библиотеке", it) }
         HubIcon("settings", "Настройки AI", onSettings)
     }
 }
