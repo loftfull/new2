@@ -1,5 +1,8 @@
 package com.inspira.app.recovery
 
+import org.json.JSONObject
+import java.io.File
+
 internal const val AutomaticCatalogColumns = 0
 
 internal enum class CatalogLayout(val label: String, val icon: String, val columns: Int) {
@@ -13,11 +16,6 @@ internal enum class CatalogLayout(val label: String, val icon: String, val colum
         fun selected(columns: Int, feed: Boolean): CatalogLayout =
             if (feed) Feed else entries.firstOrNull { it != Feed && it.columns == columns } ?: Automatic
     }
-}
-
-internal enum class CatalogMediaPresentation(val ratio: Float) {
-    Portrait(2f / 3f),
-    Mosaic(3f / 4f),
 }
 
 /** Six grid units allow three equal tiles or a trailing pair of equal tiles without reordering. */
@@ -41,14 +39,47 @@ internal fun automaticCatalogSpans(ids: List<String>, portraitIds: Set<String>, 
     return spans
 }
 
-internal fun LibraryEntry.isPortraitCatalogVideo(): Boolean {
-    if (isReel() || youtubeVideoId(url) != null && url.contains("/shorts/")) return true
-    return format == "Видео" && content.firstOrNull { it.text("mimeType").startsWith("video/") }
-        ?.let(::assetAspectRatio)?.let { it < 1f } == true
+internal data class CatalogCoverKey(val image: String?, val video: String?, val preferVideo: Boolean)
+
+internal data class CatalogCoverMedia(
+    val image: JSONObject?,
+    val imageFile: File?,
+    val video: JSONObject?,
+    val videoFile: File?,
+    val preferVideo: Boolean,
+    val portraitVideoHint: Boolean,
+) {
+    val hasPreview get() = imageFile != null || videoFile != null
+    val knownRatio get() = if (preferVideo || imageFile == null) {
+        assetAspectRatio(video) ?: assetAspectRatio(image)
+    } else assetAspectRatio(image)
+    val ratioKey get() = CatalogCoverKey(imageFile?.name, videoFile?.name, preferVideo)
+
+    val isPortrait get() = hasPreview && (knownRatio?.let { it < 1f } ?: portraitVideoHint)
 }
 
-internal fun LibraryEntry.hasCatalogVisualPreview(store: LibraryStore): Boolean =
-    localCover(store)?.let(store::localFile)?.let { it.length() > 0 } == true ||
-        format == "Видео" && content.any {
-            it.text("mimeType").startsWith("video/") && store.usableVideoFile(it) != null
+internal fun LibraryEntry.catalogCoverMedia(store: LibraryStore, useCarouselSlide: Boolean = false): CatalogCoverMedia {
+    val format = format
+    val selectedCover = localCover(store)
+    val carouselCover = if (format == "Карусель" && useCarouselSlide) {
+        val assets = galleryAssets(this, null).filter { asset ->
+            if (asset.text("mimeType").startsWith("video/")) store.usableVideoFile(asset) != null
+            else store.localFile(asset)?.length()?.let { it > 0 } == true
         }
+        assets.firstOrNull { it.text("id") == selectedCover?.text("id") } ?: assets.firstOrNull()
+    } else null
+    val cover = carouselCover?.takeUnless { it.text("mimeType").startsWith("video/") } ?: selectedCover
+    val imageFile = cover?.let(store::localFile)?.takeIf { it.length() > 0 }
+    val isVideo = format == "Видео"
+    val coverVideo = carouselCover?.takeIf { store.usableVideoFile(it) != null }
+    val video = when {
+        coverVideo != null -> coverVideo
+        isReel() -> localInstagramVideo(store)
+        isVideo || imageFile == null -> galleryAssets(this, null).firstOrNull { store.usableVideoFile(it) != null }
+        else -> null
+    }
+    val videoFile = video?.let { store.usableVideoFile(it) }
+    val verticalVideo = instagramPostIdentity(url)?.first == "reel" ||
+        youtubeVideoId(url) != null && url.contains("/shorts/")
+    return CatalogCoverMedia(cover, imageFile, video, videoFile, (isVideo || coverVideo != null) && videoFile != null, verticalVideo)
+}

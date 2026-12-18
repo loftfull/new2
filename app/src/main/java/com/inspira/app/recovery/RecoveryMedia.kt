@@ -134,15 +134,10 @@ internal fun rememberVideoPlaybackHistory(): MutableMap<String, VideoPlayback> =
     catalogCover: CoverMotionKey? = null, coverShape: Shape? = null,
     onPictureReady: ((android.graphics.Bitmap?) -> Unit)? = null,
     preferVideoFrame: Boolean = false,
-    fillBounds: Boolean = false,
 ) {
     val context = LocalContext.current
     val motion = LocalCatalogCoverMotion.current?.takeIf { it.entryId == catalogCover?.entryId }
-    val contentScale = when {
-        fillBounds -> ContentScale.FillBounds
-        fit -> ContentScale.Fit
-        else -> ContentScale.Crop
-    }
+    val contentScale = if (fit) ContentScale.Fit else ContentScale.Crop
     val bitmap by key(file, videoFile, target, preferVideoFrame) {
         produceState<android.graphics.Bitmap?>(null) {
             suspend fun decodePoster() = file?.let {

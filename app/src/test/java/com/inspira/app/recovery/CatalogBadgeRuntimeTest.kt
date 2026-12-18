@@ -68,44 +68,101 @@ class CatalogBadgeRuntimeTest {
         compose.waitForIdle()
     }
 
-    @Test fun automaticCatalogUsesLandscapePreviewsAndFillsRows() {
-        fun video(id: String, url: String, color: Int, portrait: Boolean = true): LibraryEntry = LibraryEntry(JSONObject()
-            .put("id", id).put("title", "Материал $id").put("sourceUrl", url).put("state", "PARTIAL")
-            .put("attachments", JSONArray().put(image(id, color, "POSTER",
-                width = if (portrait) 90 else 160, height = if (portrait) 160 else 90))))
-        val shorts = listOf(
-            video("a", "https://www.instagram.com/reel/CatalogAutoOne/", android.graphics.Color.DKGRAY),
-            video("b", "https://www.youtube.com/shorts/dQw4w9WgXcQ", android.graphics.Color.BLUE, portrait = false),
-            video("c", "https://www.instagram.com/reel/CatalogAutoThree/", android.graphics.Color.RED),
-        )
-        val wide = video("wide", "https://www.youtube.com/watch?v=aqz-KE-bpKQ", android.graphics.Color.GREEN, portrait = false)
-        val media = mutableStateOf(shorts)
+    @Test fun feedPairsPortraitsAndShowsLandscapeAtFullWidth() {
+        val first = catalogPhoto("first", 120, 160)
+        val second = catalogPhoto("second", 90, 160)
+        val wide = catalogPhoto("wide", 160, 90)
+        val solo = catalogPhoto("solo", 100, 150)
+        val materials = listOf(first, second, wide, solo)
+        showCatalog(materials, feed = true)
+
+        val left = previewBounds(first)
+        val right = previewBounds(second)
+        assertEquals(left.top, right.top)
+        assertTrue(left.right < right.left)
+        assertEquals(.75f, previewRatio(first), .02f)
+        assertEquals(9f / 16f, previewRatio(second), .02f)
+
+        compose.onNodeWithTag("material-grid").performScrollToNode(hasTestTag("material-wide"))
+        val landscape = previewBounds(wide)
+        assertEquals(left.left, landscape.left)
+        assertEquals(right.right, landscape.right)
+        assertEquals(16f / 9f, previewRatio(wide), .02f)
+        compose.onNodeWithTag("material-grid").performScrollToNode(hasTestTag("material-solo"))
+        assertEquals(landscape.right - landscape.left, previewBounds(solo).right - previewBounds(solo).left)
+        assertEquals(2f / 3f, previewRatio(solo), .02f)
+        compose.onRoot().captureRoboImage("recovery-feed-native-proportions.png")
+    }
+
+    @Test fun automaticCatalogKeepsSourceGeometryAcrossThreeColumns() {
+        val first = catalogPhoto("auto-first", 90, 160)
+        val second = catalogPhoto("auto-second", 120, 160)
+        val third = catalogPhoto("auto-third", 100, 150)
+        showCatalog(listOf(first, second, third), feed = false)
+        val left = previewBounds(first)
+        val center = previewBounds(second)
+        val right = previewBounds(third)
+        assertEquals(left.top, center.top)
+        assertEquals(center.top, right.top)
+        assertTrue(left.right < center.left && center.right < right.left)
+        assertEquals(9f / 16f, previewRatio(first), .02f)
+        assertEquals(.75f, previewRatio(second), .02f)
+        assertEquals(2f / 3f, previewRatio(third), .02f)
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasContentDescription(first.readerTitle) and
+                hasAnyAncestor(hasTestTag("material-preview-${first.id}")), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        val bitmap = compose.onNodeWithTag("material-preview-${first.id}", useUnmergedTree = true)
+            .captureToImage().asAndroidBitmap()
+        assertEquals(android.graphics.Color.BLUE, bitmap.getPixel(bitmap.width / 2, 5))
+        assertEquals(android.graphics.Color.BLUE, bitmap.getPixel(bitmap.width / 2, bitmap.height - 5))
+        compose.onRoot().captureRoboImage("recovery-auto-native-proportions.png")
+    }
+
+    @Test fun catalogUsesLocalCoverGeometryForLandscapeShorts() {
+        val cover = image("wide-short", android.graphics.Color.GREEN, "POSTER", width = 160, height = 90)
+        val entry = LibraryEntry(JSONObject().put("id", "wide-short").put("state", "PARTIAL")
+            .put("sourceUrl", "https://www.youtube.com/shorts/dQw4w9WgXcQ").put("attachments", JSONArray().put(cover)))
+        assertFalse(entry.catalogCoverMedia(store).isPortrait)
+    }
+
+    @Test fun feedCarouselResizesToTheSettledSlideAndOpensIt() {
+        val landscape = image("wide-slide", android.graphics.Color.GREEN, width = 160, height = 90)
+        val portrait = image("tall-slide", android.graphics.Color.RED, width = 90, height = 160)
+        val carousel = LibraryEntry(JSONObject().put("id", "mixed-feed-carousel").put("state", "READY")
+            .put("title", "Карусель двух форматов").put("attachments", JSONArray().put(landscape).put(portrait)))
+        var selected: String? = null
+        showCatalog(listOf(carousel), feed = true, onOpenSlide = { _, id -> selected = id })
+        val pager = compose.onNodeWithTag("feed-carousel-${carousel.id}", useUnmergedTree = true)
+        assertEquals(16f / 9f, previewRatio(carousel), .02f)
+        pager.performTouchInput { swipeLeft() }
+        pager.assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "Слайд 2 из 2"))
+        assertEquals(9f / 16f, previewRatio(carousel), .02f)
+        compose.onNodeWithTag("feed-carousel-slide-tall-slide", useUnmergedTree = true).performClick()
+        compose.runOnIdle { assertEquals("tall-slide", selected) }
+    }
+
+    private fun catalogPhoto(id: String, width: Int, height: Int): LibraryEntry = LibraryEntry(JSONObject()
+        .put("id", id).put("title", "Материал $id").put("state", "READY")
+        .put("attachments", JSONArray().put(image(id, android.graphics.Color.BLUE, width = width, height = height))))
+
+    private fun showCatalog(materials: List<LibraryEntry>, feed: Boolean, onOpenSlide: ((String, String) -> Unit)? = null) {
         compose.setContent {
             RecoveryTheme {
-                LibraryCatalog(shorts + wide, media.value, store, emptyList(), null, AutomaticCatalogColumns, false,
+                LibraryCatalog(materials, materials, store, emptyList(), null, if (feed) 1 else AutomaticCatalogColumns, feed,
                     MaterialFilters(), null, "", "", false, null, onAdd = {}, onSource = {}, onTopic = {},
-                    onFilters = {}, onOpen = {}, sourceDisplayMode = SourceDisplayMode.ICONS, onSourceSettings = {})
+                    onFilters = {}, onOpen = {}, onOpenSlide = onOpenSlide, sourceDisplayMode = SourceDisplayMode.ICONS, onSourceSettings = {})
             }
         }
-        fun bounds(entry: LibraryEntry) =
-            compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        fun ratio(entry: LibraryEntry): Float {
-            val rect = bounds(entry)
-            return (rect.right - rect.left) / (rect.bottom - rect.top)
-        }
-        assertEquals(4f / 3f, ratio(shorts[0]), .02f)
-        assertEquals(bounds(shorts[0]).top, bounds(shorts[2]).top)
-        assertTrue(bounds(shorts[0]).right < bounds(shorts[1]).left)
-        compose.onRoot().captureRoboImage("recovery-auto-mosaic.png")
-        compose.runOnIdle { media.value = shorts.take(2) + wide }
-        assertEquals(4f / 3f, ratio(shorts[0]), .02f)
-        assertEquals(bounds(shorts[0]).top, bounds(shorts[1]).top)
-        val shortRow = bounds(shorts[0]).left to bounds(shorts[1]).right
-        compose.onNodeWithTag("material-grid").performScrollToNode(hasTestTag("material-wide"))
-        assertEquals(16f / 9f, ratio(wide), .02f)
-        assertEquals(shortRow.first, bounds(wide).left)
-        assertEquals(shortRow.second, bounds(wide).right)
-        compose.onRoot().captureRoboImage("recovery-auto-mixed-catalog.png")
+    }
+
+    private fun previewBounds(entry: LibraryEntry) =
+        compose.onNodeWithTag("material-preview-${entry.id}", useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+    private fun previewRatio(entry: LibraryEntry): Float {
+        val bounds = previewBounds(entry)
+        return (bounds.right - bounds.left) / (bounds.bottom - bounds.top)
     }
 
     @Test fun instagramPosterFitsInTheCatalogWithoutClippingTheFrame() {
