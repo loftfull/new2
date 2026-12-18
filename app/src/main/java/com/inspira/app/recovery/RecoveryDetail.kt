@@ -1045,7 +1045,10 @@ internal fun displayText(raw: String): String =
         }
     }
     frameRequest?.let { request ->
-        VideoFrameCaptureSheet(request, store, onDismiss = { frameRequest = null }) {
+        VideoFrameCaptureSheet(request, store, onDismiss = {
+            if (frameRequest == request) frameRequest = null
+        }) {
+            if (frameRequest != request) return@VideoFrameCaptureSheet
             frameRequest = null
             showMedia = null
             notifySavedCopy(MediaTarget(request.entryId, it.text("id")), frame = true)

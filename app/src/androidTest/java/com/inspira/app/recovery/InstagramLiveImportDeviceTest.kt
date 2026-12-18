@@ -1,0 +1,165 @@
+package com.inspira.app.recovery
+
+import android.graphics.BitmapFactory
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkManager
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Opt-in audit on a dedicated device. Supply thirty public publication links, one per line. */
+@RunWith(AndroidJUnit4::class)
+class InstagramLiveImportDeviceTest {
+    @Test fun importThirtyPublicPublicationsAndPlaySavedVideos() {
+        val argument = InstrumentationRegistry.getArguments().getString("instagram_urls")
+        assumeTrue("Set instagram_urls to a file in the target app cache", argument != null)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val urls = File(context.cacheDir, requireNotNull(argument)).readLines().map(String::trim).filter(String::isNotEmpty)
+        val identities = urls.map { requireNotNull(instagramPostIdentity(it)).second }
+        assertEquals(30, identities.size)
+        assertEquals(30, identities.toSet().size)
+        val folder = context.cacheDir.resolve("instagram-live-audit").apply { mkdirs() }
+        val projectId = UUID.randomUUID().toString()
+        val store = LibraryStore.get(context, projectId)
+        val reports = mutableListOf<JSONObject>()
+        val failures = mutableListOf<String>()
+        val work = WorkManager.getInstance(context)
+        fun persist() {
+            folder.resolve("result.json").writeText(JSONArray(reports).toString(2))
+        }
+
+        for (batch in urls.withIndex().chunked(4)) {
+            val ids = store.saveLinks(batch.map { it.value })
+            val end = System.nanoTime() + TimeUnit.MINUTES.toNanos(5)
+            var finished = false
+            while (!finished && System.nanoTime() < end) {
+                finished = ids.all { id ->
+                    val revision = store.find(id)?.importRevision ?: return@all false
+                    val jobs = work.getWorkInfosForUniqueWork(importWorkName(id, revision, projectId)).get(5, TimeUnit.SECONDS)
+                    jobs.isNotEmpty() && jobs.all { it.state.isFinished }
+                }
+                if (!finished) Thread.sleep(1200)
+            }
+            for ((indexed, id) in batch.zip(ids)) {
+                val row = JSONObject().put("index", indexed.index + 1).put("url", indexed.value.substringBefore('?'))
+                reports += row
+                try {
+                    val entry = requireNotNull(store.find(id))
+                    val jobs = work.getWorkInfosForUniqueWork(importWorkName(id, entry.importRevision, projectId))
+                        .get(5, TimeUnit.SECONDS)
+                    row.put("queue", jobs.joinToString { it.state.name }).put("state", entry.state)
+                        .put("format", entry.format).put("captionChars", entry.readerBody.length)
+                        .put("authorProfile", entry.authorProfileUrl() != null).put("poster", entry.localCover(store) != null)
+                        .put("expected", entry.web?.optInt("instagramExpectedAssets") ?: 0).put("message", entry.error)
+                    check(jobs.isNotEmpty() && jobs.all { it.state.isFinished }) { "Import is still running" }
+                    check(entry.url == indexed.value && entry.state in setOf("READY", "PARTIAL"))
+                    val media = JSONArray()
+                    row.put("media", media)
+                    for (asset in galleryAssets(entry, null)) {
+                        val type = asset.text("mimeType")
+                        val result = JSONObject().put("type", type)
+                        media.put(result)
+                        if (type.startsWith("video/")) {
+                            val video = store.usableVideoFile(asset, verifySha256 = true)
+                                ?: error("Saved video is missing or corrupt")
+                            val played = playFile(video)
+                            result.put("playback", played)
+                            check(played == "PASS") { "Media3 playback: $played" }
+                        } else if (type.startsWith("image/")) {
+                            val image = store.localFile(asset) ?: error("Saved image is missing")
+                            val options = BitmapFactory.Options().apply { inSampleSize = 4 }
+                            val decoded = BitmapFactory.decodeFile(image.path, options)
+                                ?: error("Android could not decode image")
+                            decoded.recycle()
+                            result.put("decode", "PASS")
+                        }
+                    }
+                    check(entry.state != "READY" || media.length() > 0) { "READY without original media" }
+                    val previousBody = entry.readerBody
+                    store.updateMaterialMetadata(id, "Audit material ${indexed.index + 1}", null)
+                    store.setReaderBody(id, "Audit caption")
+                    assertEquals("Audit caption", store.find(id)?.readerBody)
+                    store.setReaderBody(id, null)
+                    assertEquals(previousBody, store.find(id)?.readerBody)
+                    assertEquals(id, store.findImportLink(canonicalUrl(entry.url))?.id)
+                    row.put("checks", "PASS")
+                } catch (failure: Exception) {
+                    failures += "${indexed.index + 1}: ${failure.message}"
+                    row.put("checks", "FAIL").put("failure", failure.message)
+                } catch (failure: AssertionError) {
+                    failures += "${indexed.index + 1}: ${failure.message}"
+                    row.put("checks", "FAIL").put("failure", failure.message)
+                } finally {
+                    persist()
+                }
+            }
+        }
+        assertEquals(30, reports.size)
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    private fun playFile(file: File): String {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val result = CountDownLatch(1)
+        var error: String? = null
+        var rendered = false
+        lateinit var player: ExoPlayer
+        lateinit var texture: SurfaceTexture
+        lateinit var surface: Surface
+        instrumentation.runOnMainSync {
+            texture = SurfaceTexture(false)
+            surface = Surface(texture)
+            player = ExoPlayer.Builder(instrumentation.targetContext).build()
+            player.volume = 0f
+            player.setVideoSurface(surface)
+            player.addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    rendered = true
+                    result.countDown()
+                }
+
+                override fun onPlayerError(failure: PlaybackException) {
+                    error = failure.errorCodeName
+                    result.countDown()
+                }
+            })
+            player.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file)))
+            player.prepare()
+            player.play()
+        }
+        try {
+            if (!result.await(30, TimeUnit.SECONDS)) return "First frame timeout"
+            if (!rendered) return error ?: "No frame was rendered"
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            do {
+                var position = 0L
+                instrumentation.runOnMainSync { position = player.currentPosition }
+                if (position > 0) return "PASS"
+                Thread.sleep(150)
+            } while (System.nanoTime() < deadline)
+            return error ?: "Playback position did not advance"
+        } finally {
+            instrumentation.runOnMainSync {
+                player.release()
+                surface.release()
+                texture.release()
+            }
+        }
+    }
+}

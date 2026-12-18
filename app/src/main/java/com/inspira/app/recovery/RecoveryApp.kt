@@ -981,7 +981,10 @@ private fun RecoveryLibrary(
                                         })
                                 }
                                 frameRequest?.let { request ->
-                                    VideoFrameCaptureSheet(request, store, onDismiss = { frameRequest = null }) {
+                                    VideoFrameCaptureSheet(request, store, onDismiss = {
+                                        if (frameRequest == request) frameRequest = null
+                                    }) {
+                                        if (frameRequest != request) return@VideoFrameCaptureSheet
                                         frameRequest = null
                                         postNotice("Кадр сохранён в материале")
                                     }

@@ -18,6 +18,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,11 +30,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 internal data class VideoFrameRequest(
@@ -40,6 +45,7 @@ internal data class VideoFrameRequest(
     val attachmentId: String,
     val sha256: String,
     val timeMs: Long,
+    val openingId: UUID = UUID.randomUUID(),
 )
 
 internal fun videoFrameRequest(entry: LibraryEntry, asset: JSONObject, timeMs: Long) =
@@ -78,6 +84,8 @@ internal fun LibraryStore.saveVideoFrame(request: VideoFrameRequest, bitmap: Bit
     }
 }
 
+private val framePreviewDecoder = Mutex()
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VideoFrameCaptureSheet(
@@ -86,20 +94,28 @@ internal fun VideoFrameCaptureSheet(
     onDismiss: () -> Unit,
     decode: (File, Long) -> Bitmap = ::extractVideoFrame,
     onSaved: (JSONObject) -> Unit,
-) {
+) = key(request.openingId) {
     var frame by remember(request, store) { mutableStateOf<Bitmap?>(null) }
     var error by remember(request, store) { mutableStateOf<String?>(null) }
     var saving by remember(request, store) { mutableStateOf(false) }
-    LaunchedEffect(request, store) {
+    var previewAttempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(request, store, previewAttempt) {
+        var decoded: Bitmap? = null
         try {
             frame = withContext(Dispatchers.IO) {
-                currentCoroutineContext().ensureActive()
-                store.previewVideoFrame(request, decode)
+                // Native frame extraction may finish after the sheet has been dismissed.
+                framePreviewDecoder.withLock {
+                    currentCoroutineContext().ensureActive()
+                    store.previewVideoFrame(request, decode).also { decoded = it }
+                }
             }
+            decoded = null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             error = failure.message ?: "Не удалось получить кадр"
+        } finally {
+            decoded?.recycle()
         }
     }
     if (saving) LaunchedEffect(request, store) {
@@ -138,7 +154,10 @@ internal fun VideoFrameCaptureSheet(
             TextButton(onClick = onDismiss, enabled = !saving) { Text("Отмена") }
             if (bitmap != null) Button(onClick = { error = null; saving = true }, enabled = !saving) {
                 Text(if (saving) "Сохраняем…" else "Сохранить кадр")
-            }
+            } else if (error != null) Button(onClick = {
+                error = null
+                previewAttempt++
+            }) { Text("Повторить") }
         }
     }
 }

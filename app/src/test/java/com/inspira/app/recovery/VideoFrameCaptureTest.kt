@@ -84,7 +84,10 @@ class VideoFrameCaptureTest {
         assertEquals(filesBefore, storedFiles())
         assertEquals(sourceBefore, store.find(capture.entryId)!!.json.toString())
 
-        compose.runOnIdle { request = capture }
+        compose.runOnIdle {
+            request = videoFrameRequest(store.find(capture.entryId)!!, original, capture.timeMs)
+        }
+        compose.onNodeWithText("Кадр видео · 0:01").assertIsDisplayed()
         waitForPreview()
         compose.onNodeWithText("Сохранить кадр").performClick()
         compose.waitUntil(10_000) { store.find(capture.entryId)!!.attachments.size == 2 }

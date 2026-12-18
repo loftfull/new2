@@ -497,12 +497,15 @@ class RecoveryPlaybackTest {
         val entry = LibraryEntry(JSONObject().put("id", "qa-frame-${System.nanoTime()}").put("title", "Кадр")
             .put("attachments", JSONArray().put(asset)))
         store.upsert(entry)
-        val capture = videoFrameRequest(entry, asset, 6_500L)
-        val request = mutableStateOf<VideoFrameRequest?>(capture)
+        val request = mutableStateOf<VideoFrameRequest?>(null)
         var saved: JSONObject? = null
         try {
             compose.setContent {
                 RecoveryTheme {
+                    MediaPlayer(mediaFile, Modifier.fillMaxWidth().height(310.dp), autoPlay = false,
+                        resume = VideoPlayback(6_500L, false),
+                        playingAllowed = request.value == null,
+                        onFrame = { time -> request.value = videoFrameRequest(entry, asset, time) })
                     request.value?.let {
                         VideoFrameCaptureSheet(it, store, onDismiss = { request.value = null }) { frame ->
                             saved = frame
@@ -518,13 +521,24 @@ class RecoveryPlaybackTest {
                 val center = pixels[pixels.width / 2, pixels.height / 2]
                 assertTrue("The requested 6.5s frame is blue: $center", center.blue > .65f && center.red < .25f)
             }
-            assertBluePreview()
-            compose.onNodeWithText("Отмена").performClick()
-            compose.runOnIdle {
-                assertEquals(1, store.find(entry.id)?.attachments?.size)
-                request.value = capture
+            val captureButton = compose.onNodeWithContentDescription("Сохранить кадр")
+            compose.waitUntil(45_000) {
+                compose.onAllNodesWithContentDescription("Сохранить кадр").fetchSemanticsNodes()
+                    .any { !it.config.contains(SemanticsProperties.Disabled) }
             }
+            captureButton.performClick()
             assertBluePreview()
+            val firstRequest = compose.runOnIdle { checkNotNull(request.value) }
+            compose.onNodeWithText("Отмена").performClick()
+            compose.onNodeWithTag("video-frame-preview").assertDoesNotExist()
+            assertEquals(1, store.find(entry.id)?.attachments?.size)
+            captureButton.performClick()
+            assertBluePreview()
+            compose.runOnIdle {
+                val reopened = checkNotNull(request.value)
+                assertTrue(firstRequest.openingId != reopened.openingId)
+                assertEquals(firstRequest.timeMs, reopened.timeMs)
+            }
             compose.onNodeWithText("Сохранить кадр").performClick()
             compose.waitUntil(45_000) { saved != null }
             val result = checkNotNull(saved)
