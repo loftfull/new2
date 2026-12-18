@@ -125,7 +125,7 @@ def test_a_retryable_failure_reaches_the_queue_and_the_notification() -> None:
     assert "put(\"state\", (if (retry) ImportState.Queued else ImportState.Partial).value)" in importer
     assert "Result.retry()" in importer
     # The worker closes the work with the state that is really stored.
-    assert "status.finished(entry.title, store.find(entry.id)?.state.orEmpty())" in importer
+    assert "status.finished(entry.title, store.find(entry.id)?.importState?.value.orEmpty())" in importer
     # The queue state is the one the summary knows.
     status = _source("ImportStatus.kt")
     assert 'internal fun importOutcomeHeadline(state: String): String?' in status

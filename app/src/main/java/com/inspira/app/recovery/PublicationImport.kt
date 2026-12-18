@@ -552,7 +552,7 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
         try {
             runImport(store, entry, revision)
         } finally {
-            status.finished(entry.title, store.find(entry.id)?.state.orEmpty())
+            status.finished(entry.title, store.find(entry.id)?.importState?.value.orEmpty())
         }
     }
 

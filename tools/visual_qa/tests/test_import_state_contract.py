@@ -11,6 +11,7 @@ change, so every material of every archive keeps its state.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 RECOVERY = Path(__file__).resolve().parents[3] / "app/src/main/java/com/inspira/app/recovery"
@@ -73,6 +74,28 @@ def test_the_entry_knows_its_typed_state() -> None:
     store = _source(RECOVERY / "LibraryStore.kt")
     assert "val importState get() = ImportState.of(state)" in store
     assert "importState in setOf(ImportState.Queued, ImportState.Processing)" in store
+
+
+def test_the_raw_state_is_read_in_one_place_only() -> None:
+    """The stored value is read once, and the rest of the code reads a type."""
+    offenders = []
+    for path in sorted(RECOVERY.glob("*.kt")):
+        if path.name in ("ImportState.kt", "LibraryStore.kt"):
+            continue
+        for line in _source(path).splitlines():
+            if re.search(r"\.state\b", line) and '"state"' not in line:
+                offenders.append(f"{path.name}: {line.strip()}")
+    assert not offenders, offenders
+
+
+def test_the_entry_knows_its_typed_state_after_a_change() -> None:
+    """The state is read from the record, not remembered from the beginning.
+
+    The record of a material is mutated in place while it is imported, so a
+    state that was remembered would go stale.
+    """
+    store = _source(RECOVERY / "LibraryStore.kt")
+    assert "val importState get() = ImportState.of(state)" in store
 
 
 def test_an_unknown_state_resolves_to_nothing() -> None:
