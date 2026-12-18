@@ -750,13 +750,9 @@ private fun RecoveryLibrary(
                         prefs.writeTopicLabels(topicLabels)
                     }
                 },
-                onOpen = {
-                    detailIds = visible.map(LibraryEntry::id)
-                    selectedFromCatalog = true
-                    selected = it
-                },
-                onOpenSlide = { id, attachment ->
-                    detailIds = visible.map(LibraryEntry::id)
+                onOpen = {},
+                onOpenOrdered = { id, attachment, ids ->
+                    detailIds = ids
                     initialCollectionAttachment = attachment
                     selectedFromCatalog = true
                     selected = id

@@ -1,6 +1,7 @@
 package com.inspira.app.recovery
 
 import org.jsoup.nodes.Document
+import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
 
@@ -20,3 +21,10 @@ internal fun isMaxMessageShell(document: Document): Boolean =
             val target = runCatching { URI(link.absUrl("href")) }.getOrNull()
             target?.host == "web.max.ru" && target.path.startsWith("/c/")
         }
+
+internal fun LibraryEntry.isMaxServiceCover(asset: JSONObject): Boolean {
+    if (maxMessagePath(url) == null) return false
+    val origin = runCatching { URI(asset.text("originUrl")) }.getOrNull() ?: return false
+    return origin.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.") in setOf("max.ru", "web.max.ru") &&
+        origin.path == "/s/img/og-logo.png"
+}

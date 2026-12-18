@@ -2,6 +2,7 @@ package com.inspira.app.recovery
 
 import org.json.JSONObject
 import java.io.File
+import kotlin.math.roundToInt
 
 internal const val AutomaticCatalogColumns = 0
 
@@ -18,25 +19,80 @@ internal enum class CatalogLayout(val label: String, val icon: String, val colum
     }
 }
 
-/** Six grid units allow three equal tiles or a trailing pair of equal tiles without reordering. */
-internal fun automaticCatalogSpans(ids: List<String>, portraitIds: Set<String>, columns: Int): Map<String, Int> {
-    if (columns <= 1) return emptyMap()
-    val spans = HashMap<String, Int>()
-    var start = 0
-    while (start < ids.size) {
-        if (ids[start] !in portraitIds) {
-            spans[ids[start++]] = 6
-            continue
+internal const val CatalogSpan = 96
+internal const val CatalogWideRatio = 16f / 9f
+internal const val CatalogShortCoverRatio = CatalogWideRatio
+
+internal data class CatalogPackingInput(
+    val id: String,
+    val ratio: Float?,
+    val substitute: Boolean = false,
+)
+
+internal data class CatalogPlacement(
+    val id: String,
+    val span: Int = CatalogSpan,
+    val insetStart: Boolean = false,
+    val insetEnd: Boolean = false,
+    val centered: Boolean = false,
+)
+
+internal fun packCatalogCovers(items: List<CatalogPackingInput>, portraitColumns: Int): List<CatalogPlacement> {
+    if (portraitColumns <= 1) return items.map { CatalogPlacement(it.id) }
+    val placed = BooleanArray(items.size)
+    val placements = ArrayList<CatalogPlacement>(items.size)
+    val deferred = ArrayList<CatalogPlacement>()
+    val substitutes = ArrayList<CatalogPackingInput>()
+    fun appendRow(row: List<CatalogPackingInput>) {
+        val total = row.sumOf { (it.ratio ?: 1f).toDouble() }
+        var previous = 0
+        var accumulated = 0.0
+        row.forEachIndexed { index, item ->
+            accumulated += item.ratio ?: 1f
+            val end = if (index == row.lastIndex) CatalogSpan
+                else (CatalogSpan * accumulated / total).roundToInt()
+            placements += CatalogPlacement(item.id, end - previous, insetStart = index > 0, insetEnd = index < row.lastIndex)
+            previous = end
         }
-        var end = start + 1
-        while (end < ids.size && ids[end] in portraitIds) end++
-        val remainder = (end - start) % columns
-        for (index in start until end) {
-            spans[ids[index]] = if (remainder != 0 && index >= end - remainder) 6 / remainder else 6 / columns
-        }
-        start = end
     }
-    return spans
+    fun portraitRatio(item: CatalogPackingInput): Float? = item.ratio?.takeIf { it in .48f..0.999f }
+    for ((index, current) in items.withIndex()) {
+        if (placed[index]) continue
+        val ratio = current.ratio
+        when {
+            current.substitute -> substitutes += current
+            ratio != null && (ratio < .48f || ratio > 3f) -> deferred += CatalogPlacement(current.id)
+            portraitRatio(current) != null && ratio != null -> {
+                val row = mutableListOf(current)
+                // Nearby compatible covers may move ahead of an empty slot. The search stays local.
+                val end = minOf(index + 7, items.size)
+                val matches = mutableListOf<Int>()
+                var minimum: Float = ratio
+                var maximum: Float = ratio
+                for (candidate in index + 1 until end) {
+                    if (matches.size + 1 == portraitColumns) break
+                    val item = items[candidate]
+                    val other = portraitRatio(item) ?: continue
+                    if (placed[candidate] || item.substitute || maxOf(maximum, other) / minOf(minimum, other) > 1.4f) continue
+                    matches += candidate
+                    minimum = minOf(minimum, other)
+                    maximum = maxOf(maximum, other)
+                }
+                if (matches.isEmpty()) deferred += CatalogPlacement(current.id, centered = true)
+                else {
+                    row.addAll(matches.map(items::get))
+                    matches.forEach { placed[it] = true }
+                    appendRow(row)
+                }
+            }
+            else -> placements += CatalogPlacement(current.id)
+        }
+    }
+    for (row in substitutes.chunked(2)) {
+        if (row.size == 2) appendRow(row.map { it.copy(ratio = null) })
+        else placements += CatalogPlacement(row.single().id, centered = true)
+    }
+    return placements + deferred
 }
 
 internal data class CatalogCoverKey(val image: String?, val video: String?, val preferVideo: Boolean)
@@ -48,6 +104,7 @@ internal data class CatalogCoverMedia(
     val videoFile: File?,
     val preferVideo: Boolean,
     val portraitVideoHint: Boolean,
+    val substitute: Boolean,
 ) {
     val hasPreview get() = imageFile != null || videoFile != null
     val knownRatio get() = if (preferVideo || imageFile == null) {
@@ -55,7 +112,7 @@ internal data class CatalogCoverMedia(
     } else assetAspectRatio(image)
     val ratioKey get() = CatalogCoverKey(imageFile?.name, videoFile?.name, preferVideo)
 
-    val isPortrait get() = hasPreview && (knownRatio?.let { it < 1f } ?: portraitVideoHint)
+    val planningRatio get() = if (!hasPreview) null else knownRatio ?: if (portraitVideoHint) 2f / 3f else null
 }
 
 internal fun LibraryEntry.catalogCoverMedia(store: LibraryStore, useCarouselSlide: Boolean = false): CatalogCoverMedia {
@@ -68,7 +125,8 @@ internal fun LibraryEntry.catalogCoverMedia(store: LibraryStore, useCarouselSlid
         }
         assets.firstOrNull { it.text("id") == selectedCover?.text("id") } ?: assets.firstOrNull()
     } else null
-    val cover = carouselCover?.takeUnless { it.text("mimeType").startsWith("video/") } ?: selectedCover
+    val selectedImage = carouselCover?.takeUnless { it.text("mimeType").startsWith("video/") } ?: selectedCover
+    val cover = selectedImage?.takeUnless { it.text("role") == "ICON" }
     val imageFile = cover?.let(store::localFile)?.takeIf { it.length() > 0 }
     val isVideo = format == "Видео"
     val coverVideo = carouselCover?.takeIf { store.usableVideoFile(it) != null }
@@ -81,5 +139,8 @@ internal fun LibraryEntry.catalogCoverMedia(store: LibraryStore, useCarouselSlid
     val videoFile = video?.let { store.usableVideoFile(it) }
     val verticalVideo = instagramPostIdentity(url)?.first == "reel" ||
         youtubeVideoId(url) != null && url.contains("/shorts/")
-    return CatalogCoverMedia(cover, imageFile, video, videoFile, (isVideo || coverVideo != null) && videoFile != null, verticalVideo)
+    val unavailableCover = imageFile == null && videoFile == null && url.isNotBlank() &&
+        format !in setOf("Документ", "Скан")
+    return CatalogCoverMedia(cover, imageFile, video, videoFile, (isVideo || coverVideo != null) && videoFile != null,
+        verticalVideo, unavailableCover)
 }

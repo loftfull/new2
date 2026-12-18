@@ -1199,7 +1199,11 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("catalog-layout-trigger").performClick()
         compose.onNodeWithText("В строку").performClick()
         compose.onNodeWithContentDescription("Вид каталога: В строку").assertIsDisplayed()
-        preview.assertWidthIsEqualTo(108.dp)
+        val rowBounds = card.getUnclippedBoundsInRoot()
+        val rowCover = preview.getUnclippedBoundsInRoot()
+        assertEquals(catalogGoldenRowCoverWidth(rowBounds.right - rowBounds.left).value,
+            (rowCover.right - rowCover.left).value, 1f)
+        assertEquals((rowCover.right - rowCover.left).value / 2f, (rowCover.bottom - rowCover.top).value, 1f)
         compose.onNodeWithTag("catalog-layout-trigger").performClick()
         compose.onNodeWithText("2 столбца").performClick()
         settledImages();compose.onRoot().captureRoboImage("recovery-catalog-two-columns.png")

@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.BasicText
@@ -208,6 +209,7 @@ internal fun LibraryCatalog(
     onFilters: () -> Unit,
     onOpen: (String) -> Unit,
     onOpenSlide: ((String, String) -> Unit)? = null,
+    onOpenOrdered: ((String, String?, List<String>) -> Unit)? = null,
     topicSection: String? = null,
     onEditMaterial: ((String) -> Unit)? = null,
     sourceDisplayMode: SourceDisplayMode,
@@ -288,21 +290,32 @@ internal fun LibraryCatalog(
     val coverMedia = remember(visible, adaptiveCards, store) {
         if (adaptiveCards) visible.associate { it.id to it.catalogCoverMedia(store, useCarouselSlide = true) } else emptyMap()
     }
-    val resolvedPortraits = remember(store) { mutableStateMapOf<String, Pair<CatalogCoverKey, Boolean>>() }
-    val portraits = coverMedia.asSequence().filter { (id, media) ->
-        resolvedPortraits[id]?.takeIf { it.first == media.ratioKey }?.second ?: media.isPortrait
-    }.mapTo(hashSetOf()) { it.key }
+    val measuredRatios = remember(store) { mutableStateMapOf<String, Pair<CatalogCoverKey, Float>>() }
+    val packingInputs = remember(visible, coverMedia) {
+        derivedStateOf {
+            coverMedia.map { (id, media) ->
+                val ratio = measuredRatios[id]?.takeIf { it.first == media.ratioKey }?.second ?: media.planningRatio
+                CatalogPackingInput(id, ratio, media.substitute)
+            }
+        }
+    }.value
+    val portraits = packingInputs.count { !it.substitute && it.ratio?.let { ratio -> ratio < 1f } == true }
     val layoutColumns = when {
         fontScale >= 1.5f -> 1
-        automatic && visible.isNotEmpty() && portraits.size == visible.size -> 3
+        automatic && visible.isNotEmpty() && portraits == visible.size -> 3
         adaptiveCards -> 2
         else -> selectedLayout.columns
     }
     val adaptiveGrid = adaptiveCards && layoutColumns > 1
-    val denseMedia = adaptiveGrid && portraits.isNotEmpty()
-    val adaptiveSpans = remember(visible, portraits, adaptiveGrid, layoutColumns) {
-        if (adaptiveGrid) automaticCatalogSpans(visible.map(LibraryEntry::id), portraits, layoutColumns) else emptyMap()
+    val placements = remember(packingInputs, adaptiveGrid, layoutColumns) {
+        if (adaptiveGrid) packCatalogCovers(packingInputs, layoutColumns) else packingInputs.map { CatalogPlacement(it.id) }
     }
+    val placementById = remember(placements) { placements.associateBy(CatalogPlacement::id) }
+    val substitutes = remember(packingInputs) { packingInputs.filter(CatalogPackingInput::substitute).mapTo(hashSetOf()) { it.id } }
+    val ordered = remember(visible, placements, adaptiveCards) {
+        if (!adaptiveCards) visible else visible.associateBy(LibraryEntry::id).let { byId -> placements.map { byId.getValue(it.id) } }
+    }
+    val orderedIds = remember(ordered) { ordered.map(LibraryEntry::id) }
     val fingerprint = listOf(selectedSources.sorted(), topic, topicSection, filters, filterToken).toString()
     var previous by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(fingerprint) }
     LaunchedEffect(fingerprint) {
@@ -312,7 +325,7 @@ internal fun LibraryCatalog(
         }
     }
     val density = when {
-        feedView || automatic && portraits.isEmpty() -> CatalogDensity.Feed
+        feedView || automatic && portraits == 0 -> CatalogDensity.Feed
         layoutColumns == 2 -> CatalogDensity.TwoColumns
         layoutColumns == 3 -> CatalogDensity.ThreeColumns
         else -> null
@@ -323,7 +336,7 @@ internal fun LibraryCatalog(
     }
     Column(Modifier.fillMaxSize().background(catalogPage).testTag("unified-catalog")) {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(if (adaptiveGrid) 6 else layoutColumns),
+            columns = if (adaptiveGrid) ProportionalCatalogCells else GridCells.Fixed(layoutColumns),
             state = grid,
             modifier = Modifier.weight(1f).testTag("material-grid")
                 .catalogDensityGesture(fontScale < 1.5f && !filtering && visible.isNotEmpty(), isOnMaterial = { point ->
@@ -337,8 +350,8 @@ internal fun LibraryCatalog(
                     }
                 }, onStep = { densityStep(it) }),
             contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (denseMedia) 3.dp else 7.dp),
-            verticalArrangement = Arrangement.spacedBy(if (denseMedia) 3.dp else 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (adaptiveGrid) 0.dp else 7.dp),
+            verticalArrangement = Arrangement.spacedBy(if (adaptiveGrid) 4.dp else 6.dp),
         ) {
             item(key = "catalog-topics-and-sources", span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.testTag("catalog-topics-and-sources")) {
@@ -435,22 +448,35 @@ internal fun LibraryCatalog(
                         }
                     }
                 }
-                else -> items(visible, key = { it.id }, span = { entry ->
-                    GridItemSpan(if (adaptiveGrid) adaptiveSpans.getValue(entry.id) else 1)
+                else -> items(ordered, key = { it.id }, span = { entry ->
+                    GridItemSpan(if (adaptiveGrid) placementById.getValue(entry.id).span else 1)
                 }) { entry ->
-                    val span = adaptiveSpans[entry.id] ?: 6
-                    val mosaic = automatic && span < 6
+                    val placement = placementById[entry.id] ?: CatalogPlacement(entry.id)
+                    val mosaic = automatic && placement.span < CatalogSpan && entry.id !in substitutes
                     val media = coverMedia[entry.id]
-                    MaterialTile(entry, store, if (span == 6 && adaptiveCards) 1 else layoutColumns, feedView = adaptiveCards,
-                        selectedTopic = topic, onEdit = onEditMaterial?.let { edit -> { edit(entry.id) } },
-                        onOpenSlide = onOpenSlide?.let { open -> { attachment -> open(entry.id, attachment) } },
-                        adaptiveMedia = media, autoPortraitTile = mosaic, compactAutoTile = mosaic && span == 2,
-                        allowCoverFraming = !automatic,
-                        onCoverRatio = if (media != null) ({ ratio ->
-                            val portrait = ratio < 1f
-                            if (portrait == media.isPortrait) resolvedPortraits.remove(entry.id)
-                            else resolvedPortraits[entry.id] = media.ratioKey to portrait
-                        }) else null) { onOpen(entry.id) }
+                    Box(Modifier.fillMaxWidth().padding(
+                        start = if (placement.insetStart) 2.dp else 0.dp,
+                        end = if (placement.insetEnd) 2.dp else 0.dp,
+                    ), contentAlignment = Alignment.TopCenter) {
+                        MaterialTile(entry, store, if (adaptiveCards && placement.span == CatalogSpan) 1 else layoutColumns, feedView = adaptiveCards,
+                            selectedTopic = topic, onEdit = onEditMaterial?.let { edit -> { edit(entry.id) } },
+                            onOpenSlide = if (onOpenOrdered != null) ({ attachment -> onOpenOrdered(entry.id, attachment, orderedIds) })
+                                else onOpenSlide?.let { open -> { attachment -> open(entry.id, attachment) } },
+                            adaptiveMedia = media, autoPortraitTile = mosaic, compactAutoTile = mosaic && layoutColumns == 3,
+                            allowCoverFraming = !automatic,
+                            cardWidthFraction = if (placement.centered) .5f else 1f,
+                            compactLinkCover = entry.id in substitutes,
+                            goldenRow = selectedLayout == CatalogLayout.Rows,
+                            onCoverRatio = if (media != null) ({ ratio ->
+                                val planned = media.planningRatio
+                                if (planned == null || (planned < 1f) != (ratio < 1f) ||
+                                    kotlin.math.abs(planned - ratio) > .015f) {
+                                    measuredRatios[entry.id] = media.ratioKey to ratio
+                                }
+                            }) else null) {
+                            if (onOpenOrdered != null) onOpenOrdered(entry.id, null, orderedIds) else onOpen(entry.id)
+                        }
+                    }
                 }
             }
         }
@@ -729,6 +755,14 @@ private fun CatalogSourcesHeader(
 }
 
 
+// Distribute rounding across tracks so a portrait pair stays balanced at every density.
+private object ProportionalCatalogCells : GridCells {
+    override fun androidx.compose.ui.unit.Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> =
+        List(CatalogSpan) { index ->
+            availableSize * (index + 1) / CatalogSpan - availableSize * index / CatalogSpan
+        }
+}
+
 @Composable
 internal fun CatalogLayoutSheet(columns: Int, feedView: Boolean, onClose: () -> Unit,
     onReels: () -> Unit, onSelect: (Int, Boolean) -> Unit) {
@@ -927,6 +961,9 @@ internal fun MaterialTile(
     autoPortraitTile: Boolean = false,
     compactAutoTile: Boolean = false,
     allowCoverFraming: Boolean = true,
+    cardWidthFraction: Float = 1f,
+    compactLinkCover: Boolean = false,
+    goldenRow: Boolean = false,
     onCoverRatio: ((Float) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -951,7 +988,12 @@ internal fun MaterialTile(
     var framingAttachment by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
     val visuals = remember(entry) { galleryAssets(entry, null) }
     val isVideo = format == "Видео" || reel
-    val title = remember(entry) { compactCatalogTitle(catalogTitle(entry)) }
+    val title = remember(entry, compactLinkCover) {
+        if (compactLinkCover && maxMessagePath(entry.url) != null &&
+            entry.attachments.any(entry::isMaxServiceCover) &&
+            entry.json.text("recoveryTitleOrigin") !in setOf("user", "import-ai")
+        ) "Сообщение в MAX" else compactCatalogTitle(catalogTitle(entry))
+    }
     val cardDescription = displayText(if (entry.source == "Instagram") entry.readerBody else entry.description).trim()
     val missingVideo = isVideo && videoFile == null
     val storedVideos = if (missingVideo) entry.attachments.filter { it.text("mimeType").startsWith("video/") } else emptyList()
@@ -997,10 +1039,10 @@ internal fun MaterialTile(
     val previewRatio = when {
         naturalCover -> coverRatio ?: when {
             media.portraitVideoHint -> 2f / 3f
-            isVideo -> 16f / 9f
+            isVideo -> CatalogWideRatio
             else -> 1f
         }
-        feedView -> 16f / 9f
+        feedView -> CatalogWideRatio
         portrait != null -> portrait.coerceAtLeast(if (compact) .84f else .72f)
         compact -> 1f
         else -> 5f / 4f
@@ -1053,7 +1095,7 @@ internal fun MaterialTile(
     val editAsset = framingAttachment?.let { id -> visuals.firstOrNull { it.text("id") == id } ?: cover?.takeIf { it.text("id") == id } }
     val editFile = editAsset?.let(store::localFile)?.takeIf { it.isFile && it.length() > 0 }
     val cardShape = RoundedCornerShape(if (compactAutoTile) 4.dp else 8.dp)
-    val card = Modifier.fillMaxWidth()
+    val card = Modifier.fillMaxWidth(cardWidthFraction)
         .then(if (photoTile) Modifier.clip(cardShape) else Modifier.catalogGlass(HubDimensions.CardRadius, 1.dp, HubPalette.Surface))
         .clickable(role = Role.Button, onClickLabel = "Открыть материал", onClick = ::open).testTag(cardTag)
 
@@ -1113,7 +1155,7 @@ internal fun MaterialTile(
         Box(modifier.onSizeChanged { size ->
             if (size.height > 0) renderedPreviewRatio = size.width.toFloat() / size.height
         }.clip(previewShape).then(gestures)
-            .background(HubPalette.Soft).testTag("material-preview-${entry.id}"), contentAlignment = Alignment.Center) {
+            .background(if (goldenRow) HubPalette.Surface else HubPalette.Soft).testTag("material-preview-${entry.id}"), contentAlignment = Alignment.Center) {
             if (carouselPager != null) {
                 val pager = carouselPager
                 val scope = rememberCoroutineScope()
@@ -1149,7 +1191,7 @@ internal fun MaterialTile(
                     contentTag = entry.id)
             } else if (hasPreview) {
                 LocalPicture(file, entry.readerTitle,
-                    Modifier.fillMaxSize(), fit = naturalCover || fitPreview, target = if (naturalCover) 768 else 512, videoFile = videoFile,
+                    Modifier.fillMaxSize(), fit = naturalCover || goldenRow || fitPreview, target = if (naturalCover) 768 else 512, videoFile = videoFile,
                     preferVideoFrame = media.preferVideo,
                     catalogCover = coverKey, coverShape = previewShape,
                     onPictureReady = if (naturalCover || motion != null && coverKey != null) ({ bitmap ->
@@ -1212,7 +1254,26 @@ internal fun MaterialTile(
             Metadata()
         }
     }
-    if (photoTile) {
+    if (compactLinkCover) {
+        val uriHandler = LocalUriHandler.current
+        val sourceAction = if (maxMessagePath(entry.url) != null) "Открыть в MAX" else "Открыть источник"
+        Column(card) {
+            Box(Modifier.fillMaxWidth().aspectRatio(CatalogShortCoverRatio)
+                .background(HubPalette.Soft).testTag("material-substitute-${entry.id}"),
+                contentAlignment = Alignment.Center) {
+                val source = entry.catalogSourceKey()
+                SourceIcon(source, Modifier.size(24.dp), originUrl = entry.url)
+                if (onEdit != null) Box(Modifier.align(Alignment.TopEnd)) { More(onCover = false) }
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                if (title.isNotBlank()) Text(title, style = HubType.Metadata, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sourceAction, Modifier.heightIn(min = HubDimensions.TouchTarget)
+                    .wrapContentHeight(Alignment.CenterVertically).clickable {
+                        runCatching { uriHandler.openUri(entry.url) }.onFailure { open() }
+                    }, style = HubType.Metadata, color = HubPalette.Accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    } else if (photoTile) {
         Box(card.semantics { contentDescription = title + status?.let { ". $it" }.orEmpty() }) {
             Preview(Modifier.fillMaxWidth().aspectRatio(layoutRatio))
         }
@@ -1234,7 +1295,11 @@ internal fun MaterialTile(
     } else if (row) {
         BoxWithConstraints(card) {
             val largeType = LocalDensity.current.fontScale >= 1.5f
-            val coverWidth = if (compactList) 72.dp else catalogRowCoverWidth(maxWidth)
+            val coverWidth = when {
+                compactList -> 72.dp
+                goldenRow -> catalogGoldenRowCoverWidth(maxWidth)
+                else -> catalogRowCoverWidth(maxWidth)
+            }
             if (largeType && maxWidth < 440.dp) {
                 Column(Modifier.fillMaxWidth().padding(2.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (hasPreview) Preview(Modifier.fillMaxWidth().aspectRatio(if (portrait != null) previewRatio else if (compactList) 72f / 52f else 2f))
@@ -1245,7 +1310,12 @@ internal fun MaterialTile(
                 Row(Modifier.fillMaxWidth().padding(2.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (showCover) Preview(Modifier.width(coverWidth)
-                        .height(if (compactList) 52.dp else if (portrait != null) coverWidth / previewRatio else coverWidth * .66f))
+                        .height(when {
+                            compactList -> 52.dp
+                            goldenRow -> coverWidth / 2f
+                            portrait != null -> coverWidth / previewRatio
+                            else -> coverWidth * .66f
+                        }))
                     Words(Modifier.weight(1f).padding(start = if (showCover) 0.dp else 5.dp, top = 4.dp, bottom = 4.dp))
                 }
             }
@@ -1266,6 +1336,8 @@ internal fun MaterialTile(
 }
 
 internal fun catalogRowCoverWidth(cardWidth: Dp): Dp = minOf(108.dp, cardWidth * .34f)
+
+internal fun catalogGoldenRowCoverWidth(cardWidth: Dp): Dp = (cardWidth - 10.dp).coerceAtLeast(0.dp) * .381966f
 
 @Composable
 internal fun videoTimeLabel(asset: org.json.JSONObject?, file: File?): String? {

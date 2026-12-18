@@ -128,7 +128,7 @@ internal val LibraryEntry.snapshotAttachmentId: String?
 internal val LibraryEntry.visualAttachments: List<JSONObject>
     get() {
         val snapshot = snapshotAttachmentId
-        return attachments.filter { it.text("id") != snapshot && !hidesMedia(it) && !it.optBoolean("recoveryReplacementVariant") &&
+        return attachments.filter { it.text("id") != snapshot && !hidesMedia(it) && !isMaxServiceCover(it) && !it.optBoolean("recoveryReplacementVariant") &&
             !(it.text("role") == "EDITED" && json.optJSONObject("recoveryImageReplacements")?.let { map -> map.keys().asSequence().any { key -> map.text(key) == it.text("id") } } == true)
         }.map(::renderAttachment)
     }

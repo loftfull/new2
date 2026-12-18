@@ -25,24 +25,38 @@ import java.util.UUID
 class NotesRuntimeTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun autoGridFillsEachRowWithoutReordering() {
-        for (count in 1..8) {
-            val portraits = (1..count).map(Int::toString)
-            val ids = listOf("article") + portraits + listOf("landscape", "last")
+    @Test fun autoGridFillsRowsAndMovesUnmatchedPortraitsBelow() {
+        for (size in 1..10) {
+            val portraits = (1..size).map { CatalogPackingInput("portrait-$it", .65f) }
+            val items = listOf(CatalogPackingInput("landscape-1", 1.8f)) + portraits +
+                listOf(CatalogPackingInput("landscape-2", 1.8f), CatalogPackingInput("unusual", .2f))
             for (columns in 2..3) {
-                val spans = automaticCatalogSpans(ids, (portraits + "last").toSet(), columns)
-                var filled = 0
-                for (id in ids) {
-                    val width = spans.getValue(id)
-                    if (id !in portraits) assertEquals(0, filled)
-                    filled += width
-                    assertTrue("$count portraits, $columns columns, $id", filled <= 6)
-                    if (filled == 6) filled = 0
+                val plan = packCatalogCovers(items, columns)
+                assertEquals(items.map { it.id }.toSet(), plan.map { it.id }.toSet())
+                assertEquals(items.size, plan.size)
+                var occupied = 0
+                plan.forEach { item ->
+                    occupied += item.span
+                    assertTrue(occupied <= CatalogSpan)
+                    if (occupied == CatalogSpan) occupied = 0
                 }
-                assertEquals(0, filled)
-                if (columns == 3 && count % 3 == 2) assertEquals(listOf(3, 3), portraits.takeLast(2).map(spans::getValue))
+                assertEquals(0, occupied)
+                assertEquals("unusual", plan.last().id)
             }
         }
+    }
+
+    @Test fun compatiblePortraitsFillARowAcrossAnInterveningWideCover() {
+        val plan = packCatalogCovers(listOf(
+            CatalogPackingInput("portrait", .62f),
+            CatalogPackingInput("wide", 1.77f),
+            CatalogPackingInput("portrait-nearby", .71f),
+            CatalogPackingInput("substitute", null, substitute = true),
+            CatalogPackingInput("extra-long", .25f),
+        ), 2)
+        assertEquals(listOf("portrait", "portrait-nearby", "wide", "substitute", "extra-long"), plan.map { it.id })
+        assertEquals(CatalogSpan, plan[0].span + plan[1].span)
+        assertTrue(plan[3].centered)
     }
 
     @Test fun feedCarouselSwipesAndOpensTheCurrentSlideWithoutAFallbackCaption() {

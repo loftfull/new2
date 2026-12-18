@@ -79,6 +79,7 @@ class CatalogBadgeRuntimeTest {
         val left = previewBounds(first)
         val right = previewBounds(second)
         assertEquals(left.top, right.top)
+        assertEquals(left.bottom.value, right.bottom.value, 5f)
         assertTrue(left.right < right.left)
         assertEquals(.75f, previewRatio(first), .02f)
         assertEquals(9f / 16f, previewRatio(second), .02f)
@@ -89,7 +90,7 @@ class CatalogBadgeRuntimeTest {
         assertEquals(right.right, landscape.right)
         assertEquals(16f / 9f, previewRatio(wide), .02f)
         compose.onNodeWithTag("material-grid").performScrollToNode(hasTestTag("material-solo"))
-        assertEquals(landscape.right - landscape.left, previewBounds(solo).right - previewBounds(solo).left)
+        assertEquals((landscape.right - landscape.left).value / 2f, (previewBounds(solo).right - previewBounds(solo).left).value, 1f)
         assertEquals(2f / 3f, previewRatio(solo), .02f)
         compose.onRoot().captureRoboImage("recovery-feed-native-proportions.png")
     }
@@ -124,7 +125,7 @@ class CatalogBadgeRuntimeTest {
         val cover = image("wide-short", android.graphics.Color.GREEN, "POSTER", width = 160, height = 90)
         val entry = LibraryEntry(JSONObject().put("id", "wide-short").put("state", "PARTIAL")
             .put("sourceUrl", "https://www.youtube.com/shorts/dQw4w9WgXcQ").put("attachments", JSONArray().put(cover)))
-        assertFalse(entry.catalogCoverMedia(store).isPortrait)
+        assertEquals(16f / 9f, entry.catalogCoverMedia(store).planningRatio ?: 0f, .01f)
     }
 
     @Test fun feedCarouselResizesToTheSettledSlideAndOpensIt() {
@@ -141,6 +142,29 @@ class CatalogBadgeRuntimeTest {
         assertEquals(9f / 16f, previewRatio(carousel), .02f)
         compose.onNodeWithTag("feed-carousel-slide-tall-slide", useUnmergedTree = true).performClick()
         compose.runOnIdle { assertEquals("tall-slide", selected) }
+    }
+
+    @Test fun legacyMaxLogosUseAlignedCompactSourceCards() {
+        fun legacy(id: String): LibraryEntry {
+            val logo = image(id, android.graphics.Color.BLUE, "POSTER")
+                .put("originUrl", "https://max.ru/s/img/og-logo.png")
+            return LibraryEntry(JSONObject().put("id", id).put("state", "PARTIAL")
+                .put("sourceUrl", "https://max.ru/c/-78461781216518/$id")
+                .put("title", "MAX — быстрое и легкое приложение").put("attachments", JSONArray().put(logo)))
+        }
+        val wide = catalogPhoto("layout-reference", 160, 90)
+        val first = legacy("first-max")
+        val second = legacy("second-max")
+        showCatalog(listOf(first, wide, second), feed = true)
+        val landscape = previewBounds(wide)
+        val left = compose.onNodeWithTag("material-substitute-first-max", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val right = compose.onNodeWithTag("material-substitute-second-max", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue(left.top >= landscape.bottom)
+        assertEquals(left.top, right.top)
+        assertEquals(left.bottom, right.bottom)
+        assertEquals((landscape.bottom - landscape.top).value / 2f, (left.bottom - left.top).value, 2f)
+        compose.onNodeWithTag("material-preview-first-max", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(1, first.attachments.size)
     }
 
     private fun catalogPhoto(id: String, width: Int, height: Int): LibraryEntry = LibraryEntry(JSONObject()
