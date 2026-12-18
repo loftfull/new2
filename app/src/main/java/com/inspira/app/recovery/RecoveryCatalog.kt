@@ -297,7 +297,8 @@ internal fun LibraryCatalog(
             topic != null, topicSection != null, selectedSources.isNotEmpty(),
             collectionName != null, query.isNotBlank()).count { it }
     val fontScale = LocalDensity.current.fontScale
-    val automatic = !feedView && columns == AutomaticCatalogColumns
+    val selectedLayout = CatalogLayout.selected(columns, feedView)
+    val automatic = selectedLayout == CatalogLayout.Automatic
     val portraits = remember(visible, automatic, store) {
         if (automatic) visible.filter { it.isPortraitCatalogVideo() && it.hasCatalogVisualPreview(store) }.mapTo(hashSetOf(), LibraryEntry::id)
         else emptySet()
@@ -307,7 +308,7 @@ internal fun LibraryCatalog(
         fontScale >= 1.5f || feedView -> 1
         shortVideoMosaic -> 3
         automatic -> 2
-        else -> columns
+        else -> selectedLayout.columns
     }
     val denseMedia = automatic && portraits.isNotEmpty() && layoutColumns > 1
     val fingerprint = listOf(selectedSources.sorted(), topic, topicSection, filters, filterToken).toString()
@@ -735,46 +736,38 @@ private fun CatalogSourcesHeader(
 @Composable
 internal fun CatalogLayoutSheet(columns: Int, feedView: Boolean, onClose: () -> Unit,
     onReels: () -> Unit, onSelect: (Int, Boolean) -> Unit) {
+    val selectedLayout = CatalogLayout.selected(columns, feedView)
+    val singleColumn = LocalDensity.current.fontScale >= 1.5f
     RecoverySheet(onDismiss = onClose, containerColor = HubPalette.Background) {
         Column(Modifier.fillMaxWidth()
             .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) {
             RecoverySheetHeader("Вид каталога", "Закрыть вид каталога", onClose)
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
-                .selectableGroup().testTag("catalog-layout-choices")) {
-                if (LocalDensity.current.fontScale >= 1.5f) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).testTag("catalog-layout-choices")) {
+                if (singleColumn) {
                     Text("При крупном шрифте материалы показаны в один столбец.",
                         modifier = Modifier.padding(vertical = 8.dp), color = HubPalette.Muted, style = HubType.Metadata)
                 }
-                CatalogLayoutOption("Автоматически", 2, active = !feedView && columns == AutomaticCatalogColumns) {
-                    onSelect(AutomaticCatalogColumns, false)
-                }
-                CatalogLayoutOption("Лента новостей", 1, feed = true, active = feedView) {
-                    onSelect(columns, true)
-                }
-                (1..3).forEach { count ->
-                    CatalogLayoutOption(if (count == 1) "В строку" else "$count столбца", count,
-                        active = !feedView && count == columns) {
-                        onSelect(count, false)
+                Column(Modifier.selectableGroup()) {
+                    for (layout in listOf(CatalogLayout.Automatic, CatalogLayout.Feed, CatalogLayout.Rows,
+                        CatalogLayout.TwoColumns, CatalogLayout.ThreeColumns)) {
+                        val feed = layout == CatalogLayout.Feed
+                        HubSelectionRow(layout.label, layout == selectedLayout, onClick = {
+                            onSelect(if (feed) columns else layout.columns, feed)
+                        }, leading = { CatalogLayoutPreview(layout.columns, feed, layout == selectedLayout) })
                     }
                 }
-                Box(Modifier.testTag("catalog-layout-reels")) { CatalogLayoutOption("Reels", 1, reels = true, onClick = onReels) }
+                HorizontalDivider(color = HubPalette.Border, modifier = Modifier.padding(vertical = 4.dp))
+                Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
+                    .clip(RoundedCornerShape(HubDimensions.FieldRadius)).background(HubPalette.Surface)
+                    .clickable(role = Role.Button, onClick = onReels)
+                    .padding(horizontal = 10.dp, vertical = 6.dp).testTag("catalog-layout-reels"),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                    CatalogLayoutPreview(1, feed = false, active = false, reels = true)
+                    Text("Reels", Modifier.weight(1f), color = HubPalette.Ink, style = HubType.Body)
+                    Glyph("next", HubPalette.Muted, 15.dp)
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun CatalogLayoutOption(label: String, columns: Int, feed: Boolean = false, active: Boolean = false,
-    reels: Boolean = false, onClick: () -> Unit) {
-    val action = if (reels) Modifier.clickable(role = Role.Button, onClick = onClick)
-        else Modifier.selectable(selected = active, role = Role.RadioButton, onClick = onClick)
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
-        .background(if (active) HubPalette.Soft else Color.Transparent)
-        .then(action).padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        CatalogLayoutPreview(columns, feed, active, reels)
-        Text(label, Modifier.weight(1f), color = if (active) HubPalette.Accent else HubPalette.Ink, fontSize = 14.sp)
-        if (reels) Glyph("next", HubPalette.Muted, 15.dp)
     }
 }
 
@@ -791,6 +784,14 @@ private fun CatalogLayoutPreview(columns: Int, feed: Boolean, active: Boolean, r
             drawRoundRect(image, Offset(left, 0f), Size(width, size.height), CornerRadius(gap))
             drawLine(text, Offset(left + gap, size.height * .78f), Offset(left + width - gap, size.height * .78f), 1.dp.toPx())
             drawLine(text, Offset(left + gap, size.height * .89f), Offset(left + width * .66f, size.height * .89f), 1.dp.toPx())
+            return@Canvas
+        }
+        if (columns == AutomaticCatalogColumns) {
+            val cellWidth = (size.width - gap) / 2
+            val cellHeight = size.height * .57f
+            drawRect(image, Offset.Zero, Size(cellWidth, cellHeight))
+            drawRect(image, Offset(cellWidth + gap, 0f), Size(cellWidth, cellHeight))
+            drawRect(image, Offset(0f, cellHeight + gap), Size(size.width, size.height - cellHeight - gap))
             return@Canvas
         }
         val cellWidth = (size.width - gap * (columns - 1)) / columns

@@ -60,10 +60,10 @@ class CatalogGesturesDeviceTest {
 
     @Test fun pinchChangesOneStepInEachDirectionWithoutLosingTheVisibleMaterial() {
         start()
-        val compact = compose.onAllNodesWithTag("catalog-layout-trigger").fetchSemanticsNodes().isNotEmpty()
+        val compact = compose.onAllNodesWithTag("catalog-mode-0").fetchSemanticsNodes().isEmpty()
         if (compact) {
             compose.onNodeWithTag("catalog-layout-trigger").performClick()
-            compose.onNodeWithText("Лента новостей").performClick()
+            compose.onNodeWithText("Лента").performClick()
         } else compose.onNodeWithTag("catalog-mode-0").performClick()
         val grid = compose.onNodeWithTag("material-grid")
         val key = "catalog-gesture-12"

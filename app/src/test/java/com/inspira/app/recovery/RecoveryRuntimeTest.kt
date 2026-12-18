@@ -995,6 +995,16 @@ class RecoveryRuntimeTest {
         assertNotEquals(tall.fetchSemanticsNode().boundsInRoot.left, wide.fetchSemanticsNode().boundsInRoot.left)
         assertTrue(tall.fetchSemanticsNode().boundsInRoot.height > wide.fetchSemanticsNode().boundsInRoot.height)
         compose.onRoot().captureRoboImage("recovery-collection-gallery.png")
+        for ((label, mode) in listOf("Карточки" to "cards", "Список" to "list", "Мозаика" to "wall")) {
+            compose.onNodeWithContentDescription("Вид и сортировка коллекции").performClick()
+            compose.onNodeWithText(label).performClick()
+            compose.waitUntil(10_000) {
+                val tag = if (mode == "wall") "collection-media-${fragments[0]}" else "material-${fragments[0]}"
+                compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("collection-$mode").assertIsDisplayed()
+            compose.onRoot().captureRoboImage("recovery-collection-$mode.png")
+        }
         compose.onNodeWithContentDescription("Библиотека").performClick()
         compose.onNodeWithTag("unified-catalog").assertIsDisplayed()
         fragments.forEach { compose.onNodeWithTag("material-$it").assertDoesNotExist() }
@@ -1055,13 +1065,40 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("В строку").assertIsSelected()
         compose.onNodeWithTag("catalog-layout-reels-preview", useUnmergedTree = true)
             .assertWidthIsEqualTo(52.dp).assertHeightIsEqualTo(34.dp)
-        compose.onNodeWithTag("catalog-layout-reels-preview", useUnmergedTree = true)
-            .onParent().onParent().captureRoboImage("recovery-catalog-layout-reels.png")
-        compose.onNode(hasText("Reels") and hasAnyAncestor(hasTestTag("catalog-layout-reels"))).performScrollTo().performClick()
+            .onParent().captureRoboImage("recovery-catalog-layout-reels.png")
+        compose.onNodeWithTag("catalog-layout-reels").performScrollTo().performClick()
         compose.onNodeWithTag("reels-viewer").assertIsDisplayed()
         compose.onNodeWithContentDescription("Закрыть Reels").performClick()
         openLayoutOptions()
         compose.onNodeWithText("В строку").assertIsSelected()
+    }
+
+    @Test @Config(qualifiers = "w420dp-h800dp-xhdpi")
+    fun wideCatalogOpensAllLayoutsAndReelsFromItsToolbar() {
+        start()
+        val trigger = compose.onNodeWithTag("catalog-layout-trigger").assertIsDisplayed()
+        trigger.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+        (0..3).forEach {
+            compose.onNodeWithTag("catalog-mode-$it").assertIsDisplayed()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.RadioButton))
+        }
+        trigger.performClick()
+        val choices = hasAnyAncestor(hasTestTag("catalog-layout-choices"))
+        CatalogLayout.entries.forEach { layout ->
+            compose.onNode(hasText(layout.label) and choices).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNode(hasText("Автоматически") and choices).performScrollTo().assertIsSelected()
+        compose.onNode(hasText("3 столбца") and choices).performScrollTo().performClick()
+        compose.onNodeWithTag("catalog-mode-3").assertIsSelected()
+        trigger.performClick()
+        compose.onNode(hasText("Reels") and choices).performScrollTo().performClick()
+        compose.onNodeWithTag("reels-viewer").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Закрыть Reels").performClick()
+        compose.onNodeWithTag("catalog-mode-3").assertIsSelected()
+        trigger.performClick()
+        compose.onNode(hasText("Автоматически") and choices).performScrollTo().performClick()
+        trigger.assertContentDescriptionEquals("Вид каталога: Автоматически")
+        compose.onRoot().captureRoboImage("recovery-catalog-wide-toolbar.png")
     }
 
     @Test fun youtubeMaterialCanAttachMediaWithoutTheDownloaderPicker() {
@@ -1139,6 +1176,7 @@ class RecoveryRuntimeTest {
 
     @Test fun catalogAllModesAndDetailReturn() {
         start()
+        chooseLayout("Лента")
         val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
         val count = store.entries.value.count { !it.collectionOnly }
         assertTrue(count >= SyntheticRecoveryLibrary.materialCount)
@@ -1362,6 +1400,16 @@ class RecoveryLargeFontTest {
             assertTrue((0 until layouts.single().lineCount).none(layouts.single()::isLineEllipsized))
             compose.onRoot().captureRoboImage("recovery-centered-${fontScale.toInt()}.png")
         }
+        val layouts = compose.onNodeWithTag("catalog-layout-trigger").assertIsDisplayed()
+        layouts.performClick()
+        compose.onNodeWithText("При крупном шрифте материалы показаны в один столбец.").assertIsDisplayed()
+        compose.onNodeWithText("3 столбца").performScrollTo().performClick()
+        layouts.assertContentDescriptionEquals("Вид каталога: один столбец при крупном шрифте")
+        layouts.performClick()
+        compose.onNodeWithText("3 столбца").performScrollTo().assertIsSelected()
+        compose.onNodeWithContentDescription("Закрыть вид каталога").performClick()
+        compose.runOnIdle { scale.value = 1f }
+        layouts.assertContentDescriptionEquals("Вид каталога: 3 столбца")
     }
 
     @Test fun primaryScreensKeepTheirContentInsideHorizontalPhoneBounds() {

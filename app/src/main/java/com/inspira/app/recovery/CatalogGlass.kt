@@ -95,11 +95,18 @@ internal fun CatalogIconPill(icon: String, label: String, tag: String? = null,
 internal fun CatalogBareIcon(
     icon: String, label: String, active: Boolean = false, width: Dp = 48.dp,
     tag: String? = null, height: Dp = 48.dp, glyphSize: Dp = 19.dp,
-    glyphEndInset: Dp? = null, onClick: () -> Unit,
+    glyphEndInset: Dp? = null, layoutChoice: Boolean = false, actionLabel: String? = null, onClick: () -> Unit,
 ) {
+    val action = if (layoutChoice) Modifier.selectable(active, interactionSource = null, indication = null,
+        role = Role.RadioButton, onClick = onClick)
+    else Modifier.clickable(interactionSource = null, indication = null, role = Role.Button,
+        onClickLabel = actionLabel, onClick = onClick)
     Box(Modifier.size(width, height)
-        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = label; selected = active }
+        .then(action)
+        .semantics {
+            contentDescription = label
+            if (!layoutChoice && actionLabel == null) selected = active
+        }
         .then(if (tag == null) Modifier else Modifier.testTag(tag)), contentAlignment = Alignment.Center) {
         Box(if (glyphEndInset == null) Modifier else Modifier.align(Alignment.CenterEnd).padding(end = glyphEndInset)) {
             Glyph(icon, if (active) HubPalette.Accent else HubPalette.Ink, glyphSize, active = active)
@@ -122,27 +129,27 @@ internal fun CatalogMoreMenu(
 @Composable
 internal fun CatalogLayoutBar(columns: Int, feedView: Boolean, compact: Boolean, singleColumn: Boolean, onChooseLayout: () -> Unit,
     onLayoutSelect: (Int, Boolean) -> Unit) {
-    val options = listOf("Автоматически" to "stack", "В строку" to "list", "2 столбца" to "grid2",
-        "3 столбца" to "grid3", "Лента" to "feed")
-    val activeIndex = if (feedView) options.lastIndex else columns.coerceIn(0, 3)
-    if (compact) {
-        val (label, icon) = options[activeIndex]
-        val description = if (singleColumn && !feedView && columns != 1) "Вид каталога: один столбец при крупном шрифте"
-            else "Вид каталога: $label"
-        CatalogBareIcon(if (singleColumn && !feedView) "list" else icon, description,
-            tag = "catalog-layout-trigger", onClick = onChooseLayout)
-        return
-    }
-    Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-        for (index in listOf(4, 1, 2, 3, 0)) {
-            val (label, icon) = options[index]
-            val feed = index == options.lastIndex
-            val tag = if (index == AutomaticCatalogColumns) "catalog-mode-auto" else "catalog-mode-${if (feed) 0 else index}"
-            CatalogBareIcon(icon, label, index == activeIndex, tag = tag) {
-                onLayoutSelect(if (feed) columns else index, feed)
+    val selectedLayout = CatalogLayout.selected(columns, feedView)
+    if (!compact) {
+        Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+            for (layout in CatalogLayout.entries.filter { it != CatalogLayout.Automatic }) {
+                val feed = layout == CatalogLayout.Feed
+                val tag = "catalog-mode-${if (feed) 0 else layout.columns}"
+                CatalogBareIcon(layout.icon, layout.label, layout == selectedLayout, tag = tag, layoutChoice = true) {
+                    onLayoutSelect(if (feed) columns else layout.columns, feed)
+                }
             }
         }
     }
+    val adapted = singleColumn && selectedLayout != CatalogLayout.Feed && selectedLayout != CatalogLayout.Rows
+    val description = if (adapted) "Вид каталога: один столбец при крупном шрифте" else "Вид каталога: ${selectedLayout.label}"
+    val icon = when {
+        !compact -> CatalogLayout.Automatic.icon
+        adapted -> CatalogLayout.Rows.icon
+        else -> selectedLayout.icon
+    }
+    CatalogBareIcon(icon, description, active = !compact && selectedLayout == CatalogLayout.Automatic,
+        tag = "catalog-layout-trigger", actionLabel = "Открыть варианты отображения и Reels", onClick = onChooseLayout)
 }
 
 @Composable
