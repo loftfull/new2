@@ -14,6 +14,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -35,24 +36,37 @@ class InstagramLiveImportDeviceTest {
         assertEquals(30, identities.size)
         assertEquals(30, identities.toSet().size)
         val folder = context.cacheDir.resolve("instagram-live-audit").apply { mkdirs() }
+        folder.resolve("result.json").delete()
         val projectId = UUID.randomUUID().toString()
         val store = LibraryStore.get(context, projectId)
         val reports = mutableListOf<JSONObject>()
         val failures = mutableListOf<String>()
         val work = WorkManager.getInstance(context)
+        fun jobs(id: String, revision: Long) = try {
+            work.getWorkInfosForUniqueWork(importWorkName(id, revision, projectId)).get(2, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            emptyList()
+        }
         fun persist() {
             folder.resolve("result.json").writeText(JSONArray(reports.sortedBy { it.optInt("index") }).toString(2))
         }
 
-        val pending = urls.withIndex().zip(store.saveLinks(urls)).toMutableList()
+        // Keep a small network window while allowing saves that already reached READY
+        // to move forward independently of their optional OCR work.
+        val waiting = ArrayDeque(urls.withIndex().toList())
+        val pending = mutableListOf<Pair<IndexedValue<String>, String>>()
         val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(10)
-        while (pending.isNotEmpty()) {
+        while (waiting.isNotEmpty() || pending.isNotEmpty()) {
+            val batch = buildList {
+                repeat(minOf(8 - pending.size, waiting.size)) { add(waiting.removeFirst()) }
+            }
+            if (batch.isNotEmpty()) pending += batch.zip(store.saveLinks(batch.map { it.value }))
             val finishedOrExpired = pending.filter { (_, id) ->
                 val entry = store.find(id) ?: return@filter false
                 // READY is saved before optional OCR finishes. PARTIAL may still be retried.
                 entry.state == "READY" || System.nanoTime() >= deadline ||
-                    work.getWorkInfosForUniqueWork(importWorkName(id, entry.importRevision, projectId))
-                        .get(5, TimeUnit.SECONDS).let { jobs -> jobs.isNotEmpty() && jobs.all { it.state.isFinished } }
+                    entry.state == "PARTIAL" && jobs(id, entry.importRevision)
+                        .let { values -> values.isNotEmpty() && values.all { it.state.isFinished } }
             }
             if (finishedOrExpired.isEmpty()) {
                 Thread.sleep(1500)
@@ -64,13 +78,12 @@ class InstagramLiveImportDeviceTest {
                 reports += row
                 try {
                     val entry = requireNotNull(store.find(id))
-                    val jobs = work.getWorkInfosForUniqueWork(importWorkName(id, entry.importRevision, projectId))
-                        .get(5, TimeUnit.SECONDS)
-                    row.put("queue", jobs.joinToString { it.state.name }).put("state", entry.state)
+                    val queue = if (entry.state == "READY") emptyList() else jobs(id, entry.importRevision)
+                    row.put("queue", queue.joinToString { it.state.name }).put("state", entry.state)
                         .put("format", entry.format).put("captionChars", entry.readerBody.length)
                         .put("authorProfile", entry.authorProfileUrl() != null).put("poster", entry.localCover(store) != null)
                         .put("expected", entry.web?.optInt("instagramExpectedAssets") ?: 0).put("message", entry.error)
-                    check(entry.state == "READY" || jobs.isNotEmpty() && jobs.all { it.state.isFinished }) {
+                    check(entry.state == "READY" || queue.isNotEmpty() && queue.all { it.state.isFinished }) {
                         "Import is still running"
                     }
                     check(entry.url == indexed.value && entry.state in setOf("READY", "PARTIAL"))
