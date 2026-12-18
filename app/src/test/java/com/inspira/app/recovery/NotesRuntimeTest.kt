@@ -59,7 +59,7 @@ class NotesRuntimeTest {
         pager.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Слайд 1 из 2"))
         compose.onNodeWithTag("title-${entry.id}", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("material-edit-${entry.id}", useUnmergedTree = true).performClick()
-        compose.onNodeWithText("Редактировать заметку").performClick()
+        compose.onNodeWithText("Изменить название, тему или раздел").performClick()
         val image = compose.onNodeWithTag("feed-carousel-slide-first", useUnmergedTree = true)
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("feed-carousel-slide-first", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         image.performTouchInput { swipeLeft() }
