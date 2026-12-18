@@ -366,6 +366,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         player?.let { media ->
             if (wantsPlayback && media.playbackState == Player.STATE_ENDED) media.seekTo(0)
             syncPlayback(media)
+            if (!wantsPlayback) publishPosition()
         }
     }
     fun pause() {

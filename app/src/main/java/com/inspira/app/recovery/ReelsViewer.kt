@@ -49,6 +49,7 @@ internal fun LibraryEntry.localInstagramVideo(store: LibraryStore): JSONObject? 
     onShare: ((JSONObject) -> Unit)? = null,
     onRetry: ((String) -> Unit)? = null,
     onOpenSource: ((String) -> Unit)? = null,
+    onPlaybackPosition: ((Long) -> Unit)? = null,
 ) {
     val pager = rememberPagerState(pageCount = { entries.size })
     var positions by rememberSaveable { mutableStateOf(hashMapOf<String, Long>()) }
@@ -84,6 +85,7 @@ internal fun LibraryEntry.localInstagramVideo(store: LibraryStore): JSONObject? 
                                     onPlaybackEnd = { onPlaybackEnd?.invoke(entry.id, asset, it) },
                                     onPosition = { time ->
                                         if (positions[playbackKey] != time) positions = HashMap(positions).apply { put(playbackKey, time) }
+                                        onPlaybackPosition?.invoke(time)
                                     },
                                     onZoom = { videoZoom = it },
                                     backdrop = mediaBackdrop.bottom, poster = cover, posterFraming = poster?.let(entry::imageFraming),

@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.AccessibilityManager
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.onNodeWithTag
@@ -45,6 +48,8 @@ import coil3.imageLoader
 import coil3.decode.DataSource
 import coil3.request.SuccessResult
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -79,28 +84,19 @@ class RecoveryPlaybackTest {
         val entry = LibraryEntry(JSONObject().put("id", "qa-portrait-material").put("title", "Вертикальный ролик")
             .put("sourceUrl", "https://www.instagram.com/reel/ExampleQa/")
             .put("attachments", JSONArray().put(asset)))
-        val position = java.util.concurrent.atomic.AtomicLong()
+        val position = AtomicLong()
         val key = videoPlaybackKey(entry.id, asset)
-        val resumed = mutableStateOf(mapOf(key to VideoPlayback(8_000, false)))
-        val reelExit = java.util.concurrent.atomic.AtomicReference<VideoPlayback>()
-        val reelsMode = mutableStateOf(false)
-        val showReels = mutableStateOf(true)
+        val resume = mapOf(key to VideoPlayback(8_000, false, muted = true))
         try {
             compose.setContent {
                 RecoveryTheme {
                     Box(Modifier.width(320.dp).height(480.dp).testTag("portrait-reader-viewport")) {
-                        val stateHolder = rememberSaveableStateHolder()
-                        if (reelsMode.value) {
-                            if (showReels.value) stateHolder.SaveableStateProvider("reels") {
-                                ReelsViewer(listOf(entry), store, {}, {}, resumedPlayback = resumed.value,
-                                    onPlaybackEnd = { _, _, state -> reelExit.set(state) })
-                            }
-                        } else LazyColumn {
+                        LazyColumn {
                             item {
                                 DetailMedia(entry, store, listOf(asset), true, null, {}, 720,
                                     onFull = { _, _ -> }, onEdit = {}, onScan = {}, onFrame = { _, _ -> },
                                     onSave = {}, onShare = {}, onCollect = {}, onRemove = {},
-                                    resumedPlayback = resumed.value, viewportHeight = 480.dp,
+                                    resumedPlayback = resume, viewportHeight = 480.dp,
                                     onPlaybackPosition = { _, ms -> position.set(ms) })
                             }
                         }
@@ -144,44 +140,136 @@ class RecoveryPlaybackTest {
             }
             compose.waitUntil(10_000) { position.get() in 15_000L..19_000L }
             val start = position.get()
-            fun awaitPlaybackState(state: String) {
-                compose.waitUntil(10_000) {
-                    surface.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription) == state
-                }
-            }
             surface.performTouchInput { click(center) }
             awaitPlaybackState("Воспроизведение")
             compose.waitUntil(15_000) { position.get() > start + 700L }
             surface.performTouchInput { click(center) }
             awaitPlaybackState("Пауза")
-            compose.runOnIdle { reelsMode.value = true }
-            assertPanelFits()
-            compose.onNodeWithContentDescription("Шаг перемотки").assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1 с"))
-            val progress = compose.onNodeWithTag("video-progress")
-            fun reelPosition() = progress.fetchSemanticsNode().config
-                .getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current ?: 0f
-            compose.waitUntil(30_000) { reelPosition() in 7_500f..8_500f }
-            surface.performTouchInput { click(center) }
-            awaitPlaybackState("Воспроизведение")
-            // Chrome only auto-hides while the decoder is playing. Use the player checkpoint for timestamps.
-            compose.waitUntil(30_000) { compose.onAllNodesWithTag("video-controls").fetchSemanticsNodes().isEmpty() }
-            surface.performTouchInput { click(center) }
-            awaitPlaybackState("Пауза")
-            compose.runOnIdle { showReels.value = false }
-            compose.waitUntil(10_000) { reelExit.get() != null }
-            val exited = checkNotNull(reelExit.get())
-            assertTrue("Reels progressed from 8 seconds to ${exited.positionMs} ms", exited.positionMs > 10_000L)
-            assertTrue("Reels was paused on exit", !exited.playing)
-            compose.runOnIdle {
-                resumed.value = mapOf(key to VideoPlayback(15_000, false, muted = true, speed = 1.5f))
-                showReels.value = true
-            }
-            compose.waitUntil(30_000) { reelPosition() in 14_500f..15_500f }
-            compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed()
         } finally {
             preferences.edit().putInt("seek_seconds", previousStep).commit()
             if (ownsFile) mediaFile.delete()
+        }
+    }
+
+    @Test fun reelsPauseAndReturnAtTheActualPlaybackPosition() = withPortraitReel { entry, asset, store ->
+        val key = videoPlaybackKey(entry.id, asset)
+        val resume = mutableStateOf(VideoPlayback(8_000, false, muted = true, speed = 0.75f, repeat = true))
+        val onScreen = mutableStateOf(true)
+        val position = AtomicLong()
+        val exited = AtomicReference<VideoPlayback>()
+        compose.setContent {
+            RecoveryTheme {
+                val stateHolder = rememberSaveableStateHolder()
+                if (onScreen.value) stateHolder.SaveableStateProvider("reels") {
+                    ReelsViewer(listOf(entry), store, onClose = { onScreen.value = false }, onDetails = {},
+                        resumedPlayback = mapOf(key to resume.value),
+                        onPlaybackEnd = { _, _, state -> exited.set(state) },
+                        onPlaybackPosition = position::set)
+                }
+            }
+        }
+        val surface = compose.onNodeWithTag("video-touch-surface")
+        fun awaitReadyAt(expected: Long) {
+            val seek = compose.onNodeWithTag("video-progress")
+            compose.waitUntil(45_000) {
+                val config = seek.fetchSemanticsNode().config
+                val progress = config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)
+                progress != null && kotlin.math.abs(progress.current - expected) < 500 &&
+                    !config.contains(SemanticsProperties.Disabled)
+            }
+            awaitPlaybackState("Пауза")
+        }
+        awaitReadyAt(8_000)
+        surface.performTouchInput { click(center) }
+        awaitPlaybackState("Воспроизведение")
+        compose.waitUntil(30_000) { position.get() > 9_000L }
+        surface.performTouchInput { click(center) }
+        awaitPlaybackState("Пауза")
+        val pausedAt = position.get()
+        // The player clock runs on Android. Give it enough time to reveal an ineffective pause.
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        Thread.sleep(1_200)
+        compose.onNodeWithContentDescription("Закрыть Reels").performClick()
+        compose.waitUntil(10_000) { exited.get() != null }
+        val saved = checkNotNull(exited.get())
+        assertTrue("Reels progressed from 8 seconds to ${saved.positionMs} ms", saved.positionMs > 9_000L)
+        assertTrue("Reels was paused on exit", !saved.playing)
+        assertTrue("Pause stayed near the last sample: $pausedAt to ${saved.positionMs} ms",
+            kotlin.math.abs(saved.positionMs - pausedAt) < 800L)
+        assertTrue("Sound setting survives", saved.muted)
+        assertTrue("Repeat setting survives", saved.repeat)
+        assertEquals(0.75f, saved.speed)
+
+        compose.runOnIdle {
+            resume.value = saved
+            onScreen.value = true
+        }
+        awaitReadyAt(saved.positionMs)
+        compose.onNodeWithContentDescription("Включить звук").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Отключить повтор").assertIsDisplayed()
+    }
+
+    @Test fun reelsControlsAutoHideDuringPlaybackAndReappearOnPause() = withPortraitReel { entry, asset, store ->
+        val key = videoPlaybackKey(entry.id, asset)
+        val position = AtomicLong()
+        val timeouts = object : AccessibilityManager {
+            override fun calculateRecommendedTimeoutMillis(
+                originalTimeoutMillis: Long, containsIcons: Boolean, containsText: Boolean, containsControls: Boolean,
+            ): Long = if (originalTimeoutMillis == 4_500L && containsControls) 1_200L else originalTimeoutMillis
+        }
+        compose.setContent {
+            RecoveryTheme {
+                CompositionLocalProvider(LocalAccessibilityManager provides timeouts) {
+                    ReelsViewer(listOf(entry), store, onClose = {}, onDetails = {},
+                        resumedPlayback = mapOf(key to VideoPlayback(8_000, false, muted = true, repeat = true)),
+                        onPlaybackPosition = position::set)
+                }
+            }
+        }
+        val controls = compose.onNodeWithTag("video-controls").assertIsDisplayed()
+        val surface = compose.onNodeWithTag("video-touch-surface")
+        compose.waitUntil(45_000) {
+            val seek = compose.onNodeWithTag("video-progress").fetchSemanticsNode().config
+            !seek.contains(SemanticsProperties.Disabled)
+        }
+        surface.performTouchInput { click(center) }
+        awaitPlaybackState("Воспроизведение")
+        compose.waitUntil(30_000) { position.get() > 9_000L }
+        compose.waitUntil(30_000) { compose.onAllNodesWithTag("video-controls").fetchSemanticsNodes().isEmpty() }
+
+        surface.performTouchInput { click(center) }
+        awaitPlaybackState("Пауза")
+        controls.assertIsDisplayed()
+    }
+
+    private fun withPortraitReel(test: (LibraryEntry, JSONObject, LibraryStore) -> Unit) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val fixture = InstrumentationRegistry.getArguments().getString("portrait_fixture")
+        assumeTrue("Requires a local 24-second portrait H.264 video", fixture != null)
+        val context = instrumentation.targetContext
+        val source = File(context.cacheDir, requireNotNull(fixture))
+        val digest = hash(source)
+        val store = LibraryStore.get(context)
+        val mediaFile = store.mediaRoot.resolve(digest)
+        val asset = JSONObject().put("id", "qa-reels-video").put("sha256", digest)
+            .put("mimeType", "video/mp4").put("role", "CONTENT").put("byteSize", source.length())
+            .put("width", 180).put("height", 320).put("durationMs", 24_000)
+        val entry = LibraryEntry(JSONObject().put("id", "qa-reels-material").put("title", "Вертикальный Reels")
+            .put("sourceUrl", "https://www.instagram.com/reel/ExampleQa/")
+            .put("attachments", JSONArray().put(asset)))
+        val ownsFile = !mediaFile.exists()
+        if (ownsFile) source.copyTo(mediaFile)
+        try {
+            test(entry, asset, store)
+        } finally {
+            if (ownsFile) mediaFile.delete()
+        }
+    }
+
+    private fun awaitPlaybackState(state: String) {
+        val surface = compose.onNodeWithTag("video-touch-surface")
+        compose.waitUntil(15_000) {
+            surface.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription) == state
         }
     }
 
