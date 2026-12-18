@@ -97,6 +97,18 @@ shrink but never grow, a resource nobody requests fails the build, and
 harness media that drifts back into `app/src/main/res` fails the build as
 well.
 
+## Navigation
+The bottom bar has five items: three destinations and two actions. They are
+declared once, in `RecoveryDestination`, with their label and their glyph.
+The screens compare typed values, so a misspelled label cannot open the
+wrong screen: a label is not a type, and the compiler accepted every
+spelling of it.
+
+The state of the navigation outlives the process, so it is stored as its
+label and read back into the typed destination. A label that no destination
+owns - an older build, a restored state of another profile - falls back to
+the catalogue.
+
 ## Background processing and user decisions
 
 `RecoveryProcessingSettings` stores the two decisions that belong to the user

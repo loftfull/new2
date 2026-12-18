@@ -100,7 +100,10 @@ private fun RecoveryLibrary(
     }
     val aiChatSession = rememberRecoveryAiChatSession(project.id)
     var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
-    var nav by rememberSaveable{mutableStateOf("Библиотека")};var selected by rememberSaveable{mutableStateOf<String?>(null)}
+    var navLabel by rememberSaveable{mutableStateOf(RecoveryDestination.Library.label)};var selected by rememberSaveable{mutableStateOf<String?>(null)}
+    // The navigation state outlives the process, so it is stored as its
+    // label; the screen itself works with the typed destination.
+    val nav = remember(navLabel) { RecoveryDestination.ofLabel(navLabel) ?: RecoveryDestination.Library }
     var detailIds by rememberSaveable{mutableStateOf(listOf<String>())}
     var aiBackStack by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var aiOriginalScope by rememberSaveable { mutableStateOf(emptyList<String>()) }
@@ -214,8 +217,8 @@ private fun RecoveryLibrary(
     val collectionChildCounts = remember(collectionChildren) {
         collectionChildren.mapNotNull { (parent, children) -> parent?.let { it to children.size } }.toMap()
     }
-    val inCatalog = nav == "Библиотека"
-    val collection = openCollectionId.takeIf { nav == "Коллекции" }
+    val inCatalog = nav == RecoveryDestination.Library
+    val collection = openCollectionId.takeIf { nav == RecoveryDestination.Collections }
     val currentCollection = collectionsById[collection]
     val collectionEntries = remember(currentCollection, materialById) {
         currentCollection?.visibleMembers.orEmpty().mapNotNull(materialById::get)
@@ -255,7 +258,7 @@ private fun RecoveryLibrary(
     fun openCollection(id: String?) {
         collectionAnalysis = null
         openCollectionId = id
-        nav = "Коллекции"
+        navLabel = RecoveryDestination.Collections.label
     }
     fun startCollection(parent: String? = null, material: String? = null,
         draft: List<String> = emptyList(), destinations: List<String> = emptyList()) {
@@ -676,7 +679,7 @@ private fun RecoveryLibrary(
         moveCollectionParent != null || coverActions != null || coverEditor != null || message != null
     val settingsSwipeEnabled = !drawerVisible && !loading && selected == null && aiMaterialId == null &&
         !reelsOpen && management == null && !overlayOpen &&
-        (inCatalog || (nav == "Коллекции" && collection == null))
+        (inCatalog || (nav == RecoveryDestination.Collections && collection == null))
     RecoveryTheme {
         ModalNavigationDrawer(drawerState = drawerState, gesturesEnabled = drawerState.isOpen, drawerContent = {
             LibrarySettingsDrawer(drawerState, project, profiles, onClose = { leaveSettings() },
@@ -702,11 +705,11 @@ private fun RecoveryLibrary(
                 WindowInsets.systemGestures.getLeft(density, layoutDirection), ::openSettings)),
             contentWindowInsets=WindowInsets(0,0,0,0),containerColor=HubPalette.Background,snackbarHost={SnackbarHost(snackbar)},bottomBar={if(selected==null && !reelsOpen && aiMaterialId == null && management == null) {
             Box(Modifier.onSizeChanged { catalogBottomPadding = with(density) { it.height.toDp() } }) {
-                RecoveryBottomBar(nav) { label ->
-                    when (label) {
-                        "Добавить" -> addOpen = true
-                        "Поиск" -> openSearch()
-                        else -> nav = label
+                RecoveryBottomBar(nav) { destination ->
+                    when (destination) {
+                        RecoveryDestination.Add -> addOpen = true
+                        RecoveryDestination.Search -> openSearch()
+                        else -> navLabel = destination.label
                     }
                 }
             }
@@ -759,7 +762,7 @@ private fun RecoveryLibrary(
                             }
                         } else if (foreground) Box(Modifier.fillMaxSize().screenEntrance(
                             if (loading) "loading" else if (aiMaterialId != null) "ai-material"
-                            else if (selected != null) "detail" else management?.name ?: nav)) {
+                            else if (selected != null) "detail" else management?.name ?: nav.label)) {
                             if(loading)Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator();Spacer(Modifier.height(12.dp));Text("Восстановление локальной библиотеки…",fontSize=14.sp)}
                             else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
                                 RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openAiMaterial)
@@ -856,13 +859,13 @@ private fun RecoveryLibrary(
                                     onCreateChild = { startCollection(collection) }, onCollectionActions = { coverActions = it },
                                     onAnalyze = { analysisIncludesChildren = !collectionFolders; collectionAnalysis = collection })
                             } else when(nav) {
-                                "Коллекции" -> stateHolder.SaveableStateProvider("collection-board") {
+                                RecoveryDestination.Collections -> stateHolder.SaveableStateProvider("collection-board") {
                                     CollectionBoard(collectionChildren[null].orEmpty(), all.count { it.favorite }, store,
-                                        onFavorite = { resetCatalog(); favoritesOnly = true; nav = "Библиотека" },
+                                        onFavorite = { resetCatalog(); favoritesOnly = true; navLabel = RecoveryDestination.Library.label },
                                         onOpen = ::openCollection, onCreate = { startCollection() }, onEdit = { coverActions = it },
                                         materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings)
                                 }
-                                "AI" -> stateHolder.SaveableStateProvider("ai-center") {
+                                RecoveryDestination.Assistant -> stateHolder.SaveableStateProvider("ai-center") {
                                     RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openAiMaterial)
                                 }
                                 else -> CatalogScreen()
@@ -1019,7 +1022,7 @@ private fun RecoveryLibrary(
                     materialFilters = materialFilters.copy(sort = savedSort)
                     query = value
                     searchOpen = false
-                    nav = "Библиотека"
+                    navLabel = RecoveryDestination.Library.label
                 },
                 onOpen = { entry, hits ->
                     searchOpen = false
@@ -1098,7 +1101,7 @@ private fun RecoveryLibrary(
                 if (destination == SaveDestination.Collections) openCollection(null)
                 else {
                     resetCatalog()
-                    nav = "Библиотека"
+                    navLabel = RecoveryDestination.Library.label
                     saveRevision++
                 }
                 searchOpen = false
@@ -1193,7 +1196,7 @@ private fun RecoveryLibrary(
                                 val id = withContext(Dispatchers.IO) { store.savePhotoCarousel(photos, title, saveTopic, saveSection) }
                                 buildingCarousel = false
                                 resetCatalog()
-                                nav = "Библиотека"
+                                navLabel = RecoveryDestination.Library.label
                                 topic = saveTopic
                                 materialFilters = materialFilters.copy(section = saveSection)
                                 val ids = store.entries.value.filter { !it.collectionOnly &&

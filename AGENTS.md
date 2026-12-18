@@ -78,6 +78,13 @@ python -m tools.audit.app_audit --repo-root . \
 Adding a feature therefore means adding it to the inventory as well, and the
 same run is wired into `.github/workflows/recovery-android.yml`.
 
+## Navigation contract
+`RecoveryDestination` is the single source of the five items of the bottom
+bar: three destinations and two actions, each with its label and its glyph.
+The screens compare typed values, and no navigation file spells a label out
+on its own - `tools/visual_qa/tests/test_recovery_navigation_contract.py`
+pins both.
+
 ## APK contract
 `tools/verify_recovery_apk.py` guards the artefact the user receives: the
 OCR models are in it, the private delivery archives are not, and the media

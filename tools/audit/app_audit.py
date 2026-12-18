@@ -38,6 +38,7 @@ RECOVERY = "app/src/main/java/com/inspira/app/recovery"
 
 DRAWER = f"{RECOVERY}/LibrarySettingsDrawer.kt"
 CATALOG = f"{RECOVERY}/RecoveryCatalog.kt"
+DESTINATIONS = f"{RECOVERY}/RecoveryDestination.kt"
 APP = f"{RECOVERY}/RecoveryApp.kt"
 DETAIL = f"{RECOVERY}/RecoveryDetail.kt"
 STORE = f"{RECOVERY}/LibraryStore.kt"
@@ -425,6 +426,12 @@ def capabilities() -> list[Capability]:
                    ("internal enum class TranscriptFormat", "internal data class TranscriptCue(")),
         Capability("runtime.aiProviders", "runtime", "Провайдеры ИИ", AI_PROVIDERS,
                    ("internal enum class RecoveryAiProvider(",)),
+        Capability("runtime.navigation", "runtime", "Типизированная навигация", DESTINATIONS,
+                   ("internal enum class RecoveryDestination", "fun ofLabel(",
+                    "val isAction: Boolean")),
+        Capability("runtime.bottomBar", "runtime", "Нижняя панель навигации", CATALOG,
+                   ("internal fun RecoveryBottomBar(current: RecoveryDestination",
+                    "val destinations = RecoveryDestination.entries")),
     ]
 
 
@@ -437,11 +444,9 @@ def _declared_setting_labels(drawer_source: str) -> set[str]:
     return set(re.findall(r'SettingsRow\(\s*"[^"]+",\s*"([^"]+)"', drawer_source))
 
 
-def _declared_nav_labels(catalog_source: str) -> set[str]:
-    block = re.search(r"val destinations = listOf\((.*?)\)", catalog_source, re.S)
-    if block is None:
-        return set()
-    return set(re.findall(r'"([^"]+)"\s+to\s+"', block.group(1)))
+def _declared_nav_labels(destination_source: str) -> set[str]:
+    """The labels of the bottom bar, read from the typed destinations."""
+    return set(re.findall(r'^\s*[A-Z][A-Za-z0-9_]*\("([^"]+)",\s*"[^"]+"\)', destination_source, re.M))
 
 
 def audit(root: Path) -> AuditReport:
@@ -472,7 +477,7 @@ def audit(root: Path) -> AuditReport:
     for label in sorted(actual_settings - declared_settings):
         report.undeclared_settings.append(label)
 
-    actual_sections = _declared_nav_labels(catalog_source)
+    actual_sections = _declared_nav_labels(sources.get(DESTINATIONS, ""))
     declared_sections = {
         capability.title for capability in inventory if capability.group == "section"
     }

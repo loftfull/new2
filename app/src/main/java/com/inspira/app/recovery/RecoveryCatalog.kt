@@ -1293,10 +1293,9 @@ internal fun MediaCornerBadge(
 }
 
 @Composable
-internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
+internal fun RecoveryBottomBar(current: RecoveryDestination, onSelect: (RecoveryDestination) -> Unit) {
     val largeText = LocalDensity.current.fontScale > 1.3f
-    val destinations = listOf("Библиотека" to "home", "Коллекции" to "folder",
-        "Добавить" to "add", "Поиск" to "search", "AI" to "star")
+    val destinations = RecoveryDestination.entries
     Column(Modifier.fillMaxWidth().background(catalogFrost).navigationBarsPadding().testTag("bottom-navigation")
         .padding(horizontal = 5.dp, vertical = 4.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth().catalogGlass(26.dp, 5.dp)) {
@@ -1306,9 +1305,10 @@ internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
                 rows.forEach { row ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (split && row.size == 2) Spacer(Modifier.weight(.5f))
-                        row.forEach { (destination, icon) ->
-                            val label = destination
-                            val primary = icon == "add"
+                        row.forEach { destination ->
+                            val label = destination.label
+                            val icon = destination.glyph
+                            val primary = destination == RecoveryDestination.Add
                             val active = current == destination
                             val tint by animateColorAsState(
                                 if (primary) Color.White else if (active) HubPalette.Accent else HubPalette.Muted,
