@@ -219,6 +219,20 @@ internal fun authorMetadata(document: Document, structured: JSONObject?): String
         document.selectFirst("meta[name=author]")?.attr("content").orEmpty()
     }.take(250)
 
+internal fun articleAuthorProfile(document: Document, structured: JSONObject?): String? {
+    val author = when (val value = structured?.opt("author")) {
+        is JSONObject -> value
+        is JSONArray -> value.optJSONObject(0)
+        else -> null
+    }
+    val source = document.location()
+    return sequenceOf(author?.text("url"), document.selectFirst("a[rel=author][href]")?.absUrl("href"))
+        .filterNotNull().filter(String::isNotBlank).mapNotNull { candidate ->
+            runCatching { URI(source).resolve(candidate).toString() }.getOrNull()
+                ?.let { normalizeAuthorProfile(it, sourceName(source)) }
+        }.firstOrNull()
+}
+
 /** Highest publisher-declared responsive resolution first, with lazy/src fallbacks retained. */
 internal fun articleImageUrls(
     element: Element,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -181,12 +182,20 @@ internal class RecoveryChatSessions : ViewModel() {
 internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
-    var selected by remember { mutableStateOf(session.config.provider) }
-    var model by remember { mutableStateOf(session.config.model) }
-    var endpoint by remember { mutableStateOf(session.config.customUrl) }
+    val context = LocalContext.current
+    var selected by rememberSaveable { mutableStateOf(session.config.provider) }
+    var model by rememberSaveable { mutableStateOf(session.config.model) }
+    var endpoint by rememberSaveable { mutableStateOf(session.config.customUrl) }
     var key by remember { mutableStateOf("") }
     var removeKey by remember { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
+    var chooseModel by remember { mutableStateOf(false) }
+    var manualModel by rememberSaveable { mutableStateOf(false) }
+    var browserFailure by remember { mutableStateOf<String?>(null) }
+    fun openPage(address: String) {
+        browserFailure = null
+        runCatching { uri.openUri(address) }.onFailure { browserFailure = address }
+    }
     var saving by remember { mutableStateOf(false) }
     val candidate = RecoveryAiConfig(selected, model.trim(), endpoint.trim())
     var failure by remember(candidate, removeKey, key.isNotEmpty()) { mutableStateOf<String?>(null) }
@@ -222,6 +231,8 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                                 endpoint = saved.customUrl
                                 key = ""
                                 removeKey = false
+                                manualModel = false
+                                browserFailure = null
                                 failure = null
                                 choose = false
                             })
@@ -236,6 +247,26 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                     focusedBorderColor = HubPalette.Accent,
                 )
                 Text(selected.help, color = HubPalette.Muted, fontSize = 13.sp)
+                if (selected.keyConsoleUrl.isNotEmpty()) {
+                    OutlinedButton(onClick = { openPage(selected.keyConsoleUrl) }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-provider-console")) {
+                        Glyph("link", HubPalette.Accent, 18.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Открыть кабинет API")
+                    }
+                    Text("Создайте ключ в кабинете и вставьте его ниже.", style = HubType.Metadata, color = HubPalette.Muted)
+                    if (selected == RecoveryAiProvider.GigaChat) TextButton(onClick = {
+                        openPage("https://developers.sber.ru/docs/ru/gigachat/quickstart/ind-create-project")
+                    }, enabled = !busy) { Text("Как создать проект GigaChat") }
+                }
+                browserFailure?.let { address ->
+                    Text("Не удалось открыть страницу", style = HubType.Metadata, color = HubPalette.Danger)
+                    TextButton(onClick = {
+                        context.getSystemService(android.content.ClipboardManager::class.java)
+                            ?.setPrimaryClip(android.content.ClipData.newPlainText("Адрес кабинета", address))
+                        browserFailure = null
+                    }) { Text("Скопировать адрес") }
+                }
                 if (selected == RecoveryAiProvider.Custom) {
                     OutlinedTextField(endpoint, {
                         endpoint = recoveryAiPrefix(it, 1500)
@@ -245,21 +276,76 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                         placeholder = { Text("https://api.example.com/v1/chat/completions") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                 }
-                OutlinedTextField(model, { model = recoveryAiPrefix(it, 160) }, Modifier.fillMaxWidth(), enabled = !busy,
-                    shape = fieldShape, colors = fieldColors,
-                    label = { Text("Модель") }, singleLine = true)
-                OutlinedTextField(key, { key = recoveryAiPrefix(it, AiCredentialLimit); removeKey = false },
+                val presets = selected.modelPresets
+                if (presets.isNotEmpty() && !manualModel && model in presets) {
+                    Box {
+                        Surface(onClick = { chooseModel = true }, enabled = !busy, color = HubPalette.Surface,
+                            shape = fieldShape, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
+                                .testTag("ai-model-picker")) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Модель", style = HubType.Metadata, color = HubPalette.Muted)
+                                    Text(model, style = HubType.Body)
+                                }
+                                Glyph("down", HubPalette.Muted, 16.dp)
+                            }
+                        }
+                        DropdownMenu(expanded = chooseModel, onDismissRequest = { chooseModel = false }) {
+                            presets.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = {
+                                model = option
+                                chooseModel = false
+                            }) }
+                            DropdownMenuItem(text = { Text("Указать ID вручную") }, onClick = {
+                                manualModel = true
+                                chooseModel = false
+                            })
+                        }
+                    }
+                } else {
+                    OutlinedTextField(model, { model = recoveryAiPrefix(it, 160) }, Modifier.fillMaxWidth().testTag("ai-model-id"),
+                        enabled = !busy, shape = fieldShape, colors = fieldColors, label = { Text("Модель") }, singleLine = true)
+                    if (presets.isNotEmpty()) TextButton(onClick = {
+                        model = selected.model
+                        manualModel = false
+                    }, enabled = !busy) { Text("Вернуться к вариантам моделей") }
+                }
+                if (selected.modelsUrl.isNotEmpty()) TextButton(onClick = { openPage(selected.modelsUrl) }, enabled = !busy) {
+                    Text("Каталог моделей")
+                }
+                OutlinedTextField(key, {
+                    key = recoveryAiPrefix(it, AiCredentialLimit)
+                    removeKey = false
+                    failure = null
+                },
                     Modifier.fillMaxWidth().testTag("ai-provider-key"), enabled = !busy,
                     shape = fieldShape, colors = fieldColors,
-                    label = { Text(if (selected == RecoveryAiProvider.GigaChat) "Authorization Key" else "Ключ API") },
+                    label = { Text(when (selected) {
+                        RecoveryAiProvider.GigaChat -> "Authorization Key"
+                        RecoveryAiProvider.Custom -> "Ключ API, если его требует сервер"
+                        else -> "Ключ API"
+                    }) },
                     placeholder = { Text(if (hasCredential && !removeKey) "Ключ сохранён" else "Введите ключ") },
                     visualTransformation = PasswordVisualTransformation(), singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                if (hasCredential && !removeKey) TextButton(onClick = { key = ""; removeKey = true }, enabled = !busy) { Text("Удалить ключ") }
-                if (removeKey) Text("Ключ будет удалён после сохранения.", color = HubPalette.Muted, fontSize = 13.sp)
-                if (selected.infoUrl.isNotEmpty()) TextButton(onClick = { runCatching { uri.openUri(selected.infoUrl) } }, enabled = !busy) {
-                    Text("Получить ключ у провайдера")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = {
+                        val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+                        val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                        if (pasted.isBlank()) {
+                            failure = "В буфере обмена нет текста"
+                        } else {
+                            key = recoveryAiPrefix(pasted, AiCredentialLimit)
+                            removeKey = false
+                            failure = null
+                        }
+                    }, enabled = !busy, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text("Вставить ключ") }
+                    if (hasCredential && !removeKey) TextButton(onClick = {
+                        key = ""
+                        removeKey = true
+                        failure = null
+                    }, enabled = !busy, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text("Удалить ключ") }
                 }
+                if (removeKey) Text("Ключ будет удалён после сохранения.", color = HubPalette.Muted, fontSize = 13.sp)
                 val invalid = failure ?: candidate.error ?: if (!validAiCredential(key.trim())) "В ключе есть недопустимые символы" else null
                 invalid?.let { Text(it, color = HubPalette.Danger, fontSize = 13.sp) }
                 if (!checking) {

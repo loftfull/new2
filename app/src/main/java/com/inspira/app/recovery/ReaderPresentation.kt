@@ -59,12 +59,12 @@ internal val LibraryEntry.readerTitle: String
 internal val LibraryEntry.hasReaderBodyOverride: Boolean
     get() = json.has("recoveryReadingText") && json.opt("recoveryReadingText") is String
 
-internal val LibraryEntry.readerBody: String
+internal val LibraryEntry.sourceReaderBody: String
     get() {
         if (hasReaderBodyOverride) return json.text("recoveryReadingText").let {
             if (json.optBoolean(READER_LITERAL_EDIT_KEY)) it else displayText(it)
         }
-        val body = web?.text("readableText").orEmpty()
+        return web?.text("readableText").orEmpty()
             .ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }
             .ifBlank {
                 val description = web?.text("description").orEmpty()
@@ -81,9 +81,12 @@ internal val LibraryEntry.readerBody: String
             }.orEmpty() }
             .ifBlank { sharedCaption }
             .ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
-        if (json.optBoolean("recoverySharedContent") ||
-            (json.optBoolean("recoveryTitleFromCaption") && json.text("recoveryTitleOrigin") == "fallback")) return body
-        return body.takeUnless { sameReaderText(it, readerTitle) }.orEmpty()
+    }
+
+internal val LibraryEntry.readerBody: String
+    get() = sourceReaderBody.let { body ->
+        if (hasReaderBodyOverride || json.optBoolean("recoverySharedContent")) body
+        else body.takeUnless { sameReaderText(it, catalogTitle(this)) }.orEmpty()
     }
 
 internal val LibraryEntry.sharedCaption: String
@@ -97,9 +100,10 @@ private val LibraryEntry.originalReaderBlocks: List<JSONObject>
     get() {
         val blocks = web?.optJSONArray("readerBlocks")?.objects().orEmpty()
         val firstText = blocks.indexOfFirst { it.readerBlockText().isNotBlank() }
+        val heading = catalogTitle(this)
         return blocks.filterIndexed { index, block ->
             index != firstText || block.text("kind") !in setOf("HEADING", "PARAGRAPH") ||
-                !sameReaderText(block.readerBlockText(), readerTitle)
+                !sameReaderText(block.readerBlockText(), heading)
         }
     }
 

@@ -336,6 +336,8 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         onDispose { playerPreferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     var seeking by remember(file) { mutableStateOf(false) }
+    var destination by remember(file) { mutableFloatStateOf(startPosition.toFloat()) }
+    var positionBeforeScrub by remember(file) { mutableLongStateOf(startPosition) }
     var leavingPlayer by remember(file) { mutableStateOf(false) }
     val allow by rememberUpdatedState(playingAllowed)
     val toggleChrome by rememberUpdatedState(onToggleChrome)
@@ -348,12 +350,22 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     val audioAttributes = remember { AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).build() }
 
     fun currentPosition() = if (hasPrepared) player?.currentPosition ?: position else position
-    fun snapshot() = VideoPlayback(currentPosition(), wantsPlayback, muted, speed, looping)
+    fun snapshot() = VideoPlayback(if (seeking) positionBeforeScrub else currentPosition(), wantsPlayback, muted, speed, looping)
     fun publishPosition() { position = currentPosition(); positionCallback?.invoke(position) }
     fun syncPlayback(media: ExoPlayer) {
         val active = allow && !leavingPlayer && !playbackError && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         if (active && media.playbackState == Player.STATE_IDLE) media.prepare()
         media.playWhenReady = active && wantsPlayback
+    }
+    fun finishScrub(target: Long) {
+        seeking = false
+        player?.let { media ->
+            media.setScrubbingModeEnabled(false)
+            media.seekTo(target)
+            syncPlayback(media)
+        }
+        position = target
+        positionCallback?.invoke(target)
     }
     fun togglePlayback() {
         if (playbackError) {
@@ -403,12 +415,12 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 }
                 isPlaying = player.isPlaying
                 if (player.isPlaying) hasPlayed = true
-                if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) {
+                if (!seeking && events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) {
                     wantsPlayback = false
                     player.pause()
                     publishPosition()
                 }
-                if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) publishPosition()
+                if (!seeking && events.contains(Player.EVENT_POSITION_DISCONTINUITY)) publishPosition()
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
@@ -423,6 +435,11 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
+                if (seeking) {
+                    seeking = false
+                    position = positionBeforeScrub
+                    media.setScrubbingModeEnabled(false)
+                }
                 playbackError = true
                 wantsPlayback = false
                 hasFrame = false
@@ -434,7 +451,15 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         media.addListener(listener)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> { publishPosition(); media.pause() }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (seeking) {
+                        seeking = false
+                        media.setScrubbingModeEnabled(false)
+                        media.seekTo(positionBeforeScrub)
+                    }
+                    publishPosition()
+                    media.pause()
+                }
                 Lifecycle.Event.ON_RESUME -> syncPlayback(media)
                 else -> Unit
             }
@@ -451,7 +476,23 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             media.release()
         }
     }
-    LaunchedEffect(playingAllowed, player) { player?.let(::syncPlayback) }
+    LaunchedEffect(playingAllowed, player) {
+        if (!playingAllowed && seeking) finishScrub(positionBeforeScrub) else player?.let(::syncPlayback)
+    }
+    LaunchedEffect(seeking, player) {
+        if (!seeking) return@LaunchedEffect
+        val media = player ?: return@LaunchedEffect
+        var sent = -1L
+        while (seeking) {
+            val target = boundedVideoSeek(destination, durationMs)
+            if (target != sent) {
+                // Keep the player out of ENDED during the drag so only the final target can end playback.
+                media.seekTo(target.coerceAtMost((durationMs - 1).coerceAtLeast(0)))
+                sent = target
+            }
+            kotlinx.coroutines.delay(65)
+        }
+    }
     LaunchedEffect(isPlaying, seeking) {
         if (isPlaying && !seeking) {
             while (true) {
@@ -461,7 +502,6 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         }
     }
     var localChrome by remember(file) { mutableStateOf(isRestored && !startPlaying) }
-    var destination by remember(file) { mutableFloatStateOf(startPosition.toFloat()) }
     var viewport by remember(file) { mutableStateOf(VideoViewport(1f, 0f, 0f)) }
     var fillFrame by rememberSaveable(file) { mutableStateOf(false) }
     val zoomCallback by rememberUpdatedState(onZoom)
@@ -507,16 +547,13 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         }
     }
     fun commitSeek() {
-        val target = boundedVideoSeek(destination, durationMs)
-        player?.seekTo(target)
-        position = target
-        positionCallback?.invoke(target)
-        seeking = false
+        if (!seeking) return
+        finishScrub(boundedVideoSeek(destination, durationMs))
         interaction++
     }
     fun skip(delta: Long) {
-        destination = (currentPosition() + delta).toFloat()
-        commitSeek()
+        finishScrub((currentPosition() + delta).coerceIn(0L, durationMs))
+        interaction++
     }
     fun setSpeed(value: Float) {
         speed = value
@@ -621,7 +658,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 interaction++
             }
             onFrame?.let { action ->
-                VideoAction("frame", "Сохранить кадр", tint, accent, enabled = ready) {
+                VideoAction("frame", "Сохранить кадр", tint, accent, enabled = ready && !seeking) {
                     val time = currentPosition()
                     pause()
                     action(time)
@@ -677,7 +714,14 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                     Text(playbackTime(current.toLong()), color = secondary, fontSize = 12.sp, maxLines = 1,
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
                     MediaSlider(value = current.coerceIn(0f, durationMs.coerceAtLeast(1).toFloat()),
-                        onValueChange = { seeking = true; destination = it }, onValueChangeFinished = ::commitSeek,
+                        onValueChange = { value ->
+                            if (!seeking) {
+                                positionBeforeScrub = currentPosition()
+                                player?.setScrubbingModeEnabled(true)
+                                seeking = true
+                            }
+                            destination = value
+                        }, onValueChangeFinished = ::commitSeek,
                         valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(), enabled = canSeek,
                         playbackScrubber = true,
                         colors = if (darkControls) MediaSliderColors(accent, Color(0xFF525D70), panel) else MediaSliderColors(),
@@ -740,7 +784,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 translationX = actualViewport.x; translationY = actualViewport.y
             }) {
                 PlayerSurface(player, Modifier.fillMaxSize(), SURFACE_TYPE_TEXTURE_VIEW)
-                if (!hasFrame || !hasPlayed && !startPlaying && !isRestored && position == 0L) {
+                if (!hasFrame || !seeking && !hasPlayed && !startPlaying && !isRestored && position == 0L) {
                     LocalPicture(poster, description, Modifier.fillMaxSize(), fit = true, target = 1440, videoFile = file,
                         framing = posterFraming, preferVideoFrame = true)
                 }
@@ -755,7 +799,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                     videoWidth * fitScale, videoHeight * fitScale, widthPx, heightPx)
                 zoomCallback(viewport.scale)
             }
-            val canStartFromCover = showCoverPlay && !wantsPlayback && !hasPlayed &&
+            val canStartFromCover = showCoverPlay && !wantsPlayback && !hasPlayed && !seeking &&
                 !isRestored && !playbackError
             Box(Modifier.matchParentSize().testTag("video-touch-surface")
                 .then(if (onTouchBounds == null) Modifier else Modifier.onGloballyPositioned {

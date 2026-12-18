@@ -38,7 +38,9 @@ class RecoveryAiRuntimeTest {
         compose.onNodeWithText("GigaChat").performClick()
         compose.onNodeWithText("OpenRouter Free").performClick()
         compose.onNodeWithText("openrouter/free").assertIsDisplayed()
-        compose.onNodeWithTag("ai-provider-key").assertIsDisplayed()
+        compose.onNodeWithTag("ai-provider-console").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("ai-provider-key").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Вставить ключ").performScrollTo().assertIsDisplayed()
     }
 
     @Test

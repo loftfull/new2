@@ -447,6 +447,41 @@ class RecoveryPlaybackTest {
         }
     }
 
+    @Test fun pausedScrubChangesTheRenderedFrameBeforeFingerRelease() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val fixture = InstrumentationRegistry.getArguments().getString("scrub_color_fixture")
+        assumeTrue("Requires a local video with six seconds of red followed by six seconds of blue", fixture != null)
+        val input = File(instrumentation.targetContext.cacheDir, requireNotNull(fixture))
+        assertTrue(input.isFile)
+        compose.setContent {
+            RecoveryTheme {
+                MediaPlayer(input, Modifier.fillMaxWidth().height(268.dp), autoPlay = false,
+                    resume = VideoPlayback(0L, false))
+            }
+        }
+        compose.waitUntil(45_000) {
+            compose.onAllNodesWithContentDescription("Выключить звук").fetchSemanticsNodes()
+                .any { !it.config.contains(SemanticsProperties.Disabled) }
+        }
+        val frame = compose.onNodeWithTag("video-visible-frame", useUnmergedTree = true)
+        val progress = compose.onNodeWithTag("video-progress")
+        fun centerColor(): androidx.compose.ui.graphics.Color {
+            val pixels = frame.captureToImage().toPixelMap()
+            return pixels[pixels.width / 2, pixels.height / 2]
+        }
+        compose.waitUntil(45_000) { centerColor().red > .7f }
+        progress.performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * .15f, centerY))
+            moveTo(androidx.compose.ui.geometry.Offset(width * .78f, centerY))
+        }
+        try {
+            compose.waitUntil(45_000) { centerColor().run { blue > .7f && red < .3f } }
+        } finally {
+            progress.performTouchInput { up() }
+        }
+        compose.onNodeWithContentDescription("Воспроизвести видео").assertIsDisplayed()
+    }
+
     @Test fun nativeFramePreviewCanBeCancelledAndOnlyConfirmedFrameIsSaved() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val fixture = InstrumentationRegistry.getArguments().getString("cinema_color_fixture")

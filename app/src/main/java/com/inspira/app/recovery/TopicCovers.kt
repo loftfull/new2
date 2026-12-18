@@ -150,10 +150,9 @@ internal fun IllustratedTopicCard(
         if (photo != null) {
             LocalPicture(photo, "", Modifier.matchParentSize().testTag("topic-cover-photo"), target = 640)
         } else if (artwork != null) {
-            val focalAlignment = if (cover in topAlignedTopicCovers) Alignment.TopCenter else Alignment.Center
             Image(painterResource(artwork), null, Modifier.matchParentSize()
                 .testTag("topic-cover-${cover?.name ?: if (allTopics) "all" else "inbox"}"),
-                alignment = focalAlignment, contentScale = ContentScale.Crop)
+                contentScale = ContentScale.Crop)
         } else {
             Box(Modifier.matchParentSize().background(Brush.linearGradient(listOf(
                 lerp(color.ink, color.surface, .72f), color.ink, base,
@@ -185,9 +184,6 @@ internal fun IllustratedTopicCard(
 private val TopicTitleFade = Brush.verticalGradient(
     0f to Color.Transparent, .39f to Color(0xA6071424), 1f to Color(0xC2071424),
 )
-
-private val topAlignedTopicCovers = setOf(TopicCoverPreset.Finance, TopicCoverPreset.Audio,
-    TopicCoverPreset.Planning, TopicCoverPreset.Science)
 
 private fun topicArtwork(name: String, preset: TopicCoverPreset?, fallback: TopicIcon?): Int? =
     preset?.image ?: if (name == "Без темы" && fallback == null) R.drawable.topic_cover_inbox else null

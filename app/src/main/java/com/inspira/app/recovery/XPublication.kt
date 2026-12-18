@@ -141,7 +141,8 @@ internal fun parseXWidget(post: JSONObject, id: String): ExtractedPage? {
     }
     if (text.isBlank() && expected == 0 && quotedId == null) return null
     val tags = entities?.optJSONArray("hashtags")?.objects().orEmpty().map { it.text("text") }
-    return xPage(url, text, user.text("name").ifBlank { handle }, post.text("created_at"), blocks, cover, expected, tags)
+    return xPage(url, text, user.text("name").ifBlank { handle }, post.text("created_at"), blocks, cover, expected, tags,
+        normalizeAuthorProfile("https://x.com/$handle", "X").orEmpty())
 }
 
 private fun xTextBlock(raw: String, entities: JSONObject?, blocks: JSONArray): String {
@@ -196,7 +197,8 @@ internal fun parseXEmbed(response: JSONObject, id: String): ExtractedPage? {
     val published = runCatching {
         java.time.LocalDate.parse(date, java.time.format.DateTimeFormatter.ofPattern("MMMM d, uuuu", Locale.ENGLISH)).toString()
     }.getOrDefault("")
-    return xPage(resolved, text, response.text("author_name"), published, JSONArray().put(block), null, if (media) 1 else 0)
+    return xPage(resolved, text, response.text("author_name"), published, JSONArray().put(block), null, if (media) 1 else 0,
+        authorUrl = normalizeAuthorProfile(response.text("author_url"), "X").orEmpty())
 }
 
 private fun xReaderLink(url: String): Boolean = runCatching {
@@ -205,14 +207,8 @@ private fun xReaderLink(url: String): Boolean = runCatching {
 }.getOrDefault(false)
 
 private fun xPage(url: String, text: String, author: String, published: String, blocks: JSONArray,
-    cover: String?, expected: Int, tags: List<String> = emptyList()): ExtractedPage {
-    val first = text.lineSequence().firstOrNull()?.trim().orEmpty()
-    val title = when {
-        first.isBlank() -> author.ifBlank { "Публикация X" }
-        first.length > 110 -> first.take(110).substringBeforeLast(' ', first.take(110)) + "…"
-        first == text && author.isNotBlank() -> author
-        else -> first
-    }
-    return ExtractedPage(title, text, blocks, text, cover, url, tags = tags, author = author,
-        publishedAt = published, xExpectedAssets = expected)
+    cover: String?, expected: Int, tags: List<String> = emptyList(), authorUrl: String = ""): ExtractedPage {
+    return ExtractedPage("", text, blocks, text, cover, url, tags = tags, author = author,
+        publishedAt = published, xExpectedAssets = expected,
+        authorUrl = authorUrl.ifBlank { authorProfileFromPost(url, "X").orEmpty() })
 }

@@ -19,6 +19,7 @@ internal data class ImportEdits(
     val classification: ImportAiState = ImportAiState.NOT_STARTED,
     val semanticTagsOnly: Boolean = false,
     val modelTitle: Boolean = false,
+    val titleEdited: Boolean = false,
     val knownTopics: Set<String>? = null,
     val backgroundAi: ImportAiApproval? = null,
     val previewTitle: String = "",
@@ -27,7 +28,9 @@ internal data class ImportEdits(
 ) {
     fun apply(record: JSONObject) {
         record.put(ConfirmedImportTagsKey, true)
-        if (title.isNotBlank()) record.put("title", title.trim().take(140)).put("recoveryTitleOrigin", if (modelTitle) "import-ai" else "user")
+        if (titleEdited || title.isNotBlank()) {
+            record.put("title", title.trim().take(140)).put("recoveryTitleOrigin", if (modelTitle) "import-ai" else "user")
+        }
         else if (previewTitle.isNotBlank() && record.text("recoveryTitleOrigin") == "fallback") {
             record.put("title", previewTitle.trim().take(140))
         }
@@ -39,6 +42,7 @@ internal data class ImportEdits(
             val snapshot = JSONObject()
             if (preview.originalTitle.isNotBlank()) snapshot.put("title", preview.originalTitle)
             if (preview.author.isNotBlank()) snapshot.put("author", preview.author)
+            if (preview.authorUrl.isNotBlank()) snapshot.put("authorUrl", preview.authorUrl)
             if (preview.originalCaption.isNotBlank()) snapshot.put("description", preview.originalCaption)
             else if (preview.description.isNotBlank()) snapshot.put("readerExcerpt", preview.description.take(32_000))
             if (preview.publishedAt.isNotBlank()) snapshot.put("publishedAt", preview.publishedAt)
@@ -72,6 +76,7 @@ internal data class ImportPreview(
     val videoCount: Int? = null,
     val originalCaption: String = description,
     val originalTitle: String = title,
+    val authorUrl: String = "",
 )
 
 internal data class ImportFile(val uri: Uri, val name: String, val mime: String, val bytes: Long?, val readable: Boolean)
@@ -108,8 +113,9 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
         val data = JSONObject(bytes.toString(Charsets.UTF_8))
         val image = importPreviewImage(context, "https://i.ytimg.com/vi/$id/hqdefault.jpg") { URI(it).host == "i.ytimg.com" }
         val author = data.text("author_name")
-        return ImportPreview("YouTube", "Видео", importPreviewTitle(data.text("title"), author, "", "YouTube", "Видео"),
-            author, image = image, imageCount = 0, videoCount = 1, originalTitle = data.text("title"))
+        return ImportPreview("YouTube", "Видео", importPreviewTitle(data.text("title"), author, "", "YouTube"),
+            author, image = image, imageCount = 0, videoCount = 1, originalTitle = data.text("title"),
+            authorUrl = normalizeAuthorProfile(data.text("author_url"), "YouTube").orEmpty())
     }
     if (unsupportedInstagramLink(url)) return null
     val identity = instagramPostIdentity(url)
@@ -175,6 +181,7 @@ internal fun buildImportPreview(url: String, current: ExtractedPage?, embed: Ins
         },
         instagramExpectedAssets = maxOf(base.instagramExpectedAssets, embed.count),
         cover = base.cover ?: embed.assets.firstOrNull { it.kind == "IMAGE" }?.url,
+        authorUrl = base.authorUrl.ifBlank { embed.authorUrl },
     )
     val blockKinds = page.blocks.objects().map { it.text("kind") }
     val slides = maxOf(page.instagramExpectedAssets, page.pinterestExpectedAssets, page.xExpectedAssets)
@@ -190,10 +197,11 @@ internal fun buildImportPreview(url: String, current: ExtractedPage?, embed: Ins
     val source = if (instagram) "Instagram" else importSource(page.resolved)
     val (imageCount, videoCount) = importExpectedMedia(kind, slides, blockKinds, embed)
     val description = page.description.ifBlank { page.readable }
-    return ImportPreview(source, kind, importPreviewTitle(page.title, page.author, description, source, kind),
+    return ImportPreview(source, kind, importPreviewTitle(page.title, page.author, description, source),
         page.author, description, slides, durationMs = page.durationMs, hashtags = importSourceHashtags(page.description),
         publishedAt = importPublicationDate(page.publishedAt), imageCount = imageCount, videoCount = videoCount,
-        originalCaption = page.description, originalTitle = page.title)
+        originalCaption = page.description, originalTitle = page.title,
+        authorUrl = page.authorUrl.ifBlank { authorProfileFromPost(url, sourceName(url)).orEmpty() })
 }
 
 private fun ExtractedPage.hasPreviewContent() = title.isNotBlank() || description.isNotBlank() ||
@@ -204,23 +212,19 @@ private val sourceHashtag = Regex("(?<![\\p{L}\\p{N}_])#[\\p{L}\\p{N}_]{1,60}")
 internal fun importSourceHashtags(caption: String): List<String> = sourceHashtag.findAll(caption)
     .map { it.value }.distinctBy(::tagKey).take(24).toList()
 
-internal fun importPreviewTitle(title: String, author: String, caption: String, source: String, kind: String): String {
-    val candidate = title.trim().takeUnless {
-        it.equals(author.trim(), true) || it.equals(source, true) || it.equals("Log in", true)
-    }.orEmpty()
-    if (candidate.isNotBlank()) return candidate
-    val firstLine = caption.lineSequence().map(String::trim).firstOrNull {
-        it.count(Char::isLetter) >= 8 && !it.startsWith('#') && !it.startsWith("http", true)
-    }
-    return firstLine?.let { if (it.length <= 140) it else it.take(139).trimEnd() + "…" }
-        ?: when (kind) {
-            "Reels" -> "Reel из Instagram"
-            "Карусель" -> "Карусель"
-            "Видео" -> "Видеопубликация"
-            "Фото" -> "Фотопубликация"
-            "Статья" -> "Статья"
-            else -> "Публикация"
-        }
+private val genericPublicationTitles = setOf("log in", "публикация", "публикация instagram", "публикация x",
+    "reels", "reel из instagram", "видео youtube", "видеопубликация", "фотопубликация", "карусель", "статья", "ссылка")
+
+internal fun importPreviewTitle(title: String, author: String, caption: String, source: String): String {
+    val value = compactCatalogTitle(displayText(title))
+    if (value.isBlank() || value.lowercase() in genericPublicationTitles || value.equals(source, true) ||
+        sameReaderText(value, author) || value.startsWith('@') || runCatching { URI(value).host != null }.getOrDefault(false)) return ""
+    val normalizedCaption = compactCatalogTitle(displayText(caption))
+    val firstLine = caption.lineSequence().map { compactCatalogTitle(displayText(it)) }.firstOrNull(String::isNotBlank).orEmpty()
+    val withoutEllipsis = value.trimEnd('…', '.', ' ')
+    val truncation = withoutEllipsis != value && withoutEllipsis.length >= 12 &&
+        normalizedCaption.startsWith(withoutEllipsis, ignoreCase = true)
+    return value.takeUnless { sameReaderText(it, normalizedCaption) || sameReaderText(it, firstLine) || truncation }.orEmpty()
 }
 
 internal fun importExpectedMedia(kind: String, slides: Int, blockKinds: List<String>, embed: InstagramPublicMedia? = null): Pair<Int?, Int?> {
@@ -293,9 +297,9 @@ internal fun LibraryEntry.asImportPreview(store: LibraryStore): ImportPreview {
     val (imageCount, videoCount) = importExpectedMedia(kind, slides, kinds)
     return ImportPreview(
         source = sourceLabel,
-        title = if (json.text("recoveryTitleOrigin") == "user") readerTitle
-            else importPreviewTitle(readerTitle, author, caption, sourceLabel, kind),
+        title = catalogTitle(this),
         author = author,
+        authorUrl = authorProfileUrl().orEmpty(),
         description = description,
         kind = kind,
         slides = slides,

@@ -219,9 +219,14 @@ internal fun AddMaterialSheet(
         1 -> destinations.first { it.id in activeCollections }.name
         else -> "Выбрано: ${activeCollections.size}"
     }
-    val sourceTitle = preview?.title?.takeIf(String::isNotBlank) ?: sharedBody?.lineSequence()?.firstOrNull()
+    val sourceTitle = preview?.title?.takeIf(String::isNotBlank)
         ?: files?.takeIf { it.size == 1 }?.firstOrNull()?.name.orEmpty()
-    val displayedTitle = if (titleEdited) title else suggestion?.title ?: sourceTitle
+    val proposedTitle = suggestion?.title?.let {
+        importPreviewTitle(it, preview?.author.orEmpty(),
+            preview?.originalCaption.orEmpty().ifBlank { preview?.description.orEmpty().ifBlank { sharedCaption } },
+            preview?.source.orEmpty())
+    }.orEmpty()
+    val displayedTitle = if (titleEdited) title else proposedTitle.ifBlank { sourceTitle }
     val duplicateId = localDuplicate ?: duplicate?.id?.takeIf { uris.isEmpty() }
     val addingToExistingLink = uris.isNotEmpty() && duplicate != null && singleLink?.let(::canAssociateSharedMedia) == true
     val canSave = !busy && inputError == null && (links.isNotEmpty() || uris.isNotEmpty() || sharedBody != null) &&
@@ -266,7 +271,7 @@ internal fun AddMaterialSheet(
         scope.launch {
             try {
                 val overrides = ImportEdits(
-                    title = if (links.size <= 1) (if (titleEdited) title else suggestion?.title.orEmpty()) else "",
+                    title = if (links.size <= 1) (if (titleEdited) title else proposedTitle) else "",
                     note = note, tagsEdited = true,
                     semanticTagsOnly = true,
                     classification = when {
@@ -274,7 +279,8 @@ internal fun AddMaterialSheet(
                         cancelAnalysis -> ImportAiState.FAILED
                         else -> effectiveAi
                     },
-                    modelTitle = !titleEdited && suggestion?.title != null,
+                    modelTitle = !titleEdited && proposedTitle.isNotBlank(),
+                    titleEdited = titleEdited && links.size <= 1,
                     knownTopics = topicCatalog.toSet(),
                     previewTitle = if (!titleEdited && singleLink != null) preview?.title.orEmpty() else "",
                     originalInputUrl = linksFromText(urlText).singleOrNull().orEmpty(),

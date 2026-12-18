@@ -15,6 +15,7 @@ internal data class InstagramPublicMedia(
     val assets: List<InstagramAsset>,
     val permalinkRoute: String = "",
     val restricted: Boolean = false,
+    val authorUrl: String = "",
 )
 
 internal data class InstagramAsset(val kind: String, val url: String, val alternates: List<String> = emptyList())
@@ -48,8 +49,10 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
             it.select(".CaptionUsername, .CaptionComments").remove()
         }?.wholeText()?.trim().orEmpty().take(32_000)
         val author = embed.selectFirst(".UsernameText")?.text().orEmpty().take(200)
+        val profile = embed.selectFirst(".Username a[href], a.Username[href], a.HeaderLink[href]")?.absUrl("href")
+            ?.let { normalizeAuthorProfile(it, "Instagram") }
         return InstagramPublicMedia(author, caption, "PHOTO", 1,
-            listOf(InstagramAsset("IMAGE", original, urls.drop(1).take(8))), permalink.first)
+            listOf(InstagramAsset("IMAGE", original, urls.drop(1).take(8))), permalink.first, authorUrl = profile.orEmpty())
     }
     val context = document.select("script").asSequence()
         .map { it.data() }
@@ -73,7 +76,7 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
         ?.optJSONObject(0)?.optJSONObject("node")?.text("text").orEmpty().trim().take(32_000)
     val owner = media.optJSONObject("owner")
     val author = owner?.text("full_name").orEmpty().ifBlank { owner?.text("username").orEmpty() }.take(200)
-    return when (type) {
+    val result = when (type) {
         "GraphImage" -> embedAsset(media)?.let { InstagramPublicMedia(author, caption, "PHOTO", 1, listOf(it), permalink.first) }
             ?: visibleImageFallback()?.copy(author = author, caption = caption)
         "GraphVideo" -> InstagramPublicMedia(author, caption, "VIDEO", 1, listOfNotNull(embedAsset(media)))
@@ -84,6 +87,7 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
         }
         else -> null
     }
+    return result?.copy(authorUrl = instagramProfileForHandle(owner?.text("username").orEmpty()) ?: result.authorUrl)
 }
 
 private fun embedAsset(media: JSONObject): InstagramAsset? {
@@ -170,6 +174,7 @@ internal fun instagramPublicMedia(document: Document, shortcode: String): Instag
         kind,
         count,
         assets,
+        authorUrl = instagramProfileForHandle(owner?.text("username").orEmpty()).orEmpty(),
     )
 }
 

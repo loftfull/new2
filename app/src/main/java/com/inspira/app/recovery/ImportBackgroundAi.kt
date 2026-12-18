@@ -233,7 +233,10 @@ class ImportBackgroundAiWorker(context: Context, params: WorkerParameters) : Cor
                 store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
                 return@withContext Result.success()
             }
-            val result = parseImportSuggestion(response, approval.topics, destinations)
+            val parsed = parseImportSuggestion(response, approval.topics, destinations)
+            val result = parsed.copy(title = parsed.title?.let { title ->
+                importPreviewTitle(title, "", source, "").takeIf(String::isNotBlank)
+            })
             store.finishBackgroundAi(id, approvalId,
                 if (result.topic != null) ImportAiState.COMPLETED else ImportAiState.REVIEW_REQUIRED, result)
             Result.success()

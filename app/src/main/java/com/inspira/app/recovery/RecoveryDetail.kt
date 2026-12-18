@@ -178,6 +178,7 @@ internal fun displayText(raw: String): String =
     var tagsFor by rememberSaveable { mutableStateOf<String?>(null) }
     var topicFor by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceActions by rememberSaveable { mutableStateOf<String?>(null) }
+    var sourceAuthor by rememberSaveable { mutableStateOf<String?>(null) }
     var removal by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var collectEntry by rememberSaveable { mutableStateOf<String?>(null) }
     var aiImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
@@ -489,7 +490,8 @@ internal fun displayText(raw: String): String =
             @Composable
             fun Header() {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(e.readerTitle, Modifier.semantics { heading() }, style = HubType.ReaderTitle)
+                    val title = catalogTitle(e)
+                    if (title.isNotBlank()) Text(title, Modifier.semantics { heading() }, style = HubType.ReaderTitle)
                     importAiResultLabel(e)?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
                     if (e.importAiApproval != null) TextButton(onClick = {
                         scope.launch { withContext(Dispatchers.IO) { store.cancelMaterialImportAi(context, e.id) } }
@@ -520,7 +522,10 @@ internal fun displayText(raw: String): String =
                         if (e.textPart == null && e.collectionPhotos.isEmpty()) onCollection(e.id) else collectEntry = e.id
                     })
                     val url = e.url.ifBlank { e.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() }
-                    if (url.isNotBlank()) add(Triple("link", "Источник") { sourceActions = url })
+                    if (url.isNotBlank()) add(Triple("link", "Источник") {
+                        sourceAuthor = e.authorProfileUrl(url)
+                        sourceActions = url
+                    })
                     add(Triple("tag", "Теги") { tagsFor = e.id })
                     add(Triple("home", "Тема") { topicFor = e.id })
                 }
@@ -764,7 +769,7 @@ internal fun displayText(raw: String): String =
                     }
                 }
                 val plain = !showsProofreading && blocks.none { it.readerBlockText().isNotBlank() }
-                if (plain && e.readerBody.isNotBlank() && !sameReaderText(e.readerBody, e.readerTitle)) {
+                if (plain && e.readerBody.isNotBlank() && !sameReaderText(e.readerBody, catalogTitle(e))) {
                     val paragraphs = readingParagraphs(displayText(e.readerBody),
                         cleanInstagramCaption = instagram && !e.hasReaderBodyOverride)
                     item {
@@ -1085,6 +1090,9 @@ internal fun displayText(raw: String): String =
                 SelectionContainer { Text(url, color = HubPalette.Ink, style = HubType.Body) }
             }
             PostAction("link", "Открыть") { sourceActions = null; openSourceUrl(url) }
+            sourceAuthor?.let { profile ->
+                PostAction("link", "Профиль автора") { sourceActions = null; openSourceUrl(profile) }
+            }
             PostAction("clipboard", "Скопировать") {
                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Ссылка", url))
                 sourceActions = null
@@ -1403,7 +1411,7 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
     saving: Boolean, error: String?,
     onDismiss: () -> Unit, onSave: (String?, String?, String?, List<String>?) -> Unit,
 ) {
-    val initialTitle = rememberSaveable(e.id) { e.title }
+    val initialTitle = rememberSaveable(e.id) { catalogTitle(e) }
     val initialNote = rememberSaveable(e.id) { e.note }
     val initialTopic = rememberSaveable(e.id) { e.topic }
     val initialTags = rememberSaveable(e.id) { cleanTags(e.manualTags) }
@@ -1437,8 +1445,7 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
                     sources = TagSuggestionSources(legacy = e.automaticTags))
             }
             error?.let { Text(it, color = HubPalette.Danger, style = HubType.Metadata) }
-            HubPrimaryButton("Сохранить", enabled = title.isNotBlank() &&
-                (tagInput == editingTag || tagInputCanSave(tagInput)), busy = saving,
+            HubPrimaryButton("Сохранить", enabled = (tagInput == editingTag || tagInputCanSave(tagInput)), busy = saving,
                 modifier = Modifier.padding(vertical = 8.dp), onClick = {
                     onSave(title.trim().takeIf { it != initialTitle }, note.takeIf { it != initialNote },
                         topic.takeIf { it != initialTopic }, alphabeticalTags(finalTags)

@@ -92,6 +92,7 @@ internal data class ExtractedPage(
     val xExpectedAssets: Int = 0,
     val instagramPermalinkRoute: String = "",
     val durationMs: Long? = null,
+    val authorUrl: String = "",
 )
 internal fun unsupportedInstagramLink(url: String): Boolean =
     sourceName(url) == "Instagram" && instagramPostIdentity(url) == null
@@ -110,19 +111,21 @@ private fun ExtractedPage.withInstagramEmbed(media: InstagramPublicMedia?): Extr
         (instagramKind == "CAROUSEL" && media.kind != "CAROUSEL")) return this
     if (media.assets.isEmpty()) return copy(
         title = title.ifBlank { media.author }, description = description.ifBlank { media.caption }, author = author.ifBlank { media.author },
+        authorUrl = authorUrl.ifBlank { media.authorUrl },
         instagramKind = instagramKind.ifBlank { media.kind },
         instagramExpectedAssets = maxOf(instagramExpectedAssets, media.count),
     )
     if (blocks.length() >= media.assets.size &&
         !(media.kind == "VIDEO" && blocks.objects().none { it.text("kind") == "VIDEO" })) {
         return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption },
-            author = author.ifBlank { media.author })
+            author = author.ifBlank { media.author }, authorUrl = authorUrl.ifBlank { media.authorUrl })
     }
     val originals = JSONArray(media.assets.map { asset ->
         if (asset.kind == "VIDEO") videoBlock("VIDEO", asset.url).put("alternateVideoUrls", JSONArray(asset.alternates))
         else imageBlock(asset.url, asset.alternates)
     })
     return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption }, author = author.ifBlank { media.author },
+        authorUrl = authorUrl.ifBlank { media.authorUrl },
         blocks = originals, instagramKind = media.kind,
         instagramExpectedAssets = maxOf(instagramExpectedAssets, media.count))
 }
@@ -178,12 +181,17 @@ internal fun extractPage(html:String,url:String,requestedUrl: String = url):Extr
             meta("meta[name=medium]").equals("video", ignoreCase = true)
         val instagramKind = originals?.kind.orEmpty().ifBlank { if (videoHint) "VIDEO" else "" }
         val author = originals?.author.orEmpty().ifBlank { title }
+        val authorUrl = originals?.authorUrl.orEmpty().ifBlank {
+            listOf(meta("meta[property=article:author]"), meta("meta[name=twitter:creator]")).firstNotNullOfOrNull { value ->
+                normalizeAuthorProfile(value, "Instagram") ?: value.takeIf { it.startsWith('@') }?.let(::instagramProfileForHandle)
+            }.orEmpty()
+        }
         return ExtractedPage(title.ifBlank { author }, caption, blocks, "",
             instagramCovers.firstOrNull(), url,
             instagramKind = instagramKind, author = author,
             instagramExpectedAssets = originals?.count ?: if (instagramKind == "VIDEO") 1 else blocks.length(),
             coverAlternates = instagramCovers.drop(1),
-            instagramPermalinkRoute = instagramPostIdentity(publicPost)?.first.orEmpty())
+            instagramPermalinkRoute = instagramPostIdentity(publicPost)?.first.orEmpty(), authorUrl = authorUrl)
     }
     pinterestCarousel(doc, url)?.let { return it }
     val structured = articleStructuredData(doc, url)
@@ -376,7 +384,8 @@ internal fun extractPage(html:String,url:String,requestedUrl: String = url):Extr
         sourceTags,
         author = authorMetadata(doc, structured),
         publishedAt = meta("meta[property=article:published_time]").ifBlank { structured?.text("datePublished").orEmpty() },
-        coverAlternates = coverChoices.drop(1), iconCandidates = sameOriginIconCandidates(doc, url))
+        coverAlternates = coverChoices.drop(1), iconCandidates = sameOriginIconCandidates(doc, url),
+        authorUrl = authorProfileFromPost(requestedUrl, sourceName(requestedUrl)) ?: articleAuthorProfile(doc, structured).orEmpty())
 }
 private fun JSONArray.hasArticleBody() = objects().any { block ->
     block.text("kind") in setOf("PARAGRAPH", "LIST_ITEM", "QUOTE", "CODE", "TABLE_ROW") &&
@@ -523,7 +532,9 @@ internal fun mergePublication(target:JSONObject,web:JSONObject,assets:JSONArray)
             original.put("readerBlocks", JSONArray(mergeReaderMedia(existing.ifEmpty { incoming }, incoming)))
         } else {
             original.put("readerBlocks", JSONArray(mergeReaderMedia(incoming.ifEmpty { existing }, existing)))
-            for (key in listOf("author", "publishedAt", "articleCoverId", "resolvedUrl")) {
+            if (web.text("author").isNotBlank() && !sameReaderText(original.text("author"), web.text("author")) &&
+                web.text("authorUrl").isBlank()) original.remove("authorUrl")
+            for (key in listOf("author", "authorUrl", "publishedAt", "articleCoverId", "resolvedUrl")) {
                 if (web.text(key).isNotBlank()) original.put(key, web.text(key))
             }
         }
@@ -768,10 +779,11 @@ private fun importDirectVideo(store: LibraryStore, entry: LibraryEntry, asset: J
 private fun importYouTubePreview(store: LibraryStore, entry: LibraryEntry, videoId: String, revision: Long) {
     val assets = JSONArray()
     val watch = "https://www.youtube.com/watch?v=$videoId"
-    val title = runCatching {
+    val metadata = runCatching {
         val (bytes, _, _) = PublicHttp.fetch("https://www.youtube.com/oembed?url=$watch&format=json", 64 * 1024L)
-        JSONObject(bytes.toString(Charsets.UTF_8)).text("title")
-    }.getOrDefault("")
+        JSONObject(bytes.toString(Charsets.UTF_8))
+    }.getOrNull()
+    val title = metadata?.text("title").orEmpty()
     try {
         assets.put(downloadImage("https://i.ytimg.com/vi/$videoId/hqdefault.jpg", store, "POSTER"))
     } catch (_: IOException) {
@@ -781,6 +793,10 @@ private fun importYouTubePreview(store: LibraryStore, entry: LibraryEntry, video
     }
     val web = JSONObject().put("requestedUrl", entry.url).put("resolvedUrl", entry.url)
         .put("title", title).put("readerBlocks", JSONArray().put(videoBlock("EMBED", watch)))
+    metadata?.let { data ->
+        web.put("author", data.text("author_name"))
+        normalizeAuthorProfile(data.text("author_url"), "YouTube")?.let { web.put("authorUrl", it) }
+    }
     store.editImport(entry.id, revision) { record ->
         if (record.text("recoveryTitleOrigin") == "fallback" && title.isNotBlank()) record.put("title", title)
         if (!LibraryEntry(record).hasReaderBodyOverride) record.applyAutomaticOrganization(
@@ -948,15 +964,14 @@ internal suspend fun applyImportedPage(
         .put("fetchedAt", System.currentTimeMillis())
         .put("pageSha256", java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
     if (page.author.isNotBlank()) web.put("author", page.author)
+    if (page.authorUrl.isNotBlank()) web.put("authorUrl", page.authorUrl)
     if (page.publishedAt.isNotBlank()) web.put("publishedAt", page.publishedAt)
     if (xPost) web.put("xImported", true)
     val staged = store.editImport(id, revision) { record ->
         if (record.text("recoveryTitleOrigin") == "fallback" && page.title.isNotBlank()) {
-            val kind = if (entry.isReel()) "Reels" else ""
-            val display = if (instagram) importPreviewTitle(page.title, page.author, page.description, "Instagram", kind) else page.title
-            record.put("title", display)
-            if (instagram && sameReaderText(display, page.description)) record.put("recoveryTitleFromCaption", true)
-            else record.remove("recoveryTitleFromCaption")
+            val display = importPreviewTitle(page.title, page.author, page.description.ifBlank { page.readable }, entry.source)
+            if (instagram) record.put("recoverySourceHeading", page.title)
+            record.put("title", display).remove("recoveryTitleFromCaption")
         }
         if (!LibraryEntry(record).hasReaderBodyOverride) {
             record.applyAutomaticOrganization(if (instagram) organization.copy(topic = null, confidence = 0) else organization)

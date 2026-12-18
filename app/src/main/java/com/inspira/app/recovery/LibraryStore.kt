@@ -84,7 +84,7 @@ internal data class LibraryEntry(val json: JSONObject) {
     val collectionOnly get() = json.text("recoveryPartKind").isNotBlank()
     val title get():String {
         val raw=json.text("title")
-        if (json.text("recoveryTitleOrigin") == "user" && raw.isNotBlank()) return raw
+        if (json.text("recoveryTitleOrigin") == "user") return raw
         val fallback=raw.isBlank() || raw==url || runCatching{URI(raw).host!=null}.getOrDefault(false)
         if(!fallback)return raw
         return web?.text("title").orEmpty().ifBlank{json.optJSONObject("externalPublication")?.text("title").orEmpty()}.ifBlank{json.optJSONObject("publication")?.text("caption")?.lineSequence()?.firstOrNull{it.isNotBlank()}.orEmpty()}.ifBlank{sourceName(url)}
@@ -652,7 +652,6 @@ internal class LibraryStore(
     @Synchronized fun updateMaterialMetadata(id: String, title: String?, organization: MaterialOrganizationEdit?) {
         val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
         if (title == null && organization == null) return
-        require(title == null || title.isNotBlank()) { "Введите название материала" }
         edit(id) { record ->
             if (title != null) {
                 if (entry.source == "Instagram" && record.text("recoveryTitleOrigin") != "user") {
@@ -2228,6 +2227,7 @@ internal class LibraryStore(
             val id = UUID.randomUUID().toString()
             val origin = JSONObject().put("materialId", sourceId)
                 .put("url", source.url.ifBlank { source.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() })
+            source.authorProfileUrl(origin.text("url"))?.let { origin.put("authorUrl", it) }
             val record = JSONObject().put("id", id).put("recoveryPartKind", part.label)
                 .put("state", "READY").put("savedAt", System.currentTimeMillis())
                 .put("attachments", JSONArray()).put("recoveryPartOrigin", origin)

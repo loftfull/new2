@@ -170,7 +170,7 @@ internal fun MaterialTopicSheet(
         entry.json.optBoolean("recoveryTopicEdited") ||
             (raw.isNotBlank() && raw != "Без темы" && !raw.startsWith("Из "))
     }
-    val initialTitle = rememberSaveable(entry.id) { entry.readerTitle }
+    val initialTitle = rememberSaveable(entry.id) { catalogTitle(entry) }
     var title by rememberSaveable(entry.id) { mutableStateOf(initialTitle) }
     var selected by rememberSaveable(entry.id) { mutableStateOf(manual) }
     var section by rememberSaveable(entry.id) { mutableStateOf(entry.topicSection) }
@@ -200,7 +200,7 @@ internal fun MaterialTopicSheet(
         }
         error?.let { Text(it, color = HubPalette.Danger, style = HubType.Metadata) }
         HubPrimaryButton(if (editTitle) "Сохранить" else "Сохранить тему",
-            enabled = changedTitle?.isBlank() != true && (changedTitle != null || organizationChanged),
+            enabled = changedTitle != null || organizationChanged,
             busy = busy, modifier = Modifier.testTag("material-topic-save"), onClick = {
                 val organization = if (organizationChanged) MaterialOrganizationEdit(
                     if (section != null) effectiveTopic else selected, section.takeIf { effectiveTopic != null },

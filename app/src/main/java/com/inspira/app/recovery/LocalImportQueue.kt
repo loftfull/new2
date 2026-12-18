@@ -48,6 +48,7 @@ internal data class ImportFileDraft(
                         ?: ImportAiState.NOT_STARTED,
                     semanticTagsOnly = edits.optBoolean("recoveryImportSemanticTagsOnly"),
                     modelTitle = edits.text("recoveryTitleOrigin") == "import-ai",
+                    titleEdited = edits.text("recoveryTitleOrigin") == "user",
                     knownTopics = edits.optJSONArray("recoveryImportTopicCatalog")?.strings()?.toSet(),
                 ))
         }

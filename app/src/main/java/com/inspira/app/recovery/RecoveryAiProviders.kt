@@ -53,13 +53,13 @@ internal enum class RecoveryAiProvider(
     val help: String,
     val model: String,
     private val url: String,
-    val infoUrl: String,
+    val keyConsoleUrl: String,
 ) {
     GigaChat(
         "GigaChat", "Бесплатный пакет для физлиц",
         "Для русского языка. Нужен Authorization Key личного проекта GigaChat API в Sber Studio. Лимит зависит от модели.",
         "GigaChat-2", "https://api.giga.chat/v1/chat/completions",
-        "https://developers.sber.ru/docs/ru/gigachat/quickstart/ind-create-project",
+        "https://developers.sber.ru/studio/workspaces/my-space/get/gigachat-api",
     ),
     OpenRouter(
         "OpenRouter Free", "Бесплатные модели с лимитами",
@@ -83,6 +83,22 @@ internal enum class RecoveryAiProvider(
     );
 
     fun endpoint(customUrl: String = ""): HttpUrl? = if (this == Custom) customAiEndpoint(customUrl) else url.toHttpUrl()
+
+    val modelPresets: List<String> get() = when (this) {
+        GigaChat -> listOf(model, "GigaChat-2-Pro", "GigaChat-2-Max")
+        OpenRouter -> listOf(model)
+        DeepSeek -> listOf(model, "deepseek-v4-pro")
+        OpenAi -> listOf(model, "gpt-4.1", "gpt-4.1-nano")
+        Custom -> emptyList()
+    }
+
+    val modelsUrl: String get() = when (this) {
+        GigaChat -> "https://developers.sber.ru/docs/ru/gigachat/models"
+        OpenRouter -> "https://openrouter.ai/models?pricing=free"
+        DeepSeek -> "https://api-docs.deepseek.com/quick_start/pricing"
+        OpenAi -> "https://platform.openai.com/docs/models"
+        Custom -> ""
+    }
 
     fun tariffFor(model: String): String = when {
         this == GigaChat && model !in GigaFreemiumModels -> "Проверьте условия выбранной модели"

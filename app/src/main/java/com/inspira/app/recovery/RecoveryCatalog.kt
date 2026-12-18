@@ -125,40 +125,24 @@ internal fun LibraryEntry.sourceLabel(): String = runCatching {
 
 /** True when the importer found a title that is useful to a reader. */
 internal fun LibraryEntry.hasCatalogTitle(): Boolean {
-    val value = title.trim()
-    if (value.isBlank()) return false
-    val host = runCatching { URI(url).host?.removePrefix("www.").orEmpty() }.getOrDefault("")
-    val generic = setOf(
-        sourceLabel(), source, host, "Публикация Instagram", "Reel из Instagram", "Видео YouTube", "Публикация X", "Публикация",
-    ).filter { it.isNotBlank() }
-    if (value in generic) return false
-    return runCatching { URI(value).host == null }.getOrDefault(true)
+    return catalogTitle(this).isNotBlank()
 }
 
 internal fun catalogTitle(entry: LibraryEntry): String {
+    val origin = entry.json.text("recoveryTitleOrigin")
+    if (origin in setOf("user", "import-ai")) return entry.json.text("title").trim()
+    if (entry.url.isBlank()) return entry.readerTitle.trim()
+    if (entry.json.optBoolean("recoveryTitleFromCaption")) return ""
     val title = entry.readerTitle.trim()
-    if (entry.source != "Instagram" || entry.json.text("recoveryTitleOrigin") in setOf("user", "import-ai")) {
-        return title.ifBlank { entry.sourceLabel() }
-    }
+    val sourceHost = runCatching { URI(entry.url).host }.getOrNull()
+    if (origin == "fallback" && title.equals(sourceHost, ignoreCase = true)) return ""
     val raw = entry.json.text("recoverySourceHeading").ifBlank { entry.title }
     val author = entry.web?.text("author").orEmpty()
         .ifBlank { entry.json.optJSONObject("publication")?.text("author").orEmpty() }
-    val instagramByline = splitInstagramHeading(raw).first != displayText(raw).trim() ||
-        author.isNotBlank() && sameReaderText(title, author) ||
-        entry.json.text("recoveryTitleOrigin") == "fallback" && sameReaderText(title, entry.web?.text("title").orEmpty())
-    if (!instagramByline && entry.hasCatalogTitle()) return title
-    val headline = entry.readerBody.lineSequence().map(String::trim).firstOrNull { line ->
-        line.any(Char::isLetter) && !line.startsWith('#') && !line.startsWith('@') &&
-            !line.startsWith("http://", true) && !line.startsWith("https://", true) &&
-            !sameReaderText(line, title)
-    }.orEmpty()
-    if (headline.isNotBlank()) {
-        val compact = compactCatalogTitle(headline)
-        if (compact.length <= 110) return compact
-        val prefix = compact.take(110).trimEnd { it.isHighSurrogate() }
-        return prefix.substringBeforeLast(' ', prefix).trimEnd() + "…"
-    }
-    return if (entry.isReel()) "Reels" else "Публикация Instagram"
+        .ifBlank { entry.json.optJSONObject("recoveryPreviewMetadata")?.text("author").orEmpty() }
+    if (entry.source == "Instagram" && splitInstagramHeading(raw).second != null) return ""
+    if (sameReaderText(title, entry.sourceReaderBody)) return ""
+    return importPreviewTitle(title, author, entry.description.ifBlank { entry.sourceReaderBody }, entry.source)
 }
 
 /**
@@ -199,9 +183,6 @@ internal fun relativeMaterialDate(savedAt: Long): String {
         else -> date.format(catalogShortDate)
     }
 }
-
-internal fun showCatalogDescription(entry: LibraryEntry): Boolean =
-    !entry.hasCatalogTitle() && entry.description.trim().isNotBlank()
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1164,11 +1145,11 @@ internal fun MaterialTile(
             val fontSize = catalogTitleFontSize(title, columns)
             val style = if (columns == 1) HubType.CardTitle else HubType.CardTitle.copy(fontSize = fontSize.sp, lineHeight = (fontSize * 1.22f).sp)
             Title(style, catalogTitleMaxLines(columns))
-            val excerpt = cardDescription.removePrefix(title).removePrefix(entry.readerTitle.trim()).trim()
+            val excerpt = cardDescription.takeUnless { sameReaderText(it, title) }.orEmpty()
             if (searchExcerpt != null) {
                 Text(searchExcerpt, Modifier.testTag("material-search-excerpt-${entry.id}"),
                     style = HubType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Ink)
-            } else if (!compactList && (row || showCatalogDescription(entry)) && excerpt.isNotBlank()) {
+            } else if (!compactList && (row || title.isBlank()) && excerpt.isNotBlank()) {
                 Text(excerpt, Modifier.testTag("material-excerpt-${entry.id}"),
                     style = HubType.Body,
                     maxLines = if (row) 2 else 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Muted)
@@ -1195,6 +1176,9 @@ internal fun MaterialTile(
                 if (searchExcerpt != null) Text(searchExcerpt,
                     Modifier.testTag("material-search-excerpt-${entry.id}"), style = HubType.Body,
                     maxLines = 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Ink)
+                else if (title.isBlank() && cardDescription.isNotBlank()) Text(cardDescription,
+                    Modifier.testTag("material-excerpt-${entry.id}"), style = HubType.Body,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Muted)
                 Metadata()
             }
         }

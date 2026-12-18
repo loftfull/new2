@@ -111,8 +111,11 @@ class ImportDraftTest {
 
     @Test fun previewKeepsCaptionAndUsesOnlyKnownPublicationMetadata() {
         val caption = "#Первый\nИнструкция по работе с камерой.\n\n#второй #ВТОРОЙ"
-        assertEquals("Инструкция по работе с камерой.", importPreviewTitle("Автор", "Автор", caption, "Instagram", "Карусель"))
-        assertEquals("Reel из Instagram", importPreviewTitle("Автор", "Автор", "#теги", "Instagram", "Reels"))
+        assertEquals("", importPreviewTitle("Автор", "Автор", caption, "Instagram"))
+        assertEquals("", importPreviewTitle("Reel из Instagram", "Автор", "#теги", "Instagram"))
+        assertEquals("", importPreviewTitle("Инструкция по работе с камерой.", "Автор",
+            "Инструкция по работе с камерой.\nВторая строка.", "Instagram"))
+        assertEquals("Настройка объектива", importPreviewTitle("Настройка объектива", "Автор", caption, "Instagram"))
         assertEquals(listOf("#Первый", "#второй"), importSourceHashtags(caption))
         assertEquals("2026-04-03", importPublicationDate("2026-04-03T23:59:14-06:00"))
         assertEquals("", importPublicationDate("вчера"))
@@ -121,6 +124,30 @@ class ImportDraftTest {
         assertEquals(listOf("Камера", "Субтитры"), importLocalTagSuggestions("", "", caption, "",
             catalog = listOf("оборудование", "Камера", "Субтитры", "fyp"),
             additionalEvidence = listOf("Камера и субтитры: практическая инструкция")))
+    }
+
+    @Test fun duplicateCaptionStaysReadableAndManualTitleMayBeEmpty() {
+        val caption = "Текст сохранённой публикации"
+        val record = JSONObject().put("sourceUrl", "https://www.instagram.com/reel/ExampleVideo/")
+            .put("title", caption).put("recoveryTitleOrigin", "fallback")
+            .put("webPublication", JSONObject().put("description", caption).put("readableText", caption)
+                .put("author", "Studio").put("authorUrl", "https://www.instagram.com/studio.id/?from=embed"))
+        val imported = LibraryEntry(record)
+        assertEquals("", catalogTitle(imported))
+        assertEquals(caption, imported.readerBody)
+        assertEquals("https://www.instagram.com/studio.id/", imported.authorProfileUrl())
+        record.put("title", "").put("recoveryTitleOrigin", "user")
+        assertEquals("", catalogTitle(LibraryEntry(record)))
+        assertEquals(caption, LibraryEntry(record).readerBody)
+    }
+
+    @Test fun authorProfileUsesTheVerifiedPlatformAndPostHandle() {
+        assertEquals("https://x.com/studio", authorProfileFromPost("https://twitter.com/studio/status/123", "X"))
+        assertEquals("https://t.me/studio", authorProfileFromPost("https://t.me/s/studio/123", "Telegram"))
+        assertEquals("https://www.youtube.com/@studio", normalizeAuthorProfile("https://youtube.com/@studio?feature=share", "YouTube"))
+        assertEquals(null, normalizeAuthorProfile("https://instagram.com.example.net/studio", "Instagram"))
+        assertEquals(null, normalizeAuthorProfile("https://instagram.com/reel/ExampleVideo/", "Instagram"))
+        assertEquals(null, authorProfileFromPost("https://www.instagram.com/reel/ExampleVideo/", "Instagram"))
     }
 
     @Test fun instagramLoginPageDoesNotProduceAReelPreview() {
