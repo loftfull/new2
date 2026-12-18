@@ -317,7 +317,7 @@ private fun RecoveryLibrary(
                     store.entries.value.filter { entry ->
                         val oldPin = (pinterestPinId(entry.url) != null || Uri.parse(entry.url).host == "pin.it") &&
                             (entry.web?.optInt("pinterestExpectedAssets") ?: 0) == 0
-                        entry.state != "CANCELLED" && oldPin
+                        entry.importState != ImportState.Cancelled && oldPin
                     }.forEach { store.requestImportRetry(it.id) }
                     prefs.edit().putBoolean("retryMedia039", true).apply()
                 }
@@ -329,7 +329,7 @@ private fun RecoveryLibrary(
                 }
                 if (!prefs.getBoolean("refreshVcCovers064", false)) {
                     store.entries.value.asSequence().filter { entry ->
-                        entry.source == "VC" && entry.state in setOf("READY", "PARTIAL") &&
+                        entry.source == "VC" && entry.importState in setOf(ImportState.Ready, ImportState.Partial) &&
                             entry.hiddenMedia.isEmpty() && entry.attachments.any { isVcSocialCover(it.text("originUrl")) } &&
                             entry.localCover(store) == null
                     }.forEach { store.requestImportRetry(it.id) }
@@ -337,7 +337,7 @@ private fun RecoveryLibrary(
                 }
                 if (!prefs.getBoolean("recoverXPosts068", false)) {
                     val repairs = store.entries.value.asSequence().filter { entry ->
-                        xPostId(entry.url) != null && entry.state in setOf("READY", "PARTIAL", "FAILED", "ERROR") &&
+                        xPostId(entry.url) != null && entry.importState in setOf(ImportState.Ready, ImportState.Partial, ImportState.Failed, ImportState.Error) &&
                             !entry.collectionOnly && entry.hiddenMedia.isEmpty() && entry.web?.optBoolean("xImported") != true
                     }.associate { it.id to it.importRevision }
                     store.retryExistingImports(repairs)

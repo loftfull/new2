@@ -108,7 +108,7 @@ internal fun combinedCarouselRecord(
     val savedTopic = topic?.trim()?.take(100)?.ifBlank { "Без темы" }
     val record = JSONObject().put("id", id).put("title", savedTitle).put("sourceUrl", "").put("note", "")
         .put("originalText", "").put("topic", savedTopic ?: "Без темы").put("recoveryTopicEdited", savedTopic != null)
-        .put("attachments", JSONArray(attachments)).put("tags", JSONArray()).put("state", "READY")
+        .put("attachments", JSONArray(attachments)).put("tags", JSONArray()).put("state", ImportState.Ready.value)
         .put("savedAt", System.currentTimeMillis()).put("recoveryCombinedPhotoCarousel", true)
     applyTopicSection(record, savedTopic, sectionName)
     return LibraryEntry(record)

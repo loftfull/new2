@@ -106,11 +106,11 @@ def test_import_status_survives_a_refused_notification() -> None:
 def test_a_retry_is_announced_as_a_continuation() -> None:
     """A retried import continues; the user must not see it as abandoned."""
     status = _source("ImportStatus.kt")
-    assert '"QUEUED" -> "Импорт будет повторён"' in status
-    assert '"CANCELLED" -> "Импорт отменён"' in status
-    assert '"FAILED", "ERROR" -> "Импорт не удался"' in status
+    assert "ImportState.Queued -> \"Импорт будет повторён\"" in status
+    assert "ImportState.Cancelled -> \"Импорт отменён\"" in status
+    assert "ImportState.Failed, ImportState.Error -> \"Импорт не удался\"" in status
     # A running import is not a finished one.
-    assert '"PROCESSING"' not in status.split("fun finished(")[1].split("private fun build(")[0]
+    assert "ImportState.Processing" not in status.split("fun finished(")[1].split("private fun build(")[0]
 
 
 def test_a_retryable_failure_reaches_the_queue_and_the_notification() -> None:
@@ -122,14 +122,14 @@ def test_a_retryable_failure_reaches_the_queue_and_the_notification() -> None:
     """
     importer = _source("PublicationImport.kt")
     # The failure path writes the queue state and asks for a retry.
-    assert 'put("state", if (retry) "QUEUED" else "PARTIAL")' in importer
+    assert "put(\"state\", (if (retry) ImportState.Queued else ImportState.Partial).value)" in importer
     assert "Result.retry()" in importer
     # The worker closes the work with the state that is really stored.
     assert "status.finished(entry.title, store.find(entry.id)?.state.orEmpty())" in importer
     # The queue state is the one the summary knows.
     status = _source("ImportStatus.kt")
     assert 'internal fun importOutcomeHeadline(state: String): String?' in status
-    assert '"QUEUED" -> "Импорт будет повторён"' in status
+    assert "ImportState.Queued -> \"Импорт будет повторён\"" in status
     assert "importOutcomeHeadline(state) ?: return" in status
 
 

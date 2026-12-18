@@ -25,7 +25,7 @@
 - **Стек:** Kotlin + Jetpack Compose, AGP 9 (встроенный Kotlin), Gradle 9.6.0, JDK 21, `compileSdk/targetSdk = 37`, `minSdk = 26`.
 - **Пакет:** `com.inspira.app.recovery`, `versionCode 88`, `versionName 0.79.4-recovery`.
 - **Хранилище:** `SQLiteOpenHelper` (схема v7) + FTS4 (`unicode61`) + сырой JSON записи в `payload`; файлы медиа — content-addressed по SHA-256.
-- **Импорт:** WorkManager (`PublicationImportWorker`) + OkHttp + Jsoup + Readability4J; локальная фиксация ссылки **до** сетевой обработки, состояния `QUEUED/PROCESSING/READY/PARTIAL/FAILED`.
+- **Импорт:** WorkManager (`PublicationImportWorker`) + OkHttp + Jsoup + Readability4J; локальная фиксация ссылки **до** сетевой обработки, состояния `QUEUED/PROCESSING/READY/PARTIAL/FAILED` — типизированы в `ImportState`.
 - **OCR:** два движка — Tesseract 4.9.0 (`rus`/`eng`) и RapidOCR PP-OCRv5 через ONNX Runtime Android 1.23.2.
 - **AI:** пользовательские провайдеры (GigaChat / OpenAI / DeepSeek / OpenRouter / Custom), ключи шифруются **Android Keystore (AES-GCM)**. AI по умолчанию отключён от хранилища.
 - **Объём:** 262 Kotlin-файла, 42 169 LOC (main 27 823 / test ~14 346); 88 Python-файлов; 4 GitHub Actions workflow.

@@ -86,6 +86,13 @@ on its own - `tools/visual_qa/tests/test_recovery_navigation_contract.py`
 pins both. The rail of the sheet of saving follows the same rule:
 `OrganizationSection` names its three sections.
 
+## Import state contract
+`ImportState` names the seven states of the import pipeline. The stored
+values did not change, so an archive of any age keeps its state; a
+misspelled comparison is now impossible, because a state is a type.
+`tools/visual_qa/tests/test_import_state_contract.py` pins that no
+production file spells a state out on its own.
+
 ## APK contract
 `tools/verify_recovery_apk.py` guards the artefact the user receives: the
 OCR models are in it, the private delivery archives are not, and the media

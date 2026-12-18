@@ -67,6 +67,7 @@ DATE_RANGE = f"{RECOVERY}/DateRangeSheet.kt"
 DOCUMENT_CORRECTION = f"{RECOVERY}/DocumentCorrection.kt"
 DOCUMENT_FRAME = f"{RECOVERY}/DocumentFrameEditor.kt"
 DOWNLOAD_HISTORY = f"{RECOVERY}/DownloadHistory.kt"
+IMPORT_STATE = f"{RECOVERY}/ImportState.kt"
 IMAGE_CROP = f"{RECOVERY}/ImageCropFrame.kt"
 IMAGE_ERASE = f"{RECOVERY}/ImageEraseMask.kt"
 IMAGE_FRAMING = f"{RECOVERY}/ImageFraming.kt"
@@ -398,6 +399,8 @@ def capabilities() -> list[Capability]:
                    ("internal fun LibraryStore.usableVideoFile(",)),
         Capability("runtime.downloadHistory", "runtime", "Журнал загрузок", DOWNLOAD_HISTORY,
                    ("internal enum class DownloadOutcome", "internal data class DownloadContents(")),
+        Capability("runtime.importState", "runtime", "Состояния импорта", IMPORT_STATE,
+                   ("internal enum class ImportState", "fun of(")),
         Capability("runtime.searchRanking", "runtime", "Ранжирование поиска", SEARCH_RANKING,
                    ("internal enum class LibrarySearchField", "internal data class LibrarySearchHit(")),
         Capability("runtime.linkOrganization", "runtime", "Разбор ссылок", LINK_ORGANIZATION,

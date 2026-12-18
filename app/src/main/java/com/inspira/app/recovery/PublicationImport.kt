@@ -565,7 +565,7 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
             when {
                 youtube != null -> {
                     val local = entry.content.any { store.usableVideoFile(it, verifySha256 = true) != null }
-                    if (local) store.editImport(id, revision) { it.put("state", "READY").remove("error") }
+                    if (local) store.editImport(id, revision) { it.put("state", ImportState.Ready.value).remove("error") }
                     else {
                         val original = fetchPublicYouTubeVideo(youtube, store)
                         if (original != null) importDirectVideo(store, entry, original, revision)
@@ -581,10 +581,10 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                         val verified = store.verifiedOriginals(entry.attachments)
                         store.editImport(id, revision) { record ->
                             val saved = LibraryEntry(record)
-                            if (saved.hasCompleteXMedia(verified)) record.put("state", "READY").remove("error")
+                            if (saved.hasCompleteXMedia(verified)) record.put("state", ImportState.Ready.value).remove("error")
                             else {
                                 saved.web?.put("xImportComplete", false)
-                                record.put("state", "PARTIAL")
+                                record.put("state", ImportState.Partial.value)
                                     .put("error", "X не предоставил публичные данные поста. Ссылка сохранена.")
                             }
                         }
@@ -607,7 +607,7 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                         val telegramEmbed = publicTelegramEmbedUrl(destination)
                         if (telegramLinkHost(URI(destination).host) && telegramEmbed == null) {
                             store.editImport(id, revision) {
-                                it.put("state", "PARTIAL").put("error", "Ссылка сохранена. Откройте сообщение в Telegram.")
+                                it.put("state", ImportState.Partial.value).put("error", "Ссылка сохранена. Откройте сообщение в Telegram.")
                             }
                             return Result.success()
                         }
@@ -648,7 +648,7 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                         entry.localImportAsset(imageUrl, store)?.takeIf { it.text("role") == role }
                             ?: downloadImage(imageUrl, store, role, instagram)
                     }
-                    retryMedia = retryMedia || (attemptedPrimaryRetry && store.find(id)?.state == "PARTIAL")
+                    retryMedia = retryMedia || (attemptedPrimaryRetry && store.find(id)?.importState == ImportState.Partial)
                 }
             }
             // The user already requested this origin's import. Catalog rendering itself never contacts it.
@@ -662,7 +662,7 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
             if(e is kotlinx.coroutines.CancellationException)throw e
             val retry = retryableImportFailure(e) && runAttemptCount < 2
             val saved = store.editImport(id, revision) {
-                it.put("state", if (retry) "QUEUED" else "PARTIAL")
+                it.put("state", (if (retry) ImportState.Queued else ImportState.Partial).value)
                     .put("error", e.message?.take(220) ?: "Обработка недоступна. Ссылка сохранена.")
             }
             if (retry && saved) Result.retry() else Result.success()
@@ -730,7 +730,7 @@ private fun importDirectVideo(store: LibraryStore, entry: LibraryEntry, asset: J
             val name = URI(entry.url).path.orEmpty().substringAfterLast('/').trim()
             if (name.isNotBlank()) record.put("title", name)
         }
-        record.put("attachments", existing).put("state", "READY").remove("error")
+        record.put("attachments", existing).put("state", ImportState.Ready.value).remove("error")
     }
 }
 
@@ -755,7 +755,7 @@ private fun importYouTubePreview(store: LibraryStore, entry: LibraryEntry, video
         if (!LibraryEntry(record).hasReaderBodyOverride) record.applyAutomaticOrganization(
             organizeLink(entry.url, title = title, sharedCaption = LibraryEntry(record).sharedCaption))
         mergePublication(record, web, assets)
-        record.put("state", "PARTIAL").put("error", "YouTube воспроизводит ролик в источнике.")
+        record.put("state", ImportState.Partial.value).put("error", "YouTube воспроизводит ролик в источнике.")
     }
 }
 
@@ -858,7 +858,7 @@ internal suspend fun applyImportedPage(
         val verified = store.verifiedOriginals(entry.attachments)
         store.editImport(id, revision) { record ->
             val failure = missingPinterestSlides(record, verified)
-            record.put("state", if (failure == null) "READY" else "PARTIAL")
+            record.put("state", (if (failure == null) ImportState.Ready else ImportState.Partial).value)
             if (failure == null) record.remove("error") else record.put("error", failure)
         }
         return false
@@ -873,10 +873,10 @@ internal suspend fun applyImportedPage(
             val hasLocalVideo = knownVideo && LibraryEntry(it).attachments.any { asset ->
                 asset.text("mimeType").startsWith("video/") && asset.importKey() in verified
             }
-            it.put("state", if (hasLocalVideo) "READY" else "PARTIAL")
+            it.put("state", (if (hasLocalVideo) ImportState.Ready else ImportState.Partial).value)
             if (hasLocalVideo) it.remove("error") else it.put("error", reason)
         }
-        return retryMedia && store.find(id)?.state == "PARTIAL"
+        return retryMedia && store.find(id)?.importState == ImportState.Partial
     }
 
     val classificationUrl = if (instagram) entry.url else resolved
@@ -1029,7 +1029,7 @@ internal suspend fun applyImportedPage(
             val coverUseful = page.cover != null && originalIds.isEmpty()
             val incomplete = originalIds.size < expected
             if (incomplete && previousComplete && previousExpected >= page.xExpectedAssets) {
-                record.put("state", "READY").remove("error")
+                record.put("state", ImportState.Ready.value).remove("error")
                 return@editImport
             }
             if (incomplete && previous?.optBoolean("xImported") == true) {
@@ -1098,10 +1098,10 @@ internal suspend fun applyImportedPage(
         }
         mergePublication(record, web, assets)
         if (page.pinterestExpectedAssets > 0) missingPinterestSlides(record, verified, page.pinterestExpectedAssets)?.let(failures::add)
-        record.put("state", if (failures.isEmpty()) "READY" else "PARTIAL")
+        record.put("state", (if (failures.isEmpty()) ImportState.Ready else ImportState.Partial).value)
         if (failures.isEmpty()) record.remove("error") else record.put("error", failures.joinToString(". "))
     }
-    return savedCurrent && retryMedia && store.find(id)?.state == "PARTIAL"
+    return savedCurrent && retryMedia && store.find(id)?.importState == ImportState.Partial
 }
 internal fun importWorkName(id: String, revision: Long, projectId: String = ""): String {
     val prefix = if (projectId.isEmpty()) "publication" else "publication-project-$projectId"

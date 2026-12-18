@@ -113,6 +113,18 @@ The rail of the sheet of saving is typed the same way: `OrganizationSection`
 names the three sections - theme, collection, tag - and the sheet stores
 the route of the section it has open.
 
+## The states of the import
+The state of a material is stored in the database as a string, so it was
+spelled out wherever it was compared: "READY", "PARTIAL", "QUEUED",
+"PROCESSING", "CANCELLED", "FAILED", "ERROR". A misspelled comparison was
+invisible - the compiler accepts a string against a string, and the
+material silently stayed in a state the screen did not know.
+
+`ImportState` names the seven states now. The stored values did not
+change, so every material of every archive keeps its state; only the code
+that reads and writes it became explicit. An unknown value - an archive
+of another version - resolves to nothing instead of to a state.
+
 ## Background processing and user decisions
 
 `RecoveryProcessingSettings` stores the two decisions that belong to the user

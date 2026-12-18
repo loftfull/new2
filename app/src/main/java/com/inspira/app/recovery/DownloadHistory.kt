@@ -31,11 +31,11 @@ internal data class DownloadEvent(
 
 internal data class DownloadHistoryRow(val entry: LibraryEntry, val event: DownloadEvent)
 
-private fun downloadOutcome(state: String): DownloadOutcome? = when (state) {
-    "READY" -> DownloadOutcome.Ready
-    "PARTIAL" -> DownloadOutcome.Partial
-    "ERROR", "FAILED" -> DownloadOutcome.Failed
-    "CANCELLED" -> DownloadOutcome.Cancelled
+private fun downloadOutcome(state: String): DownloadOutcome? = when (ImportState.of(state)) {
+    ImportState.Ready -> DownloadOutcome.Ready
+    ImportState.Partial -> DownloadOutcome.Partial
+    ImportState.Error, ImportState.Failed -> DownloadOutcome.Failed
+    ImportState.Cancelled -> DownloadOutcome.Cancelled
     else -> null
 }
 

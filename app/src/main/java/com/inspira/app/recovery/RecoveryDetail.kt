@@ -397,7 +397,7 @@ internal fun displayText(raw: String): String =
             val offlineMedia = socialMedia && (video != null || !onlineVideo && originalPhoto != null)
             val videoHidden = e.attachments.any { it.text("mimeType").startsWith("video/") && e.hidesMedia(it) }
             val sourcePlayback = onlineVideo && video == null && !videoHidden
-            val isLoadingMedia = e.state in setOf("QUEUED", "PROCESSING")
+            val isLoadingMedia = e.importState in setOf(ImportState.Queued, ImportState.Processing)
             fun openSource(url: String = e.url) = openSourceUrl(url)
             fun openMedia(id: String?, playback: VideoPlayback? = null) {
                 mediaAttachment = id
@@ -568,14 +568,14 @@ internal fun displayText(raw: String): String =
                         }
                     }
                 }
-                if (e.url.isNotBlank() && (e.state == "CANCELLED" || !videoHidden &&
-                        (e.state in setOf("PARTIAL", "FAILED", "ERROR") ||
+                if (e.url.isNotBlank() && (e.importState == ImportState.Cancelled || !videoHidden &&
+                        (e.importState in setOf(ImportState.Partial, ImportState.Failed, ImportState.Error) ||
                             (!isLoadingMedia && onlineVideo && video == null && (e.isReel() || file == null))))) {
                     item {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(when {
-                                e.state == "CANCELLED" -> "Загрузка отменена"
-                                e.source == "Instagram" && e.state == "PARTIAL" && e.error.isNotBlank() -> e.error
+                                e.importState == ImportState.Cancelled -> "Загрузка отменена"
+                                e.source == "Instagram" && e.importState == ImportState.Partial && e.error.isNotBlank() -> e.error
                                 offlineMedia && e.format != "Карусель" -> "Медиа доступны офлайн"
                                 onlineVideo && video == null -> "Видео не загружено"
                                 e.format == "Ссылка" && e.web == null && file == null -> "Только ссылка"
@@ -591,7 +591,7 @@ internal fun displayText(raw: String): String =
                 }
                 if (isLoadingMedia) item {
                     Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(if (e.state == "QUEUED") "Ссылка сохранена · загрузка в очереди" else "Загружаются текст и медиа",
+                        Text(if (e.importState == ImportState.Queued) "Ссылка сохранена · загрузка в очереди" else "Загружаются текст и медиа",
                             fontSize = 13.sp, color = HubPalette.Accent)
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }

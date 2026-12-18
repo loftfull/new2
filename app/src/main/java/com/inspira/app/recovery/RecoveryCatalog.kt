@@ -1068,18 +1068,18 @@ internal fun MaterialTile(
     val unavailableReelStatus = if (hiddenReel) "Видео скрыто" else "Видео не загружено"
     val instagramPosterOnly = entry.source == "Instagram" && cover?.text("role") == "POSTER" &&
         file != null && entry.content.isEmpty()
-    val status = when (entry.state) {
-        "QUEUED" -> "В очереди"
-        "PROCESSING" -> "Обрабатывается"
-        "CANCELLED" -> "Загрузка отменена"
-        "PARTIAL" -> when {
+    val status = when (entry.importState) {
+        ImportState.Queued -> "В очереди"
+        ImportState.Processing -> "Обрабатывается"
+        ImportState.Cancelled -> "Загрузка отменена"
+        ImportState.Partial -> when {
             missingReel -> unavailableReelStatus
             reel -> "Видео офлайн"
             instagramPosterOnly -> "Сохранена только обложка"
             entry.web == null && file == null -> "Только ссылка"
             else -> "Частично офлайн"
         }
-        "ERROR", "FAILED" -> "Ошибка загрузки"
+        ImportState.Error, ImportState.Failed -> "Ошибка загрузки"
         else -> unavailableReelStatus.takeIf { missingReel }
     }
     val hasPreview = file != null || videoFile != null

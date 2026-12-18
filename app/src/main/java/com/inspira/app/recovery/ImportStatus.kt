@@ -24,12 +24,12 @@ internal const val ImportFinishedNotificationId = 4202
  * still being fetched looks abandoned. A running import has no summary at
  * all, the ongoing notification says so.
  */
-internal fun importOutcomeHeadline(state: String): String? = when (state) {
-    "READY" -> "Импорт завершён"
-    "PARTIAL" -> "Импорт завершён частично"
-    "QUEUED" -> "Импорт будет повторён"
-    "CANCELLED" -> "Импорт отменён"
-    "FAILED", "ERROR" -> "Импорт не удался"
+internal fun importOutcomeHeadline(state: String): String? = when (ImportState.of(state)) {
+    ImportState.Ready -> "Импорт завершён"
+    ImportState.Partial -> "Импорт завершён частично"
+    ImportState.Queued -> "Импорт будет повторён"
+    ImportState.Cancelled -> "Импорт отменён"
+    ImportState.Failed, ImportState.Error -> "Импорт не удался"
     else -> null
 }
 

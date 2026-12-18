@@ -94,7 +94,7 @@ internal fun DownloadHistoryScreen(
                 val label = if (asset == null) "Открыть материал" else if (video) "Смотреть видео" else "Открыть фото"
                 val time = row.event.at.takeIf { it > 0 }?.let { date.format(Instant.ofEpochMilli(it)) }
                 val details = listOfNotNull(time, downloadContentLabel(row.event.contents)).joinToString(" · ")
-                val retryable = !row.entry.needsImport && row.entry.state in setOf("PARTIAL", "FAILED", "ERROR", "CANCELLED")
+                val retryable = !row.entry.needsImport && row.entry.importState in setOf(ImportState.Partial, ImportState.Failed, ImportState.Error, ImportState.Cancelled)
                 DownloadRow(row.entry, row.event.outcome.label, details, label, open, asset?.let(store::localFile), video) {
                     if (retryable) HubIcon("reset", "Повторить загрузку", { onRetry(id) })
                 }
@@ -116,7 +116,7 @@ private fun ActiveImportQueue(
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("import-queue"),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(entries, key = LibraryEntry::id) { entry ->
-                val status = if (entry.state == "PROCESSING") "Загружается" else "В очереди"
+                val status = if (entry.importState == ImportState.Processing) "Загружается" else "В очереди"
                 DownloadRow(entry, status, "", "Открыть материал", { onOpen(entry.id) }) {
                     HubIcon("link", "Открыть источник", { onSource(entry.url) })
                     HubIcon("close", "Отменить загрузку", { onCancel(entry.id) })

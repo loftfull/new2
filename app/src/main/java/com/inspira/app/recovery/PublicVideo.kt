@@ -44,7 +44,7 @@ internal fun LibraryEntry.expectsInstagramVideo(): Boolean {
 
 /** Background-only migration predicate. Explicit cancellation/removal always wins over automatic repair. */
 internal fun needsInstagramVideoRecovery(entry: LibraryEntry, store: LibraryStore): Boolean {
-    if (entry.state !in setOf("READY", "PARTIAL", "FAILED", "ERROR") || entry.collectionOnly || entry.hiddenMedia.isNotEmpty()) return false
+    if (entry.importState !in setOf(ImportState.Ready, ImportState.Partial, ImportState.Failed, ImportState.Error) || entry.collectionOnly || entry.hiddenMedia.isNotEmpty()) return false
     return entry.expectsInstagramVideo() && entry.content.none { store.usableVideoFile(it, verifySha256 = true) != null }
 }
 
