@@ -469,6 +469,29 @@ class MediaAndCalendarRuntimeTest {
         }
     }
 
+    @Test fun detailSingleVideoUsesFullWidthWithControlsOutsideThePicture() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val digest = "f".repeat(64)
+        val file = store.mediaRoot.resolve(digest).apply { writeBytes(byteArrayOf(1)) }
+        val clip = org.json.JSONObject().put("id", "single-video").put("sha256", digest)
+            .put("mimeType", "video/mp4").put("role", "CONTENT").put("width", 1080).put("height", 1920)
+        val entry = LibraryEntry(org.json.JSONObject().put("id", "edge-video").put("title", "Одиночное видео")
+            .put("attachments", org.json.JSONArray().put(clip)))
+        try {
+            compose.setContent {
+                RecoveryTheme { RecoveryDetail(listOf(entry), entry.id, store, {}, {}, {}, {}, {}, {}, {}) }
+            }
+            val viewport = compose.onNodeWithTag("post-reader-${entry.id}").getUnclippedBoundsInRoot()
+            val picture = compose.onNodeWithTag("video-picture")
+            assertEquals(viewport.left, picture.getUnclippedBoundsInRoot().left)
+            assertEquals(viewport.right, picture.getUnclippedBoundsInRoot().right)
+            compose.onNodeWithTag("video-touch-surface").performClick()
+            val controls = compose.onNodeWithTag("video-controls").getUnclippedBoundsInRoot()
+            assertTrue(controls.top >= picture.getUnclippedBoundsInRoot().bottom)
+            compose.onNodeWithContentDescription("Развернуть видео").assertExists()
+        } finally { file.delete() }
+    }
+
     @Test fun mixedCarouselKeepsTheSameMediaHeightAndSharesReelsBackground() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val store = LibraryStore.get(context)

@@ -25,38 +25,30 @@ import java.util.UUID
 class NotesRuntimeTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun autoGridFillsRowsAndMovesUnmatchedPortraitsBelow() {
-        for (size in 1..10) {
-            val portraits = (1..size).map { CatalogPackingInput("portrait-$it", .65f) }
-            val items = listOf(CatalogPackingInput("landscape-1", 1.8f)) + portraits +
-                listOf(CatalogPackingInput("landscape-2", 1.8f), CatalogPackingInput("unusual", .2f))
-            for (columns in 2..3) {
-                val plan = packCatalogCovers(items, columns)
-                assertEquals(items.map { it.id }.toSet(), plan.map { it.id }.toSet())
-                assertEquals(items.size, plan.size)
-                var occupied = 0
-                plan.forEach { item ->
-                    occupied += item.span
-                    assertTrue(occupied <= CatalogSpan)
-                    if (occupied == CatalogSpan) occupied = 0
-                }
-                assertEquals(0, occupied)
-                assertEquals("unusual", plan.last().id)
-            }
+    @Test fun byTypeUsesWideCardsExceptForReelsAndGridsKeepFixedSlots() {
+        fun material(id: String, reel: Boolean = false, savedAt: Long = 1) = LibraryEntry(JSONObject().put("id", id).put("savedAt", savedAt)
+            .put("sourceUrl", if (reel) "https://www.instagram.com/reel/$id/" else "https://example.com/$id"))
+        val entries = listOf(material("reel1", true), material("article"), material("reel2", true),
+            material("video"), material("scan"), material("reel3", true, 0))
+        val automatic = catalogPlacements(entries, CatalogLayout.Automatic, largeText = false)
+        assertEquals(listOf("article", "reel2", "reel3", "video", "scan", "reel1"), automatic.map { it.entry.id })
+        assertTrue(automatic.subList(1, 3).all { it.coverRatio == CatalogReelRatio && it.span == CatalogSpan / 2 })
+        assertEquals(CatalogSpan, automatic.last().span)
+        assertEquals(CatalogAutomaticPhotoRatio, automatic.last().coverRatio)
+        val backlog = List(12) { material("photo$it") }
+        val oldReel = material("old", true, 1)
+        val newReel = material("new", true, 2)
+        assertEquals(oldReel, catalogPlacements(listOf(oldReel) + backlog, CatalogLayout.Automatic, false).last().entry)
+        val paired = catalogPlacements(listOf(newReel) + backlog + oldReel, CatalogLayout.Automatic, false)
+        assertEquals(listOf(newReel, oldReel), paired.take(2).map(CatalogPlacement::entry))
+        assertTrue(automatic.filterNot { it.entry.isReel() }.all { it.coverRatio == 3f / 2f && it.span == CatalogSpan })
+        for (mode in listOf(CatalogLayout.TwoColumns, CatalogLayout.ThreeColumns)) {
+            val plan = catalogPlacements(entries, mode, largeText = false)
+            assertEquals(entries, plan.map { it.entry })
+            val ratio = if (mode == CatalogLayout.TwoColumns) 2f / 3f else 3f / 4f
+            assertTrue(plan.all { it.coverRatio == ratio && it.span == CatalogSpan / mode.columns })
         }
-    }
-
-    @Test fun compatiblePortraitsFillARowAcrossAnInterveningWideCover() {
-        val plan = packCatalogCovers(listOf(
-            CatalogPackingInput("portrait", .62f),
-            CatalogPackingInput("wide", 1.77f),
-            CatalogPackingInput("portrait-nearby", .71f),
-            CatalogPackingInput("substitute", null, substitute = true),
-            CatalogPackingInput("extra-long", .25f),
-        ), 2)
-        assertEquals(listOf("portrait", "portrait-nearby", "wide", "substitute", "extra-long"), plan.map { it.id })
-        assertEquals(CatalogSpan, plan[0].span + plan[1].span)
-        assertTrue(plan[3].centered)
+        assertTrue(catalogPlacements(entries, CatalogLayout.Automatic, largeText = true).all { it.span == CatalogSpan })
     }
 
     @Test fun feedCarouselSwipesAndOpensTheCurrentSlideWithoutAFallbackCaption() {
@@ -107,6 +99,76 @@ class NotesRuntimeTest {
         compose.onRoot().captureRoboImage("notes-tab.png")
         compose.onNodeWithContentDescription("Библиотека").performClick()
         compose.onNodeWithTag("material-$id").assertDoesNotExist()
+    }
+
+    @Test fun maxAndVkReferencesHaveTheirOwnTabAndKeepOriginalRecords() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val max = "https://max.ru/c/-78461781216518/AaJo8FyrBfg"
+        val vk = "https://vk.com/wall-23946501_9796"
+        val maxId = store.saveUrl(max)
+        val vkId = store.saveUrl(vk)
+        store.edit(maxId) {
+            val serviceLogo = image(store, "old-max-logo", android.graphics.Color.BLUE)
+                .put("role", "POSTER").put("originUrl", "https://max.ru/s/img/og-logo.png")
+            it.put("state", "PARTIAL").put("attachments", JSONArray().put(serviceLogo)).put("note", "Ссылка на встречу")
+        }
+        store.edit(vkId) { it.put("state", "PARTIAL") }
+        val real = store.saveUrl("https://vk.com/wall-23946501_9797")
+        store.edit(real) {
+            it.put("state", "READY").put("attachments", JSONArray().put(image(store, "vk-photo", android.graphics.Color.GREEN)))
+        }
+        assertFalse(checkNotNull(store.find(real)).isNotesLink())
+        val broken = store.saveUrl("https://example.com/failed-import")
+        store.edit(broken) { it.put("state", "FAILED") }
+        val emptyNote = store.saveSharedContent("Временная заметка", JSONArray(), saveInNotes = true)
+        store.edit(emptyNote) { it.put("title", "").put("originalText", "") }
+        assertTrue(checkNotNull(store.find(maxId)).isNotesLink())
+        assertTrue(checkNotNull(store.find(vkId)).isNotesLink())
+        assertFalse(checkNotNull(store.find(vkId)).let {
+            LibraryEntry(JSONObject(it.json.toString()).put("state", "PROCESSING"))
+        }.isNotesLink())
+        assertFalse(checkNotNull(store.find(vkId)).let {
+            LibraryEntry(JSONObject(it.json.toString()).put("originalText", "Текст публикации"))
+        }.isNotesLink())
+
+        compose.setContent { RecoveryApp() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("material-$real").assertExists()
+        compose.onNodeWithTag("material-$maxId").assertDoesNotExist()
+        compose.onNodeWithTag("material-$vkId").assertDoesNotExist()
+        compose.onNodeWithTag("catalog-mode-project").performClick().assertIsSelected()
+        compose.onNodeWithTag("project-material-$maxId").assertIsDisplayed()
+        compose.onNodeWithTag("project-material-$vkId").assertIsDisplayed()
+        compose.onNodeWithTag("project-material-$real").assertDoesNotExist()
+        compose.onNodeWithTag("material-grid").performScrollToKey(emptyNote)
+        compose.onNodeWithTag("project-material-$emptyNote").assertExists()
+        compose.onNodeWithTag("project-material-$broken").assertExists()
+        compose.onNodeWithContentDescription("Редактировать заметку").performClick()
+        compose.onNodeWithTag("notes-body-field").performTextInput("Заметка восстановлена")
+        compose.onNodeWithText("Сохранить заметку").performClick()
+        compose.waitUntil(5_000) { store.find(emptyNote)?.sourceReaderBody == "Заметка восстановлена" }
+        compose.onNodeWithTag("project-material-$emptyNote").assertDoesNotExist()
+        compose.onRoot().captureRoboImage("recovery-catalog-project.png")
+        compose.onNodeWithTag("catalog-mode-auto").performClick()
+        compose.onNodeWithContentDescription("Заметки").performClick()
+        compose.onNodeWithTag("notes-link-$maxId").assertDoesNotExist()
+        compose.onNodeWithTag("material-$emptyNote").assertExists()
+        compose.onNodeWithTag("notes-links-tab").performClick().assertIsSelected()
+        compose.onNodeWithTag("notes-link-$maxId").assertIsDisplayed()
+        compose.onNodeWithTag("notes-link-$vkId").assertIsDisplayed()
+        compose.onNodeWithTag("notes-link-$real").assertDoesNotExist()
+        compose.onRoot().captureRoboImage("recovery-notes-links.png")
+        compose.onNodeWithTag("notes-link-$maxId").performClick()
+        compose.onNodeWithText("Материал").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.onNodeWithTag("notes-links-tab").assertIsSelected()
+        assertTrue(maxId in store.search("Ссылка на встречу"))
+        assertEquals(max, store.find(maxId)?.url)
+        assertEquals(vk, store.find(vkId)?.url)
+        store.edit(vkId) { it.put("state", "READY").put("originalText", "Доступное содержимое публикации") }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("notes-link-$vkId").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithContentDescription("Библиотека").performClick()
+        compose.onNodeWithTag("material-$vkId").assertExists()
     }
 
     @Test fun notesKeepPhotoOrderAndSavePartsWithProvenanceAndWithoutACollection() {

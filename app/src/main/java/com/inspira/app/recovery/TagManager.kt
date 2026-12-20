@@ -35,6 +35,7 @@ internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClos
     var target by rememberSaveable { mutableStateOf("") }
     var preview by rememberSaveable { mutableStateOf<String?>(null) }
     var pageName by rememberSaveable { mutableStateOf(TagCatalogPage.Confirmed.name) }
+    var newTag by rememberSaveable { mutableStateOf<String?>(null) }
     var onlyUnused by rememberSaveable { mutableStateOf(false) }
     var cleanupOpen by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -78,6 +79,7 @@ internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClos
     }
     val close = {
         when {
+            newTag != null -> { newTag = null; error = null }
             cleanupOpen -> { cleanupOpen = false; error = null }
             preview != null -> { preview = null; error = null }
             else -> onClose()
@@ -86,12 +88,19 @@ internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClos
     RecoverySheet(onDismiss = close, busy = busy) {
         Column(Modifier.fillMaxWidth().padding(horizontal = HubDimensions.PagePadding).imePadding().testTag("tag-manager")) {
             RecoverySheetHeader(when {
+                newTag != null -> "Добавить тег"
                 cleanupOpen -> "Очистка каталога"
                 preview == "split" -> "Разъединить теги"
                 preview != null -> if (chosen.size == 1) "Переименовать тег" else "Объединить теги"
                 else -> "Управление тегами"
-            }, if (cleanupOpen || preview != null) "Назад к тегам" else "Закрыть управление тегами", close, busy)
-            if (cleanupOpen) {
+            }, if (newTag != null || cleanupOpen || preview != null) "Назад к тегам" else "Закрыть управление тегами", close, busy)
+            if (newTag != null) {
+                val label = cleanTags(listOfNotNull(newTag)).singleOrNull().orEmpty()
+                HubSearchField(newTag.orEmpty(), { newTag = it.take(80) }, "Название тега", enabled = !busy)
+                HubPrimaryButton("Сохранить тег", onClick = {
+                    save({ store.setCatalogTag(label, true) }) { query = label; newTag = null }
+                }, enabled = label.isNotBlank(), busy = busy)
+            } else if (cleanupOpen) {
                 Text("Служебные теги прежних импортов можно скрыть в каталоге. Восстановление доступно здесь же.", style = HubType.Body)
                 LazyColumn(Modifier.weight(1f, fill = false).testTag("tag-cleanup-preview")) {
                     if (cleanup.isEmpty()) item { Text("Нет служебных тегов для скрытия", Modifier.padding(vertical = 8.dp)) }
@@ -144,6 +153,11 @@ internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClos
                         }
                     }
                 }
+                if (page == TagCatalogPage.Confirmed) {
+                    TextButton(onClick = { error = null; newTag = query.take(80) }, enabled = !busy) {
+                        Text("Добавить тег")
+                    }
+                }
                 if (page == TagCatalogPage.Aliases) {
                     FilterOption("Без материалов", onlyUnused) { onlyUnused = !onlyUnused }
                 }
@@ -193,6 +207,15 @@ internal fun TagManager(entries: List<LibraryEntry>, store: LibraryStore, onClos
                         target = chosen.first()
                         preview = "merge"
                     }, enabled = !busy)
+                    if (chosen.size == 1 && page != TagCatalogPage.Aliases) {
+                        val tag = chosen.single()
+                        HubIcon("trash", if (page == TagCatalogPage.Confirmed) "Убрать из списка" else "Скрыть тег", {
+                            save({
+                                if (page == TagCatalogPage.Confirmed) store.setCatalogTag(tag, false)
+                                else store.setLegacyTagVisibility(setOf(tag), true)
+                            }) { resetSelection() }
+                        }, enabled = !busy)
+                    }
                 }
                 val undo = lastMerge
                 if (undo != null) TextButton(onClick = {

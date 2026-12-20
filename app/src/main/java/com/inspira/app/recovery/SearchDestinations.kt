@@ -22,13 +22,19 @@ internal data class SearchDestinationMatch(
     val count: Int,
 )
 
-internal data class SearchCatalogReturn(
-    val navigation: String,
+internal data class CatalogFiltersSnapshot(
     val sources: List<String>,
     val topic: String?,
     val filters: MaterialFilters,
     val query: String,
     val favoritesOnly: Boolean,
+    val searchTag: String? = null,
+) : Serializable
+
+internal data class SearchCatalogReturn(
+    val navigation: String,
+    val layout: CatalogLayout,
+    val selection: CatalogFiltersSnapshot,
 ) : Serializable
 
 internal class SearchDestinations(
@@ -38,7 +44,7 @@ internal class SearchDestinations(
     aliases: TagAliases,
     hiddenLegacyTags: Set<String>,
 ) {
-    private val catalog = entries.filterNot(LibraryEntry::collectionOnly)
+    private val catalog = entries.filterNot { it.collectionOnly || it.savedInNotes || it.isNotesLink() }
     private val counts = tagUsageCounts(catalog, aliases)
     private val tags = catalogTagsByOrigin(catalog, aliases, hiddenLegacyTags)
     private val topics = catalog.groupingBy(LibraryEntry::topic).eachCount()

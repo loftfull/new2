@@ -358,15 +358,25 @@ class RecoveryRuntimeTest {
         compose.onNodeWithContentDescription("Закрыть Источники").performClick()
         val layouts = compose.onNodeWithTag("catalog-layout-trigger")
         val filter = compose.onNodeWithContentDescription("Фильтры")
-        layouts.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+        layouts.assertHeightIsEqualTo(48.dp)
         filter.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-        assertTrue(layouts.getUnclippedBoundsInRoot().right <= filter.getUnclippedBoundsInRoot().left)
+        assertTrue(layouts.getUnclippedBoundsInRoot().top >= filter.getUnclippedBoundsInRoot().bottom)
         layouts.performClick()
-        compose.onNodeWithText("3 столбца").performClick()
-        compose.onNodeWithContentDescription("Вид каталога: 3 столбца").assertIsDisplayed()
+        compose.onNode(hasText("3 в ряд") and hasAnyAncestor(hasTestTag("catalog-layout-choices"))).performClick()
+        compose.onNodeWithContentDescription("Вид каталога: 3 в ряд").assertIsDisplayed()
         openLayoutOptions()
-        compose.onNodeWithText("3 столбца").assertIsDisplayed()
+        compose.onNodeWithText("3 в ряд").assertIsDisplayed()
         compose.onNodeWithTag("catalog-layout-reels").assertIsDisplayed()
+    }
+
+    private fun filterBodyItem(tag: String): SemanticsNodeInteraction {
+        compose.onNodeWithTag("filter-panel-body").performScrollToNode(hasTestTag(tag))
+        return compose.onNodeWithTag(tag)
+    }
+
+    private fun awaitFilterPreview(count: Int) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Показать $count").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("apply-material-filters").assertTextEquals("Показать $count")
     }
 
     @Test fun formatCountsRespectDraftNotesAndKeepReelsSeparateFromVideo() {
@@ -375,6 +385,7 @@ class RecoveryRuntimeTest {
         fun save(id: String, url: String, withNote: Boolean) {
             store.upsert(LibraryEntry(JSONObject().put("id", id).put("title", "Тест $id")
                 .put("sourceUrl", url).put("state", "READY").put("savedAt", 1_800_000_000_000L)
+                .put("recoveryHiddenMedia", JSONArray().put(JSONObject().put("id", "hidden-original")))
                 .put("note", if (withNote) "Заметка" else "").put("topic", "Проверка форматов")))
         }
         save("audit-reel", "https://www.instagram.com/reel/CxFormat123/", true)
@@ -385,35 +396,89 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("topics-row-0").performScrollToNode(hasTestTag("topic-tile-Проверка форматов"))
         compose.onNodeWithTag("topic-tile-Проверка форматов").performClick()
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        val reels = compose.onNodeWithTag("filter-count-Reels", useUnmergedTree = true)
-        val videos = compose.onNodeWithTag("filter-count-Видео", useUnmergedTree = true)
-        reels.assertTextEquals("2")
-        videos.assertTextEquals("1")
-        compose.onNodeWithText("С заметкой (2)").performScrollTo().performClick()
-        reels.assertTextEquals("1")
-        videos.assertTextEquals("1")
-        compose.onNodeWithTag("filter-format-Reels").performScrollTo().performClick()
-        compose.onNodeWithText("Показать 1").assertIsDisplayed()
+        awaitFilterPreview(3)
+        val reels = filterBodyItem("filter-format-Reels")
+        val videos = filterBodyItem("filter-format-Видео")
+        reels.assertContentDescriptionEquals("2 материала")
+        videos.assertContentDescriptionEquals("1 материал")
+        compose.onNodeWithTag("filter-tab-Notes").performClick()
+        filterBodyItem("filter-note-С заметкой").performClick().assertIsSelected()
+        compose.onNodeWithTag("filter-tab-Format").performClick()
+        awaitFilterPreview(2)
+        reels.assertContentDescriptionEquals("1 материал")
+        videos.assertContentDescriptionEquals("1 материал")
+        reels.performScrollTo().performClick().assertIsOn()
+        awaitFilterPreview(1)
         compose.onNodeWithTag("apply-material-filters").performClick()
         compose.onNodeWithTag("material-audit-reel").assertIsDisplayed()
         compose.onNodeWithTag("material-audit-video").assertDoesNotExist()
     }
 
-    @Test fun filtersExpandCalendarAndOfferAnExclusiveReelsFormat() {
-        start()
-        compose.onNodeWithContentDescription("Вид каталога: Автоматически").assertIsDisplayed()
+    @Test fun formatFacetsRefreshOnStoreUpdatesAndTopicSwitches() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val linkTopic = "Ссылки для проверки"
+        val textTopic = "Тексты для проверки"
+        fun saveLink(id: String) = store.upsert(LibraryEntry(JSONObject()
+            .put("id", id).put("title", id).put("sourceUrl", "https://example.org/$id")
+            .put("state", "READY").put("topic", linkTopic)))
+        saveLink("linked-before")
+        val text = store.saveSharedContent("Запись из другой темы", JSONArray(), textTopic)
+        compose.setContent { RecoveryApp() }
+        fun selectTopic(topic: String) {
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("topics-row-0").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("topics-row-0").performScrollToNode(hasTestTag("topic-tile-$topic"))
+            compose.onNodeWithTag("topic-tile-$topic").performClick()
+        }
+        selectTopic(linkTopic)
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithText("Reels").assertExists()
-        compose.onNodeWithText("Текст", substring = false).assertDoesNotExist()
+        awaitFilterPreview(1)
+        filterBodyItem("filter-format-Ссылка").assertContentDescriptionEquals("1 материал")
+        compose.runOnIdle { saveLink("linked-after") }
+        awaitFilterPreview(2)
+        filterBodyItem("filter-format-Ссылка").assertContentDescriptionEquals("2 материала")
+        compose.runOnIdle {
+            store.setDeleted("linked-before", true)
+            store.setDeleted("linked-after", true)
+        }
+        awaitFilterPreview(0)
+        compose.onNodeWithTag("filter-format-empty").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, store.restoreDeleted(setOf("linked-after"))) }
+        awaitFilterPreview(1)
+        filterBodyItem("filter-format-Ссылка").assertContentDescriptionEquals("1 материал")
+        compose.runOnIdle {
+            store.edit("linked-after") { it.put("webPublication", JSONObject().put("readableText", "Текст публикации")) }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("filter-format-Статья").fetchSemanticsNodes().isNotEmpty() }
+        awaitFilterPreview(1)
+        filterBodyItem("filter-format-Статья").assertContentDescriptionEquals("1 материал")
+        compose.onNodeWithTag("filter-format-Ссылка").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
+        selectTopic(textTopic)
+        compose.onNodeWithContentDescription("Фильтры").performClick()
+        awaitFilterPreview(1)
+        filterBodyItem("filter-format-${requireNotNull(store.find(text)).filterFormat()}").assertContentDescriptionEquals("1 материал")
+        compose.onNodeWithTag("filter-format-Статья").assertDoesNotExist()
+    }
+
+    @Test fun filtersExpandCalendarAndOfferDistinctReelsAndVideoFormats() {
+        start()
+        compose.onNodeWithContentDescription("Вид каталога: Авторежим").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Фильтры").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("filter-other-formats").fetchSemanticsNodes().isNotEmpty() }
+        filterBodyItem("filter-other-formats").performClick()
+        filterBodyItem("filter-format-Reels").assertIsOff()
+        filterBodyItem("filter-format-Видео").assertIsOff()
+        filterBodyItem("filter-format-Текст").assertIsDisplayed().assertIsOff()
+        compose.onNodeWithTag("filter-tab-Period").performClick()
         compose.onNodeWithTag("filter-period-toggle").performScrollTo().performClick()
         val calendar = compose.onNodeWithTag("inline-filter-calendar")
-        calendar.performScrollTo()
         compose.onNodeWithContentDescription("Предыдущий месяц").performScrollTo().performClick()
         calendar.assertExists()
         compose.onNodeWithTag("filter-period-toggle").performScrollTo().performClick()
         calendar.assertDoesNotExist()
-        compose.onNodeWithText("Reels").performScrollTo().performClick()
-        compose.onNodeWithText("Показать 0").assertIsDisplayed()
+        compose.onNodeWithTag("filter-tab-Format").performClick()
+        filterBodyItem("filter-format-Reels").performClick().assertIsOn()
+        awaitFilterPreview(0)
     }
 
     @Test fun catalogQuickEditSavesTitleAndMovesTheMaterialWithoutLosingOtherFields() {
@@ -511,37 +576,35 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("topics-row-0").performScrollToNode(hasTestTag("topic-tile-Без темы"))
         compose.onNodeWithTag("topic-cover-inbox", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithTag("filter-own-tag-rail").performScrollTo()
-            .performScrollToNode(hasTestTag("inline-tag-Ручная метка"))
-        compose.onNodeWithTag("inline-tag-Ручная метка").assertIsDisplayed()
-        compose.onNodeWithTag("inline-tag-Автоматическая метка").assertDoesNotExist()
-        compose.onNodeWithTag("filter-more-tags").performScrollTo().performClick()
-        val autoTag = compose.onNodeWithTag("inline-tag-Автоматическая метка").performScrollTo()
-        autoTag.performSemanticsAction(SemanticsActions.OnClick)
-        autoTag.assertIsSelected()
-        compose.onNodeWithTag("inline-tag-Скрытая метка").assertDoesNotExist()
-        compose.onNodeWithText("Показать 1").assertIsDisplayed()
+        compose.onNodeWithTag("filter-tab-Tags").performClick()
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("filter-tag-Ручная метка").fetchSemanticsNodes().isNotEmpty()
+        }
+        filterBodyItem("filter-tag-Ручная метка").assertIsDisplayed().performClick().assertIsSelected()
+        compose.onNodeWithTag("filter-tag-Автоматическая метка").assertDoesNotExist()
+        compose.onNodeWithTag("filter-tag-Скрытая метка").assertDoesNotExist()
+        awaitFilterPreview(1)
     }
 
-    @Test fun materialSortingHasTwoVisibleChoicesAndOrdersBySavedDate() {
+    @Test fun materialSortingShowsFourChoicesAndOrdersBySavedDate() {
         start()
         compose.onNodeWithContentDescription("Фильтры").performClick()
         compose.onNodeWithText("Вид каталога").assertDoesNotExist()
         compose.onNodeWithText("Смотреть Reels").assertDoesNotExist()
-        compose.onNodeWithText("По названию").assertDoesNotExist()
-        val newest = compose.onNodeWithText("Новое")
-        val oldest = compose.onNodeWithText("Старое")
-        newest.performScrollTo().assertIsSelected()
-        oldest.assertIsDisplayed()
-        assertEquals(newest.getUnclippedBoundsInRoot().top, oldest.getUnclippedBoundsInRoot().top)
-        oldest.performClick().assertIsSelected()
-        compose.onNodeWithTag("material-filters").captureRoboImage("recovery-material-filters-075.png")
+        compose.onNodeWithTag("filter-tab-Sort").performClick()
+        val newest = filterBodyItem("filter-sort-$SortNewest").assertIsSelected()
+        filterBodyItem("filter-sort-$SortTitleAscending").assertIsNotSelected()
+        filterBodyItem("filter-sort-$SortTitleDescending").assertIsNotSelected()
+        filterBodyItem("filter-sort-$SortOldest").performClick().assertIsSelected()
+        newest.assertIsNotSelected()
+        compose.onNodeWithTag("material-filters").captureRoboImage("recovery-material-filters-sorting.png")
         compose.onNodeWithTag("apply-material-filters").performClick()
         val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
         val firstId = store.entries.value.filterNot { it.collectionOnly }.minBy(LibraryEntry::savedAt).id
         compose.onNodeWithTag("material-$firstId").assertIsDisplayed()
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        newest.performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("filter-tab-Sort").performClick()
+        filterBodyItem("filter-sort-$SortNewest").performClick().assertIsSelected()
     }
 
     @Test fun selectedTopicExposesSectionsAndGroupsMultiplePosts() {
@@ -556,7 +619,7 @@ class RecoveryRuntimeTest {
         compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
         compose.onNodeWithText("Поездки для теста").performClick()
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithText("Разделы").performScrollTo().performClick()
+        filterBodyItem("filter-sections").performClick()
         compose.onNodeWithText("Создать раздел").performClick()
         compose.onNodeWithText("Название раздела").performTextInput("Таиланд")
         val picker = hasAnyAncestor(hasTestTag("topic-section-materials"))
@@ -567,7 +630,7 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("apply-material-filters").performClick()
         compose.onNodeWithTag("catalog-count").assertTextEquals("2 материала")
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithText("Разделы").performScrollTo().performClick()
+        filterBodyItem("filter-sections").performClick()
         compose.onNodeWithText("Все разделы").onParent().onParent().captureRoboImage("recovery-topic-sections.png")
         compose.onNodeWithText("Все разделы").performClick()
         compose.onNodeWithTag("apply-material-filters").performClick()
@@ -905,8 +968,8 @@ class RecoveryRuntimeTest {
         controls.assertIsDisplayed()
         assertTrue(controls.getUnclippedBoundsInRoot().top < expandedTop)
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithTag("filter-more-tags").performScrollTo().performClick()
-        compose.onNodeWithTag("filter-more-tags").performScrollTo().performClick()
+        compose.onNodeWithTag("filter-tab-Tags").performClick()
+        filterBodyItem("filter-tag-search").performTextInput("Пример")
         compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
         compose.onNodeWithTag("material-sample-12").assertExists()
         grid.performScrollToIndex(0)
@@ -1081,7 +1144,7 @@ class RecoveryRuntimeTest {
     fun wideCatalogOpensAllLayoutsAndReelsFromItsToolbar() {
         start()
         val trigger = compose.onNodeWithTag("catalog-layout-trigger").assertIsDisplayed()
-        trigger.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+        trigger.assertHeightIsEqualTo(48.dp)
         (0..3).forEach {
             compose.onNodeWithTag("catalog-mode-$it").assertIsDisplayed()
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.RadioButton))
@@ -1091,8 +1154,8 @@ class RecoveryRuntimeTest {
         CatalogLayout.entries.forEach { layout ->
             compose.onNode(hasText(layout.label) and choices).performScrollTo().assertIsDisplayed()
         }
-        compose.onNode(hasText("Автоматически") and choices).performScrollTo().assertIsSelected()
-        compose.onNode(hasText("3 столбца") and choices).performScrollTo().performClick()
+        compose.onNode(hasText("Авторежим") and choices).performScrollTo().assertIsSelected()
+        compose.onNode(hasText("3 в ряд") and choices).performScrollTo().performClick()
         compose.onNodeWithTag("catalog-mode-3").assertIsSelected()
         trigger.performClick()
         compose.onNode(hasText("Reels") and choices).performScrollTo().performClick()
@@ -1100,8 +1163,8 @@ class RecoveryRuntimeTest {
         compose.onNodeWithContentDescription("Закрыть Reels").performClick()
         compose.onNodeWithTag("catalog-mode-3").assertIsSelected()
         trigger.performClick()
-        compose.onNode(hasText("Автоматически") and choices).performScrollTo().performClick()
-        trigger.assertContentDescriptionEquals("Вид каталога: Автоматически")
+        compose.onNode(hasText("Авторежим") and choices).performScrollTo().performClick()
+        trigger.assertContentDescriptionEquals("Вид каталога: Авторежим")
         compose.onRoot().captureRoboImage("recovery-catalog-wide-toolbar.png")
     }
 
@@ -1199,17 +1262,14 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("catalog-layout-trigger").performClick()
         compose.onNodeWithText("В строку").performClick()
         compose.onNodeWithContentDescription("Вид каталога: В строку").assertIsDisplayed()
-        val rowBounds = card.getUnclippedBoundsInRoot()
-        val rowCover = preview.getUnclippedBoundsInRoot()
-        assertEquals(catalogGoldenRowCoverWidth(rowBounds.right - rowBounds.left).value,
-            (rowCover.right - rowCover.left).value, 1f)
-        assertEquals((rowCover.right - rowCover.left).value / 2f, (rowCover.bottom - rowCover.top).value, 1f)
+        val square = preview.getUnclippedBoundsInRoot()
+        assertEquals(square.right - square.left, square.bottom - square.top)
         compose.onNodeWithTag("catalog-layout-trigger").performClick()
-        compose.onNodeWithText("2 столбца").performClick()
+        compose.onNodeWithText("2 в ряд").performClick()
         settledImages();compose.onRoot().captureRoboImage("recovery-catalog-two-columns.png")
-        chooseLayout("3 столбца");compose.waitForIdle();settledImages();compose.onRoot().captureRoboImage("recovery-catalog-three-columns.png")
+        chooseLayout("3 в ряд");compose.waitForIdle();settledImages();compose.onRoot().captureRoboImage("recovery-catalog-three-columns.png")
         chooseLayout("В строку");compose.waitForIdle();settledImages();compose.onRoot().captureRoboImage("recovery-catalog-rows.png")
-        chooseLayout("2 столбца")
+        chooseLayout("2 в ряд")
         compose.onNodeWithTag("material-${first.id}").performClick()
         compose.onNodeWithText("Материал").assertExists()
         val caption = first.web?.optJSONArray("readerBlocks")?.objects().orEmpty().take(3)
@@ -1223,7 +1283,7 @@ class RecoveryRuntimeTest {
 
     @Test fun catalogCoverIsMatchedInBothDirectionsAndKeepsTheVisibleRow() {
         start()
-        chooseLayout("2 столбца")
+        chooseLayout("2 в ряд")
         val id = "sample-12"
         val card = compose.onNodeWithTag("material-$id")
         compose.onNodeWithTag("material-grid").performScrollToKey("sample-10")
@@ -1292,7 +1352,7 @@ class RecoveryRuntimeTest {
         }
         compose.onNodeWithText("Показать в каталоге").performClick()
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithText("«$SYNTHETIC_READER_QUERY»").assertExists()
+        filterBodyItem("filter-scope").assertTextContains("«$SYNTHETIC_READER_QUERY»", substring = true)
         compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
         compose.waitUntil(10000) { compose.onNodeWithTag("catalog-count", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Text].any { it.text == "1 материал" } }
         compose.onAllNodesWithContentDescription("Поиск в библиотеке")[0].performClick()
@@ -1300,8 +1360,86 @@ class RecoveryRuntimeTest {
         compose.waitUntil(10000) { compose.onAllNodesWithText("Ничего не найдено").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Закрыть поиск").performClick()
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithText("«$SYNTHETIC_READER_QUERY»").assertExists()
+        filterBodyItem("filter-scope").assertTextContains("«$SYNTHETIC_READER_QUERY»", substring = true)
         compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
+    }
+
+    @Test fun projectSearchOpensOrdinaryResultsAndRestoresProjectOnBack() {
+        start()
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val article = store.entries.value.first { it.url.contains(SYNTHETIC_READER_HOST) }
+        val failed = store.saveUrl("https://example.com/failed-search-import")
+        store.edit(failed) { it.put("state", "FAILED").put("title", "Необработанный карандаш") }
+
+        compose.onNodeWithTag("catalog-mode-0").performClick()
+        compose.onNodeWithTag("catalog-mode-project").performClick().assertIsSelected()
+        compose.onNodeWithContentDescription("Поиск в библиотеке").performClick()
+        val search = compose.onNodeWithTag("library-search")
+        search.performTextInput("Необработанный карандаш")
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("search-hit-$failed").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Показать в каталоге").assertDoesNotExist()
+        search.performTextReplacement(SYNTHETIC_READER_QUERY)
+        val apply = compose.onNodeWithText("Показать в каталоге")
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Показать в каталоге").fetchSemanticsNodes().isNotEmpty() }
+        apply.performClick()
+        compose.onNodeWithTag("catalog-mode-0").assertIsSelected()
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("material-${article.id}").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("project-material-$failed").assertDoesNotExist()
+        compose.onNodeWithTag("catalog-mode-3").performClick().assertIsSelected()
+        compose.onNodeWithTag("catalog-back-to-search").performClick()
+        search.assertTextContains(SYNTHETIC_READER_QUERY)
+        compose.onNodeWithContentDescription("Закрыть поиск").performClick()
+        compose.onNodeWithTag("catalog-mode-project").assertIsSelected()
+        compose.onNodeWithTag("project-material-$failed").assertExists()
+        compose.onNodeWithContentDescription("Коллекции").performClick()
+        compose.onNodeWithText("Избранное").performClick()
+        compose.onNodeWithTag("catalog-mode-3").assertIsSelected()
+    }
+
+    @Test fun projectKeepsOrdinaryFiltersAndFavoritesOpensInTheOrdinaryCatalog() {
+        start()
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val article = store.entries.value.first { it.url.contains(SYNTHETIC_READER_HOST) }
+        store.edit(article.id) { it.put("favorite", true) }
+        val failed = store.saveUrl("https://example.com/project-filter-import")
+        store.edit(failed) { it.put("state", "FAILED") }
+        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
+        compose.onNodeWithTag("catalog-source-Telegram").performClick()
+        compose.onNodeWithTag("catalog-mode-project").performClick()
+        compose.onNodeWithTag("project-material-$failed").assertExists()
+        compose.onNodeWithTag("catalog-mode-auto").performClick()
+        compose.onNodeWithTag("catalog-source-Telegram").assertIsSelected()
+        compose.onNodeWithTag("catalog-mode-project").performClick()
+        compose.onNodeWithContentDescription("Коллекции").performClick()
+        compose.onNodeWithText("Избранное").performClick()
+        compose.onNodeWithTag("catalog-mode-auto").assertIsSelected()
+        compose.onNodeWithTag("catalog-scope").assertTextEquals("Избранное")
+        compose.onNodeWithTag("material-${article.id}").assertExists()
+    }
+
+    @Test fun projectSearchThenImportReturnsToTheOrdinaryCatalog() {
+        start()
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        compose.onNodeWithTag("catalog-mode-0").performClick()
+        compose.onNodeWithTag("catalog-mode-project").performClick()
+        compose.onNodeWithContentDescription("Поиск в библиотеке").performClick()
+        compose.onNodeWithTag("library-search").performTextInput(SYNTHETIC_READER_QUERY)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Показать в каталоге").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Показать в каталоге").performClick()
+        compose.onNodeWithContentDescription("Добавить").performClick()
+        compose.onNodeWithTag("paste-link").performClick()
+        val url = "https://offline.invalid/project-search-save"
+        compose.onNodeWithTag("import-url").performTextReplacement(url)
+        compose.onNodeWithText("Сохранить").performClick()
+        compose.waitUntil(10_000) { store.entries.value.any { it.url == url } }
+        compose.onNodeWithTag("catalog-mode-0").assertIsSelected()
+        compose.onNodeWithTag("catalog-back-to-search").assertDoesNotExist()
     }
 
     @Test fun favoriteIsReachableFromCollectionsAfterMarking() {
@@ -1318,7 +1456,7 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("Избранное").performClick()
         compose.onNodeWithTag("catalog-scope").assertTextEquals("Избранное")
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNode(hasText("Избранное") and hasAnyAncestor(hasTestTag("material-filters"))).assertExists()
+        filterBodyItem("filter-scope").assertTextContains("Избранное", substring = true)
         compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
         compose.onNodeWithTag("material-${entry.id}").assertIsDisplayed()
     }
@@ -1346,6 +1484,54 @@ class RecoveryRuntimeTest {
         assertEquals(5, entry.tags.size)
     }
 
+    @Test fun tagFiltersAndCountsCannotLeakBetweenLibraryProfiles() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val projects = LibraryProjectSettings(context)
+        val work = projects.create("Рабочая медиатека")
+        val home = LibraryStore.get(context)
+        val remote = LibraryStore.get(context, work.id)
+
+        fun add(store: LibraryStore, id: String, tag: String) {
+            store.upsert(LibraryEntry(JSONObject().put("id", id).put("state", "READY").put("title", id)
+                .put("originalText", "Нейтральный локальный пример").put("tags", JSONArray(listOf(tag)))))
+        }
+        add(home, "home-one", "Домашняя метка")
+        add(home, "home-two", "Домашняя метка")
+        add(remote, "work-one", "Рабочая метка")
+        compose.setContent { RecoveryApp() }
+
+        fun waitForMaterial(id: String) {
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("material-$id").fetchSemanticsNodes().isNotEmpty() }
+        }
+
+        fun openTags() {
+            compose.onNodeWithContentDescription("Фильтры").performClick()
+            compose.onNodeWithTag("filter-tab-Tags").performClick()
+        }
+
+        waitForMaterial("home-one")
+        openTags()
+        awaitFilterPreview(2)
+        filterBodyItem("filter-tag-Домашняя метка").performClick().assertIsSelected()
+        compose.onNodeWithTag("filter-tag-Рабочая метка").assertDoesNotExist()
+        compose.onNodeWithTag("apply-material-filters").performClick()
+        openSettings()
+        compose.onNodeWithText(work.name).performClick()
+        waitForMaterial("work-one")
+        openTags()
+        awaitFilterPreview(1)
+        compose.onNodeWithTag("filter-tag-Домашняя метка").assertDoesNotExist()
+        filterBodyItem("filter-tag-Рабочая метка").assertIsNotSelected().performClick().assertIsSelected()
+        compose.onNodeWithTag("apply-material-filters").performClick()
+        openSettings()
+        compose.onNodeWithText("Дом").performClick()
+        waitForMaterial("home-one")
+        openTags()
+        awaitFilterPreview(2)
+        filterBodyItem("filter-tag-Домашняя метка").assertIsDisplayed()
+        compose.onNodeWithTag("filter-tag-Рабочая метка").assertDoesNotExist()
+    }
+
     @Test fun sourceFilterSurvivesDetailAndTagsSheetOpens() {
         start()
         compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
@@ -1357,27 +1543,22 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("active-filter-count", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithContentDescription("Фильтры").performClick()
         compose.onNodeWithTag("material-filters").captureRoboImage("recovery-filters-open.png")
-        compose.onNodeWithTag("filter-more-tags").performScrollTo().performClick()
-        compose.onNodeWithText("Найти тег").assertExists()
-        compose.onNodeWithTag("tag-filter-sheet").performScrollTo().captureRoboImage("recovery-tags-sheet.png")
-        compose.onNodeWithContentDescription("Найти тег").performTextInput("Пример")
-        compose.onNodeWithTag("inline-tag-Пример").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Управление тегами").performScrollTo().performClick()
-        compose.onNodeWithTag("tag-manager").assertExists()
-        System.getProperty("kh.import.captureDir")?.let { dir ->
-            compose.onRoot().captureRoboImage(java.io.File(dir, "Tags-manager.png").absolutePath)
-        }
-        compose.onNodeWithContentDescription("Закрыть управление тегами").performClick()
-        compose.onNodeWithTag("inline-tag-Пример").assertIsSelected()
-        compose.onNodeWithTag("filter-more-tags").performScrollTo().performClick()
-        compose.onNodeWithText("Видео").performScrollTo().performClick()
-        compose.onNodeWithText("Показать 0").assertIsDisplayed()
+        compose.onNodeWithTag("filter-tab-Tags").performClick()
+        filterBodyItem("filter-tag-search").performTextInput("Пример")
+        awaitFilterPreview(2)
+        filterBodyItem("filter-tag-Пример").performClick().assertIsSelected()
+        compose.onNodeWithTag("material-filters").captureRoboImage("recovery-tags-filter.png")
+        compose.onNodeWithTag("filter-tab-Format").performClick()
+        filterBodyItem("filter-other-formats").performClick()
+        filterBodyItem("filter-format-Видео").performClick().assertIsOn()
+        awaitFilterPreview(0)
         compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
         compose.onNodeWithTag("material-filters").assertDoesNotExist()
         compose.onNodeWithTag("catalog-count", useUnmergedTree = true).assertTextEquals("2 материала")
         compose.onNodeWithContentDescription("Фильтры").performClick()
-        compose.onNodeWithText("Показать 2").assertIsDisplayed()
-        compose.onNodeWithText("Видео").performScrollTo().performClick()
+        awaitFilterPreview(2)
+        filterBodyItem("filter-other-formats").performClick()
+        filterBodyItem("filter-format-Видео").performClick().assertIsOn()
         compose.onNodeWithTag("apply-material-filters").performClick()
         compose.onNodeWithTag("catalog-count", useUnmergedTree = true).assertTextEquals("0 материалов")
     }
@@ -1411,13 +1592,13 @@ class RecoveryLargeFontTest {
         val layouts = compose.onNodeWithTag("catalog-layout-trigger").assertIsDisplayed()
         layouts.performClick()
         compose.onNodeWithText("При крупном шрифте материалы показаны в один столбец.").assertIsDisplayed()
-        compose.onNodeWithText("3 столбца").performScrollTo().performClick()
+        compose.onNodeWithText("3 в ряд").performScrollTo().performClick()
         layouts.assertContentDescriptionEquals("Вид каталога: один столбец при крупном шрифте")
         layouts.performClick()
-        compose.onNodeWithText("3 столбца").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("3 в ряд").performScrollTo().assertIsSelected()
         compose.onNodeWithContentDescription("Закрыть вид каталога").performClick()
         compose.runOnIdle { scale.value = 1f }
-        layouts.assertContentDescriptionEquals("Вид каталога: 3 столбца")
+        layouts.assertContentDescriptionEquals("Вид каталога: 3 в ряд")
     }
 
     @Test fun primaryScreensKeepTheirContentInsideHorizontalPhoneBounds() {

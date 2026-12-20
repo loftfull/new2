@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -20,12 +22,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 private const val TagSuggestionsPage = 12
 private const val MaxTagLength = 80
@@ -138,14 +143,22 @@ internal fun TagChip(
     removeLabel: String = "Удалить тег",
     rename: Boolean = false,
     trailingGlyph: String = "close",
+    count: Int? = null,
+    fitLabel: Boolean = false,
 ) {
     val shape = RoundedCornerShape(HubDimensions.FieldRadius)
     val ink = if (picked) HubPalette.Accent else HubPalette.Ink
     val fill = if (picked) HubPalette.AccentSoft else HubPalette.Surface
     val border = if (picked) HubPalette.Accent else HubPalette.Border
+    val fitText = fitLabel || count != null
     Box(modifier.widthIn(max = 238.dp).sizeIn(minWidth = HubDimensions.TouchTarget, minHeight = HubDimensions.TouchTarget)
         .then(if (onClick != null && onRemove == null) Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
-            .semantics { selected = picked } else Modifier),
+            .semantics { selected = picked } else Modifier)
+        .then(if (fitText) Modifier.semantics {
+            contentDescription = tag
+            selected = picked
+            if (count != null) stateDescription = materialCount(count)
+        } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.matchParentSize().padding(vertical = 7.dp).background(fill, shape).border(1.dp, border, shape))
@@ -164,8 +177,20 @@ internal fun TagChip(
                     else Modifier).padding(start = if (picked) 4.dp else 9.dp, end = if (onRemove == null) 9.dp else 0.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(tag, style = HubType.Metadata, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = if (picked && onClick == null) Modifier.semantics { stateDescription = "Выбран" } else Modifier)
+                if (fitText) {
+                    BasicText(tag, Modifier.clearAndSetSemantics {}, style = HubType.Metadata.copy(color = ink),
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = HubType.Metadata.fontSize,
+                            stepSize = .5.sp))
+                } else {
+                    Text(tag, style = HubType.Metadata, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = if (picked && onClick == null) Modifier.semantics { stateDescription = "Выбран" } else Modifier)
+                }
+            }
+            if (count != null) {
+                Text(count.toString(), Modifier.padding(start = 2.dp, end = 9.dp).clearAndSetSemantics {},
+                    color = if (picked) ink else HubPalette.Muted,
+                    style = HubType.Metadata.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
             }
             if (onRemove != null) {
                 Box(

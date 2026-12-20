@@ -36,8 +36,8 @@ android {
         applicationId = "com.inspira.app.recovery"
         minSdk = 26
         targetSdk = 37
-        versionCode = 111
-        versionName = "0.93.3-recovery"
+        versionCode = 123
+        versionName = "0.97.0-recovery"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (providers.gradleProperty("recoveryArmOnly").orNull == "true") {
             ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a")

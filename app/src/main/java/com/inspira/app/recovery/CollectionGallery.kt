@@ -51,10 +51,6 @@ internal enum class CollectionView(val label: String, val icon: String) {
     Wall("Мозаика", "grid2"), Cards("Карточки", "stack"), List("Список", "list"),
 }
 
-private enum class CollectionSort(val label: String) {
-    Recent("Сначала новое"), Oldest("Сначала старое"), Title("По названию"),
-}
-
 internal fun collectionMaterials(entries: List<LibraryEntry>, content: CollectionGalleryContent,
     filter: CollectionMediaFilter): List<LibraryEntry> {
     val matching = when (filter) {
@@ -187,42 +183,65 @@ internal fun CollectionGallery(
     onCreateChild: () -> Unit = {},
     onCollectionActions: (String) -> Unit = {},
     onAnalyze: (() -> Unit)? = null,
+    tagAliases: TagAliases = TagAliases(),
 ) {
     var view by rememberSaveable { mutableStateOf(CollectionView.Wall) }
-    var sort by rememberSaveable { mutableStateOf(CollectionSort.Recent) }
     var showOptions by rememberSaveable { mutableStateOf(false) }
+    var showFilters by rememberSaveable { mutableStateOf(false) }
+    var appliedFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
+    var draftFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
+    val filters = remember(appliedFilters, tagAliases) { appliedFilters.normalized(tagAliases) }
+    val filterDate = rememberFilterDate()
     val scopeEntries = remember(folders, entries, children, collectionsByParent, materialById) {
         if (folders) entries else combinedCollectionEntries(entries, children, collectionsByParent, materialById)
     }
-    val ordered = remember(scopeEntries, sort) { when (sort) {
-        CollectionSort.Recent -> scopeEntries.sortedByDescending(LibraryEntry::savedAt)
-        CollectionSort.Oldest -> scopeEntries.sortedBy(LibraryEntry::savedAt)
-        CollectionSort.Title -> {
-            val collator = java.text.Collator.getInstance(java.util.Locale.forLanguageTag("ru"))
-            scopeEntries.sortedWith { left, right -> collator.compare(left.readerTitle, right.readerTitle) }
-        }
-    } }
     val wall = view == CollectionView.Wall
-    val content by key(ordered, folders, wall, store) {
+    val content by key(scopeEntries, store) {
         produceState<CollectionGalleryContent?>(null) {
-            value = withContext(Dispatchers.IO) { collectionGalleryContent(ordered, store, acrossFolders = wall && !folders) }
+            value = withContext(Dispatchers.IO) { collectionGalleryContent(scopeEntries, store, acrossFolders = false) }
         }
     }
     val current = content
-    val shownMedia = remember(current, filter) { current?.tiles.orEmpty().filter(filter::matches) }
-    val shownText = remember(current, filter, shownMedia) {
+    val filterEntries = remember(scopeEntries, current, filter) {
+        current?.let { collectionMaterials(scopeEntries, it, filter) }.orEmpty()
+    }
+    val filtered = filters.conditionCount > 0
+    val engine = if ((filtered || showFilters) && current != null) rememberFilterQueryEngine(filterEntries, tagAliases) else null
+    val appliedEngine = engine.takeIf { filtered }
+    val sortDate = filterDate.takeIf { filters.hasPeriod }
+    val buildResults = {
+        val matching = appliedEngine?.matching(filters, filterDate.zone, filterDate.today) ?: filterEntries
+        filters.ordered(matching)
+    }
+    val sorted = when {
+        filtered && appliedEngine == null -> null
+        filterEntries.size < 400 -> remember(filterEntries, filters, sortDate, appliedEngine, calculation = buildResults)
+        else -> key(filterEntries, filters, sortDate, appliedEngine) {
+            produceState<List<LibraryEntry>?>(null) {
+                value = withContext(Dispatchers.Default) { buildResults() }
+            }.value
+        }
+    }
+    val shownMaterials = sorted.orEmpty()
+    val shownMedia = remember(current, shownMaterials, filter, filtered, folders) {
+        val byEntry = current?.tiles.orEmpty().filter(filter::matches).groupBy { it.entry.id }
+        val tiles = shownMaterials.flatMap { byEntry[it.id].orEmpty() }
+        // In the unfiltered flat wall, one visual can stand for multiple linked copies.
+        // Explicit filters show each matching material before any cross-material deduplication.
+        if (!folders && !filtered) tiles.distinctBy(CollectionMediaTile::file) else tiles
+    }
+    val shownText = remember(current, shownMaterials, filter, shownMedia) {
         when {
-            filter == CollectionMediaFilter.Other -> current?.otherMaterials.orEmpty()
-            filter == CollectionMediaFilter.Articles -> current?.otherMaterials.orEmpty().filter { it.format == "Статья" }
+            filter == CollectionMediaFilter.Other || filter == CollectionMediaFilter.Articles -> shownMaterials
             filter == CollectionMediaFilter.All -> {
                 val mediaEntryIds = shownMedia.mapTo(hashSetOf()) { it.entry.id }
-                current?.otherMaterials.orEmpty().filterNot { it.id in mediaEntryIds }
+                val textEntryIds = current?.otherMaterials.orEmpty().mapTo(hashSetOf(), LibraryEntry::id)
+                shownMaterials.filter { it.id in textEntryIds && it.id !in mediaEntryIds }
             }
             else -> emptyList()
         }
     }
-    val showChildFolders = folders && filter == CollectionMediaFilter.All
-    val shownMaterials = remember(ordered, current, filter) { current?.let { collectionMaterials(ordered, it, filter) }.orEmpty() }
+    val showChildFolders = folders && filter == CollectionMediaFilter.All && !filtered
     val ids = remember(shownMedia, shownText) {
         (shownMedia.map { it.entry.id } + shownText.map(LibraryEntry::id)).distinct()
     }
@@ -230,11 +249,12 @@ internal fun CollectionGallery(
     val framingTile = current?.tiles?.firstOrNull { tile ->
         tile.entry.id == framingTarget?.entryId && tile.asset.text("id") == framingTarget?.attachmentId
     }
-    val gridState = key(folders, filter, sort) { rememberLazyStaggeredGridState() }
-    val cardsState = key(folders, filter, view, sort) { rememberLazyGridState() }
+    val gridState = key(folders, filter, filters) { rememberLazyStaggeredGridState() }
+    val cardsState = key(folders, filter, view, filters) { rememberLazyGridState() }
     val singleColumn = LocalDensity.current.fontScale >= 1.5f
     val empty = when {
         error != null -> error
+        filtered -> "Нет материалов по выбранным фильтрам"
         filter == CollectionMediaFilter.Photos -> "Здесь пока нет фото"
         filter == CollectionMediaFilter.Videos -> "Здесь пока нет видео"
         filter == CollectionMediaFilter.Other -> "Здесь пока нет других материалов"
@@ -243,8 +263,13 @@ internal fun CollectionGallery(
         else -> "В коллекции пока нет материалов"
     }
     Column(Modifier.fillMaxSize().background(HubPalette.Background).testTag("collection-gallery")) {
+        val visibleCount = if (sorted == null || current == null) null else shownMaterials.size
         HubPageHeader(name, Modifier.padding(horizontal = 6.dp), back = onBack, backLabel = "К коллекциям",
-            supporting = scopeEntries.size.takeIf { it > 0 }?.let(::materialCount)) {
+            supporting = visibleCount?.takeIf { it > 0 || filtered }?.let(::materialCount)) {
+            HubIcon("tune", "Фильтры коллекции", { draftFilters = filters; showFilters = true },
+                selected = filters.hasOptions, enabled = !loading && current != null && error == null,
+                accessibilityState = filters.conditionCount.takeIf { it > 0 }?.let { "Выбрано: $it" },
+                badgeCount = filters.conditionCount)
             HubIcon(view.icon, "Вид и сортировка коллекции", { showOptions = true }, accessibilityState = view.label)
             HubIcon("add", "Создать вложенную коллекцию", onCreateChild)
         }
@@ -270,7 +295,7 @@ internal fun CollectionGallery(
         }
         if (error != null) {
             HubScreenState("info", error, Modifier.padding(HubDimensions.PagePadding), error = true)
-        } else if (loading || current == null) {
+        } else if (loading || current == null || sorted == null) {
             HubLoadingState("Открываем коллекцию", Modifier.padding(HubDimensions.PagePadding))
         } else if (wall) LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(if (singleColumn) 1 else 2),
@@ -397,13 +422,24 @@ internal fun CollectionGallery(
                 }
                 Text("Сортировка", Modifier.padding(top = HubDimensions.ItemGap), style = HubType.CardTitle)
                 Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    CollectionSort.entries.forEach { option ->
-                        HubSelectionRow(option.label, option == sort, onClick = { sort = option; showOptions = false })
+                    filterSortOptions.forEach { option ->
+                        HubSelectionRow(option, option == filters.sort,
+                            onClick = { appliedFilters = filters.copy(sort = option); showOptions = false })
                     }
                 }
                 Spacer(Modifier.height(HubDimensions.ItemGap))
             }
         }
+    }
+    if (showFilters) {
+        val draft = remember(draftFilters, tagAliases) { draftFilters.normalized(tagAliases) }
+        val evaluation = rememberFilterEvaluation(engine, draft, filterDate)
+        val scope = if (folders) "Только эта папка" else "С вложенными папками"
+        val quickFilter = filter.takeUnless { it == CollectionMediaFilter.All }?.let { " · ${it.label}" }.orEmpty()
+        MaterialFiltersSheet(draft, evaluation, tagAliases, onChange = { draftFilters = it },
+            onApply = { if (evaluation != null) { appliedFilters = draft; showFilters = false } },
+            onClose = { showFilters = false },
+            scopeLabel = "$name · $scope$quickFilter", today = filterDate.today)
     }
     if (framingTile != null) {
         ImageFramingSheet(framingTile.entry, framingTile.asset, framingTile.file, store,

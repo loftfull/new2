@@ -57,12 +57,16 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
             RecoverySheetHeader(when (page) {
                 "topic" -> "Тема по умолчанию"
                 "collection" -> "Коллекция по умолчанию"
+                "vk" -> "Импорт из VK"
+                "max" -> "Импорт из MAX"
                 else -> "Импорт материалов"
             }, if (page == null) "Закрыть настройки импорта" else "Назад к настройкам импорта", close)
             val pageScroll = if (page == null) settingsScroll else key(page) { rememberScrollState() }
             Column(Modifier.weight(1f, fill = false).verticalScroll(pageScroll).padding(vertical = HubDimensions.ItemGap),
                 verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
                 when (page) {
+                    "vk", "max" -> SocialImportConnectionSettings(projectId,
+                        if (page == "vk") SocialImportProvider.VK else SocialImportProvider.MAX)
                     "topic" -> {
                         HubSearchField(query, { query = it.take(100) }, "Поиск темы")
                         if (query.isBlank()) {
@@ -114,6 +118,8 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
                         ImportActionRow("stack", "Коллекция по умолчанию", collectionLabel) { changeDestination("collection") }
                         ImportPreference("Загрузка через нетарифицируемые сети", "Получать медиа из интернета через Wi-Fi или другую сеть без учёта трафика.",
                             policy.unmeteredOnly) { update(policy.copy(unmeteredOnly = it)) }
+                        ImportActionRow("link", "Импорт из VK", "Подключить VK API") { changeDestination("vk") }
+                        ImportActionRow("link", "Импорт из MAX", "Подключить бота MAX") { changeDestination("max") }
                         Text("Ссылки сохраняются офлайн. AI-запрос выполняется по отдельному подтверждению.",
                             style = HubType.Body, color = HubPalette.Muted)
                     }

@@ -23,5 +23,7 @@ private fun externalMediaUrl(url: String): String? {
     if (uri.scheme?.lowercase() !in setOf("https", "http") || uri.userInfo != null ||
         uri.port !in setOf(-1, 80, 443)) return null
     instagramPostIdentity(url)?.let { (route, code) -> return "https://www.instagram.com/$route/$code/" }
+    vkWallPost(url)?.let { return vkPostUrl(it) }
+    publicVkVideoUrl(url)?.let { return it }
     return youtubeVideoId(url)?.let { "https://www.youtube.com/watch?v=$it" }
 }

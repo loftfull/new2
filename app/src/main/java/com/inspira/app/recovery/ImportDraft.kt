@@ -119,9 +119,12 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
     }
     if (unsupportedInstagramLink(url)) return null
     val identity = instagramPostIdentity(url)
+    if (maxMessagePath(url) != null) return null
+    val vkPost = vkWallPost(url)
     val current = xPostId(url)?.let { fetchXPost(it) {}?.page } ?: runCatching {
         val (bytes, mime, resolved) = PublicHttp.fetch(url, 1_500_000) { candidate ->
-            identity == null || instagramPostIdentity(candidate)?.second == identity.second
+            (identity == null || instagramPostIdentity(candidate)?.second == identity.second || isInstagramAccessUrl(candidate)) &&
+                (vkPost == null || vkWallPost(candidate) == vkPost)
         }
         if (mime.startsWith("text/html", ignoreCase = true) || mime.startsWith("application/xhtml", ignoreCase = true)) {
             extractImportPreviewPage(bytes, mime, resolved, url)
@@ -129,7 +132,7 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
     }.getOrNull()
     val sparse = current == null || current.author.isBlank() || current.description.isBlank() ||
         current.instagramKind.isBlank() || current.blocks.length() < current.instagramExpectedAssets
-    val embed = if (identity != null && sparse) runCatching {
+    val embed = if (identity != null && sparse && current?.sourceNotice != INSTAGRAM_ACCESS_REQUIRED) runCatching {
         fetchInstagramEmbed(canonicalUrl(url), "embed/captioned/")
     }.getOrNull() else null
     return buildImportPreview(url, current, embed)?.let { preview ->
@@ -144,6 +147,7 @@ internal fun loadImportPreview(context: Context, url: String): ImportPreview? {
                 candidate.host == sourceHost || when (sourceName(url)) {
                     "Instagram" -> isInstagramMediaUrl(it)
                     "X" -> xPhotoUrl(it)
+                    "VK" -> vkPhotoUrl(it)
                     else -> false
                 }
             }
@@ -313,6 +317,14 @@ internal fun LibraryEntry.asImportPreview(store: LibraryStore): ImportPreview {
         originalCaption = caption,
         originalTitle = web?.text("title").orEmpty().ifBlank { snapshot?.text("title").orEmpty() },
     )
+}
+
+internal fun LibraryEntry.availableImportPreview(store: LibraryStore): ImportPreview? {
+    val preview = asImportPreview(store)
+    return preview.takeIf {
+        it.description.isNotBlank() || it.originalTitle.isNotBlank() || it.author.isNotBlank() ||
+            it.image?.isFile == true || content.any { asset -> store.localFile(asset)?.isFile == true }
+    }
 }
 
 internal data class ImportSuggestion(val title: String?, val topic: String?, val collections: Set<String>, val tags: List<String>)

@@ -36,6 +36,7 @@ internal fun RecoverySheet(
     containerColor: Color = HubPalette.Surface,
     sheetMaxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
     nestedPage: Any? = null,
+    scrimColor: Color = Color.Black.copy(alpha = .36f),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val locked = rememberUpdatedState(busy)
@@ -58,7 +59,7 @@ internal fun RecoverySheet(
         containerColor = containerColor,
         contentColor = HubPalette.Ink,
         shape = RoundedCornerShape(topStart = HubDimensions.SheetRadius, topEnd = HubDimensions.SheetRadius),
-        scrimColor = Color.Black.copy(alpha = .36f),
+        scrimColor = scrimColor,
         dragHandle = { RecoverySheetHandle(busy) },
         content = content,
     )

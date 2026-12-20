@@ -63,7 +63,7 @@ class CatalogGesturesDeviceTest {
         val compact = compose.onAllNodesWithTag("catalog-mode-0").fetchSemanticsNodes().isEmpty()
         if (compact) {
             compose.onNodeWithTag("catalog-layout-trigger").performClick()
-            compose.onNodeWithText("Лента").performClick()
+            compose.onNodeWithText("Обложка").performClick()
         } else compose.onNodeWithTag("catalog-mode-0").performClick()
         val grid = compose.onNodeWithTag("material-grid")
         val key = "catalog-gesture-12"

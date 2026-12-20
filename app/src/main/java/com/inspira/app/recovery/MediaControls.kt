@@ -197,8 +197,7 @@ internal fun VideoModeButton(expanded: Boolean, onClick: () -> Unit, modifier: M
         .clickable(role = Role.Button, onClick = onClick)
         .semantics { contentDescription = if (expanded) "Вернуть обычный вид" else "Развернуть видео" },
         contentAlignment = Alignment.Center) {
-        Box(Modifier.offset(x = 1.dp, y = 1.dp)) { Glyph(icon, Color.Black, 22.dp) }
-        Glyph(icon, Color.White, 22.dp)
+        MediaOverlayGlyph(icon, 22.dp)
     }
 }
 

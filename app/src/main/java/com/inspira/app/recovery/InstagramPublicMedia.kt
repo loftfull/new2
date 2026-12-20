@@ -22,9 +22,29 @@ internal data class InstagramAsset(val kind: String, val url: String, val altern
 
 private val embedContextJson = Regex(""""contextJSON"\s*:\s*("(?:[^"\\]++|\\.)*+")""")
 
+internal fun restrictedInstagramMedia(permalinkRoute: String = "") =
+    InstagramPublicMedia("", "", "", 0, emptyList(), permalinkRoute, restricted = true)
+
+internal fun isInstagramAccessUrl(url: String): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    return uri.host?.lowercase() in setOf("www.instagram.com", "instagram.com", "m.instagram.com") &&
+        uri.userInfo == null && uri.scheme == "https" && uri.port in setOf(-1, 443) &&
+        uri.path.orEmpty().let { it == "/accounts/login" || it.startsWith("/accounts/login/") || it.startsWith("/challenge/") }
+}
+
+internal fun instagramAccessNotice(document: Document, url: String): String {
+    if (isInstagramAccessUrl(url)) return INSTAGRAM_ACCESS_REQUIRED
+    if (document.selectFirst("meta[property=og:url], article") != null) return ""
+    val notice = document.body().text()
+    val explicitRestriction = listOf("This profile is private", "This account is private",
+        "Это закрытый профиль", "Это закрытый аккаунт").any { notice.contains(it, ignoreCase = true) }
+    return if (explicitRestriction) INSTAGRAM_ACCESS_REQUIRED else ""
+}
+
 internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String): InstagramPublicMedia? {
     val identity = instagramPostIdentity(requestedUrl) ?: return null
     val document = Jsoup.parse(html, url)
+    if (instagramAccessNotice(document, url).isNotEmpty()) return restrictedInstagramMedia()
     val embed = document.select(".Embed[data-permalink]").singleOrNull() ?: return null
     val permalink = instagramPostIdentity(embed.absUrl("data-permalink")) ?: return null
     if (permalink.second != identity.second) return null
@@ -67,7 +87,7 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
     val identityData = context.optJSONObject("context") ?: return null
     if (identityData.text("shortcode") != identity.second) return null
     if (identityData.optBoolean("copyright_blocked")) {
-        return InstagramPublicMedia("", "", "", 0, emptyList(), permalink.first, restricted = true)
+        return restrictedInstagramMedia(permalink.first)
     }
     val media = context.optJSONObject("gql_data")?.optJSONObject("shortcode_media") ?: return null
     if (media.text("shortcode") != identity.second || media.text("__typename") != type ||

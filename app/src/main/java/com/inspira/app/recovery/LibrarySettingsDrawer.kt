@@ -74,6 +74,7 @@ internal fun LibrarySettingsDrawer(
     onImportSettings: () -> Unit,
     onBackup: () -> Unit,
     onTrash: () -> Unit,
+    onTags: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(12.dp)
     ModalDrawerSheet(
@@ -132,6 +133,7 @@ internal fun LibrarySettingsDrawer(
                 SettingsGroup("Данные профиля") {
                     SettingsRow("download", "Импорт материалов", onClick = onImportSettings)
                     SettingsRow("history", "История загрузок", onClick = onHistory)
+                    if (onTags != null) SettingsRow("tag", "Управление тегами", onClick = onTags)
                     SettingsRow("download", "Резервная копия и перенос", onClick = onBackup)
                     SettingsRow("trash", "Корзина", onClick = onTrash)
                 }

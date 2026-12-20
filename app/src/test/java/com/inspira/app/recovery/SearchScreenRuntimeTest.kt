@@ -75,6 +75,7 @@ class SearchScreenRuntimeTest {
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty()
             }
+            compose.onNodeWithTag("catalog-mode-project").performClick().assertIsSelected()
             compose.onNodeWithContentDescription("Поиск в библиотеке").performClick()
             compose.onNodeWithTag("library-search").performTextInput("дизайн")
             val topicHit = compose.onNodeWithTag("search-destination-Topic-Дизайн")
@@ -129,6 +130,7 @@ class SearchScreenRuntimeTest {
             compose.waitUntil(10_000) { compose.onAllNodes(farHit).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(farHit).assertIsDisplayed()
             compose.onNodeWithContentDescription("Закрыть поиск").performClick()
+            compose.onNodeWithTag("catalog-mode-project").assertIsSelected()
             compose.onNodeWithContentDescription("Прочее · темы").performClick()
             compose.onNode(hasText("Теги") and hasAnyAncestor(isPopup())).performClick()
             tagTab.assertIsSelected()

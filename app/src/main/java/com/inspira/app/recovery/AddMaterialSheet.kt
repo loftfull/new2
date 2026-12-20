@@ -129,7 +129,7 @@ internal fun AddMaterialSheet(
         val existing = withContext(Dispatchers.IO) { store.findImportLink(singleLink) }
         duplicate = existing
         if (existing != null) {
-            preview = withContext(Dispatchers.IO) { existing.asImportPreview(store) }
+            preview = withContext(Dispatchers.IO) { existing.availableImportPreview(store) }
         } else if (policy.preview) {
             delay(400)
             preview = withContext(Dispatchers.IO) {

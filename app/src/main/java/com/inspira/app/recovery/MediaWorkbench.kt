@@ -88,6 +88,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     onPlaybackEnd: ((JSONObject, VideoPlayback) -> Unit)? = null,
     animateCatalogCover: Boolean = false,
     viewportHeight: Dp? = null,
+    fullWidthVideo: Boolean = false,
 ) {
     if (assets.isEmpty()) return
     val initialPage = assets.indexOfFirst { it.text("id") == initialAssetId }.coerceAtLeast(0)
@@ -116,7 +117,9 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     val imageRatio = if (portrait != null) 4f / 5f else rememberPhotoRatio(representative, store.localFile(representative))
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val naturalHeight = detailMediaHeight(maxWidth, maxHeight, entry, representative, imageRatio)
+            val mainVideo = assets.singleOrNull()?.takeIf { fullWidthVideo && it.text("mimeType").startsWith("video/") }
+            val videoRatio = mainVideo?.let { rememberVideoDisplayRatio(it, store.playableLocalMedia(it)) }
+            val naturalHeight = videoRatio?.let { (maxWidth / it).coerceAtMost(maxHeight.dp) } ?: detailMediaHeight(maxWidth, maxHeight, entry, representative, imageRatio)
             val videoViewport = viewportHeight ?: this.maxHeight.takeIf { it.value.isFinite() }
             val height = if (representative.text("mimeType").startsWith("video/") && videoViewport != null) {
                 minOf(naturalHeight, videoViewport)
@@ -152,6 +155,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                             MediaPlayer(file, Modifier.fillMaxWidth(), playingAllowed = active && !pager.isScrollInProgress,
                                 inlinePictureHeight = minOf(height, videoViewport ?: height),
                                 inlineViewportHeight = videoViewport,
+                                fillInlineFrame = mainVideo != null,
                                 onZoom = { videoZoom = it },
                                 initialMs = (playbackPositions ?: videoPositions)[positionKey] ?: 0L,
                                 onPosition = {
@@ -168,7 +172,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                                 onPlaybackEnd = { onPlaybackEnd?.invoke(asset, it) },
                                 poster = posterFile, posterFraming = poster?.let(entry::imageFraming), description = entry.readerTitle,
                                 videoBackground = background, onBackground = selectBackground,
-                                expectedAspect = assetAspectRatio(asset),
+                                expectedAspect = videoRatio ?: assetAspectRatio(asset),
                                 onAdjustCover = if (poster != null && posterFile != null && onFrameImage != null) {
                                     { onFrameImage(poster, frameRatio) }
                                 } else null,
@@ -187,7 +191,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                                 },
                                 onClick = { if (video) onPlay(id) else onFull(asset, null) }), contentAlignment = Alignment.Center) {
                             LocalPicture(if (video) posterFile else file, entry.readerTitle,
-                                Modifier.fillMaxSize(), fit = true, target = 1440, videoFile = file.takeIf { video },
+                                Modifier.fillMaxSize(), fit = mainVideo == null, target = 1440, videoFile = file.takeIf { video },
                                 preferVideoFrame = video,
                                 catalogCover = catalogCoverKey(entry, asset).takeIf {
                                     animateCatalogCover && index == 0 && pager.settledPage == 0

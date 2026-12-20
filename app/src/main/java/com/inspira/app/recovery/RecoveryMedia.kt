@@ -134,6 +134,7 @@ internal fun rememberVideoPlaybackHistory(): MutableMap<String, VideoPlayback> =
     catalogCover: CoverMotionKey? = null, coverShape: Shape? = null,
     onPictureReady: ((android.graphics.Bitmap?) -> Unit)? = null,
     preferVideoFrame: Boolean = false,
+    fillFramingBounds: Boolean = false,
 ) {
     val context = LocalContext.current
     val motion = LocalCatalogCoverMotion.current?.takeIf { it.entryId == catalogCover?.entryId }
@@ -158,7 +159,8 @@ internal fun rememberVideoPlaybackHistory(): MutableMap<String, VideoPlayback> =
     else modifier
     if (picture != null && framing != null) {
         val composeBitmap = remember(picture) { picture.asImageBitmap() }
-        FramedImage(composeBitmap, description, framing, imageModifier, colorFilter, onFramingChange)
+        FramedImage(composeBitmap, description, framing, imageModifier, colorFilter, onFramingChange,
+            fillBounds = fillFramingBounds)
     } else if (picture != null) {
         Image(picture.asImageBitmap(), description.takeIf(String::isNotBlank), imageModifier,
             contentScale = contentScale, colorFilter = colorFilter)
@@ -188,14 +190,40 @@ private fun PicturePlaceholder(modifier: Modifier) {
     }
 }
 
+internal fun android.media.MediaMetadataRetriever.videoDisplaySize(): android.util.Size? {
+    val width = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
+    val height = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
+    if (width <= 0 || height <= 0) return null
+    val rotation = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+    return if (Math.floorMod(rotation, 180) == 90) android.util.Size(height, width) else android.util.Size(width, height)
+}
+
+internal fun readVideoDisplayRatio(file: File): Float? = runCatching {
+    val retriever = android.media.MediaMetadataRetriever()
+    try {
+        retriever.setDataSource(file.path)
+        retriever.videoDisplaySize()?.let { it.width.toFloat() / it.height }
+    } finally {
+        retriever.release()
+    }
+}.getOrNull()
+
+@Composable
+internal fun rememberVideoDisplayRatio(asset: JSONObject?, file: File?): Float? = key(file, asset) {
+    val metadata = assetAspectRatio(asset)
+    val ratio by produceState(metadata) {
+        value = withContext(Dispatchers.IO) { file?.let(::readVideoDisplayRatio) ?: metadata }
+    }
+    ratio
+}
+
 internal fun videoThumbnail(file: File, target: Int, timeUs: Long = 0): android.graphics.Bitmap? = runCatching {
     android.media.MediaMetadataRetriever().run {
         try {
             setDataSource(file.path)
-            val width = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val height = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            if (width <= 0 || height <= 0) null
-            else if (android.os.Build.VERSION.SDK_INT >= 27) {
+            val size = videoDisplaySize() ?: return@run null
+            val (width, height) = size.width to size.height
+            if (android.os.Build.VERSION.SDK_INT >= 27) {
                 val ratio = minOf(1f, target.toFloat() / maxOf(width, height))
                 val scaledWidth = (width * ratio).toInt().coerceAtLeast(1)
                 val scaledHeight = (height * ratio).toInt().coerceAtLeast(1)
@@ -305,6 +333,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
     onPlaybackReader: (((() -> VideoPlayback)?) -> Unit)? = null,
     inlinePictureHeight: Dp? = null,
     inlineViewportHeight: Dp? = null,
+    fillInlineFrame: Boolean = false,
     onPlaybackEnd: ((VideoPlayback) -> Unit)? = null,
     showCoverPlay: Boolean = false,
     resume: VideoPlayback? = null,
@@ -794,7 +823,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             val videoSize = if (frameAspect > 0 && maxHeight.value.isFinite()) {
                 Modifier.size(minOf(maxWidth, maxHeight * frameAspect), minOf(maxHeight, maxWidth / frameAspect))
             } else Modifier.fillMaxSize()
-            val fitScale = if (fillFrame && videoWidth > 0 && videoHeight > 0) {
+            val fitScale = if ((fillFrame || fillInlineFrame) && videoWidth > 0 && videoHeight > 0) {
                 maxOf(widthPx / videoWidth, heightPx / videoHeight)
             } else 1f
             val actualViewport = boundedVideoViewport(viewport.scale, viewport.x, viewport.y,
@@ -805,8 +834,9 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             }) {
                 PlayerSurface(player, Modifier.fillMaxSize(), SURFACE_TYPE_TEXTURE_VIEW)
                 if (!hasFrame || !seeking && !hasPlayed && !startPlaying && !isRestored && position == 0L) {
-                    LocalPicture(poster, description, Modifier.fillMaxSize(), fit = true, target = 1440, videoFile = file,
-                        framing = posterFraming, preferVideoFrame = true)
+                    val fill = fillFrame || fillInlineFrame
+                    LocalPicture(poster, description, Modifier.fillMaxSize(), fit = !fill, target = 1440, videoFile = file,
+                        framing = posterFraming, preferVideoFrame = true, fillFramingBounds = fill)
                 }
             }
             // Keep the tap running when the first decoded frame changes the aspect ratio

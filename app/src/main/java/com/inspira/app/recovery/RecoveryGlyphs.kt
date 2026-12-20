@@ -2,6 +2,8 @@ package com.inspira.app.recovery
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -23,6 +25,19 @@ internal fun Glyph(kind: String, color: Color = HubPalette.Ink, size: Dp = 20.dp
     )
 }
 
+@Composable
+internal fun MediaOverlayGlyph(kind: String, size: Dp) {
+    val edge = 0.8.dp
+    val outline = Color.Black.copy(alpha = 0.86f)
+    Box {
+        Box(Modifier.offset(x = -edge)) { Glyph(kind, outline, size) }
+        Box(Modifier.offset(x = edge)) { Glyph(kind, outline, size) }
+        Box(Modifier.offset(y = -edge)) { Glyph(kind, outline, size) }
+        Box(Modifier.offset(y = edge)) { Glyph(kind, outline, size) }
+        Glyph(kind, Color.White, size)
+    }
+}
+
 @DrawableRes
 internal fun glyphResource(kind: String, active: Boolean = false): Int = when (kind) {
     "add" -> R.drawable.ic_fluent_add_24_regular
@@ -31,6 +46,10 @@ internal fun glyphResource(kind: String, active: Boolean = false): Int = when (k
     "back" -> R.drawable.ic_fluent_chevron_left_24_regular
     "bookmark" -> if (active) R.drawable.ic_fluent_bookmark_24_filled else R.drawable.ic_fluent_bookmark_24_regular
     "calendar" -> R.drawable.ic_fluent_calendar_ltr_24_regular
+    "calendar-down" -> R.drawable.ic_filter_calendar_down
+    "calendar-up" -> R.drawable.ic_filter_calendar_up
+    "alphabet-down" -> R.drawable.ic_filter_alphabet_down
+    "alphabet-up" -> R.drawable.ic_filter_alphabet_up
     "check" -> R.drawable.ic_fluent_checkmark_24_regular
     "cinema" -> R.drawable.ic_fluent_movies_and_tv_24_regular
     "clipboard" -> R.drawable.ic_fluent_clipboard_paste_24_regular

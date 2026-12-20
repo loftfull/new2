@@ -1,20 +1,30 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.inspira.app.recovery
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,31 +37,56 @@ import java.io.File
 import java.util.UUID
 
 @Composable
-internal fun RecoveryNotes(entries: List<LibraryEntry>, store: LibraryStore, onSearch: () -> Unit,
-    onOpen: (String, String?) -> Unit) {
+internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry>, store: LibraryStore,
+    onSearch: () -> Unit, onOpen: (String, String?) -> Unit) {
     var newNote by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
-    val notes = remember(entries) {
-        entries.filter { it.savedInNotes || it.note.isNotBlank() }.sortedByDescending(LibraryEntry::savedAt)
+    var showingLinks by rememberSaveable { mutableStateOf(false) }
+    val notes = remember(entries, links) {
+        val linkIds = links.mapTo(hashSetOf(), LibraryEntry::id)
+        entries.filter { it.id !in linkIds && (it.savedInNotes || it.note.isNotBlank()) &&
+            it.catalogProjectReason() != "Пустая заметка" }
+            .sortedByDescending(LibraryEntry::savedAt)
     }
+    val sortedLinks = remember(links) { links.sortedByDescending(LibraryEntry::savedAt) }
+    val notesScroll = rememberLazyListState()
+    val linksScroll = rememberLazyListState()
     Column(Modifier.fillMaxSize().testTag("notes-screen")) {
         HubPageHeader("Заметки", Modifier.padding(horizontal = HubDimensions.PagePadding),
-            supporting = materialCount(notes.size)) {
+            supporting = materialCount(if (showingLinks) links.size else notes.size)) {
             HubIcon("search", "Поиск в библиотеке", onSearch)
-            HubIcon("add", "Новая заметка", { newNote = true })
+            HubIcon("add", "Новая заметка", { showingLinks = false; newNote = true })
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (notes.isEmpty()) item {
-                HubScreenState("edit", "Пока нет заметок", detail = "Добавьте текст или изображения. Фрагменты из материалов можно сохранить сюда.",
-                    action = "Новая заметка", onAction = { newNote = true })
-            }
-            items(notes, key = LibraryEntry::id) { entry ->
-                MaterialTile(entry, store, 1, feedView = entry.savedInNotes && entry.visualAttachments.isNotEmpty(),
-                    searchExcerpt = (entry.note.ifBlank { entry.readerBody }).takeIf(String::isNotBlank)
-                        ?.let { androidx.compose.ui.text.AnnotatedString(it.take(280)) },
-                    onOpenSlide = { attachment -> onOpen(entry.id, attachment) },
-                    editLabel = "Редактировать заметку", onEdit = { editingId = entry.id }) { onOpen(entry.id, null) }
+        PrimaryTabRow(selectedTabIndex = if (showingLinks) 1 else 0,
+            containerColor = HubPalette.Background, contentColor = HubPalette.Accent) {
+            Tab(selected = !showingLinks, onClick = { showingLinks = false }, modifier = Modifier.testTag("notes-text-tab"),
+                text = { Text("Заметки", style = HubType.Body) })
+            Tab(selected = showingLinks, onClick = { showingLinks = true }, modifier = Modifier.testTag("notes-links-tab"),
+                text = { Text("Ссылки", style = HubType.Body) })
+        }
+        key(showingLinks) {
+            LazyColumn(Modifier.weight(1f), state = if (showingLinks) linksScroll else notesScroll,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showingLinks) {
+                    if (sortedLinks.isEmpty()) item {
+                        HubScreenState("link", "Пока нет ссылок", detail = "Здесь появятся ссылки MAX и VK без загруженного содержимого.")
+                    }
+                    items(sortedLinks, key = LibraryEntry::id) { entry ->
+                        SavedLinkRow(entry) { onOpen(entry.id, null) }
+                    }
+                } else {
+                    if (notes.isEmpty()) item {
+                        HubScreenState("edit", "Пока нет заметок", detail = "Добавьте текст или изображения. Фрагменты из материалов можно сохранить сюда.",
+                            action = "Новая заметка", onAction = { newNote = true })
+                    }
+                    items(notes, key = LibraryEntry::id) { entry ->
+                        MaterialTile(entry, store, 1, feedView = entry.savedInNotes && entry.visualAttachments.isNotEmpty(),
+                            searchExcerpt = (entry.note.ifBlank { entry.readerBody }).takeIf(String::isNotBlank)
+                                ?.let { androidx.compose.ui.text.AnnotatedString(it.take(280)) },
+                            onOpenSlide = { attachment -> onOpen(entry.id, attachment) },
+                            editLabel = "Редактировать заметку", onEdit = { editingId = entry.id }) { onOpen(entry.id, null) }
+                    }
+                }
             }
         }
     }
@@ -62,7 +97,31 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, store: LibraryStore, onS
 }
 
 @Composable
-private fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, onClose: () -> Unit) {
+private fun SavedLinkRow(entry: LibraryEntry, onOpen: () -> Unit) {
+    val handler = LocalUriHandler.current
+    val isMax = maxMessagePath(entry.url) != null
+    val source = entry.catalogSourceName()
+    val title = catalogTitle(entry).takeUnless {
+        isMax && entry.json.text("recoveryTitleOrigin") !in setOf("user", "import-ai")
+    }.orEmpty().ifBlank { if (isMax) "Сообщение в MAX" else source }
+    Row(Modifier.fillMaxWidth().catalogGlass(HubDimensions.CardRadius, 1.dp, HubPalette.Surface)
+        .clickable(role = Role.Button, onClickLabel = "Открыть материал", onClick = onOpen)
+        .testTag("notes-link-${entry.id}").padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        SourceIcon(entry.catalogSourceKey(), Modifier.size(24.dp), originUrl = entry.url)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = HubType.CardTitle, color = HubPalette.Ink, maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
+            Text(entry.note.ifBlank { entry.url }, style = HubType.Metadata, color = HubPalette.Muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        HubIcon("link", if (isMax) "Открыть в MAX" else "Открыть источник",
+            { runCatching { handler.openUri(entry.url) }.onFailure { onOpen() } }, color = HubPalette.Accent)
+    }
+}
+
+@Composable
+internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authored = entry == null || entry.savedInNotes && entry.json.optBoolean("recoverySharedContent")

@@ -32,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
@@ -111,6 +112,7 @@ internal fun displayText(raw: String): String =
     }) }
     var menu by remember{mutableStateOf(false)};var confirmDelete by remember{mutableStateOf(false)};var versionEntry by remember{mutableStateOf<LibraryEntry?>(null)};var warning by remember{mutableStateOf<String?>(null)}
     var importSuggestionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var importDiagnosticId by rememberSaveable { mutableStateOf<String?>(null) }
     var linkedUrl by rememberSaveable { mutableStateOf<String?>(null) }
     val suggestedEntry = entries.firstOrNull { it.id == importSuggestionId }
     val suggestion = suggestedEntry?.backgroundAiSuggestion
@@ -235,12 +237,12 @@ internal fun displayText(raw: String): String =
         pendingOcrRevision = ocrRevision
     }
     fun openSourceUrl(url: String) {
-        val uri = Uri.parse(url)
-        if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) {
+        val address = sourceOpeningUrl(url)
+        if (address == null) {
             warning = "Ссылка на источник недоступна"
             return
         }
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))) }
             .onFailure { warning = "Не удалось открыть источник" }
     }
     fun shareSourceUrl(url: String) {
@@ -465,6 +467,11 @@ internal fun displayText(raw: String): String =
             val videoHidden = e.attachments.any { it.text("mimeType").startsWith("video/") && e.hidesMedia(it) }
             val sourcePlayback = onlineVideo && video == null && !videoHidden
             val isLoadingMedia = e.state in setOf("QUEUED", "PROCESSING")
+            val importIssue = remember(e.error, offlineMedia) {
+                importIssuePresentation(e.error.takeUnless {
+                    offlineMedia && it == "YouTube воспроизводит ролик в источнике."
+                }.orEmpty())
+            }
             fun openSource(url: String = e.url) = openSourceUrl(url)
             fun openMedia(id: String?, playback: VideoPlayback? = null) {
                 mediaAttachment = id
@@ -506,7 +513,7 @@ internal fun displayText(raw: String): String =
                         Text(listOfNotNull(format, e.topic.takeUnless { it == "Без темы" }, e.topicSection).joinToString(" · "),
                             style = HubType.Metadata, color = HubPalette.Muted)
                     }
-                    if (article || instagram || e.source == "X") {
+                    if (article || instagram || e.source in setOf("X", "VK", "MAX")) {
                         val author = e.web?.text("author").orEmpty()
                             .ifBlank { e.json.optJSONObject("publication")?.text("author").orEmpty() }
                             .ifBlank { e.json.optJSONObject("recoveryPreviewMetadata")?.text("author").orEmpty() }
@@ -569,6 +576,8 @@ internal fun displayText(raw: String): String =
                 }
             } else -1
             val hasInlineImage = inlineCoverIndex >= 0
+            val singleHeroVideo = !article && !sourcePlayback && heroAssets.singleOrNull()?.text("mimeType")
+                ?.startsWith("video/") == true
             @Composable
             fun Hero() {
                 if (!sourcePlayback && heroAssets.isNotEmpty()) {
@@ -588,7 +597,8 @@ internal fun displayText(raw: String): String =
                         onFrame = { asset, position -> capture(e, asset, position) },
                         onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
                         onRemove = { confirmMediaRemoval(e, it) }, initialAssetId = requested, onFrameImage = ::frameImage,
-                        animateCatalogCover = pager.settledPage == page, viewportHeight = playerViewportHeight)
+                        animateCatalogCover = pager.settledPage == page, viewportHeight = playerViewportHeight,
+                        fullWidthVideo = singleHeroVideo)
                     return
                 }
                 val corners = RoundedCornerShape(12.dp)
@@ -644,7 +654,16 @@ internal fun displayText(raw: String): String =
                 contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!article && (heroAssets.isNotEmpty() || file != null || heroVideo != null)) item { Hero() }
+                if (!article && (heroAssets.isNotEmpty() || file != null || heroVideo != null)) item {
+                    if (singleHeroVideo) Box(Modifier.layout { measurable, constraints ->
+                        val inset = 16.dp.roundToPx()
+                        val child = measurable.measure(constraints.copy(
+                            minWidth = constraints.minWidth + inset * 2,
+                            maxWidth = constraints.maxWidth + inset * 2,
+                        ))
+                        layout(child.width - inset * 2, child.height) { child.placeRelative(-inset, 0) }
+                    }) { Hero() } else Hero()
+                }
                 item { Header() }
                 if (article && file != null && !hasInlineImage) item { Hero() }
                 if (derived.isNotEmpty()) item(key = "derived-${e.id}") {
@@ -659,25 +678,33 @@ internal fun displayText(raw: String): String =
                 }
                 val instagramPartialMessage = e.url.isNotBlank() && !videoHidden &&
                     e.source == "Instagram" && e.state == "PARTIAL" && e.error.isNotBlank()
-                if (e.url.isNotBlank() && (e.state == "CANCELLED" || !videoHidden &&
-                        (e.state in setOf("PARTIAL", "FAILED", "ERROR") ||
-                            (!isLoadingMedia && onlineVideo && video == null && (e.isReel() || file == null))))) {
+                val socialProblem = e.source in setOf("VK", "MAX") && e.error.isNotBlank() &&
+                    e.state in setOf("PARTIAL", "FAILED", "ERROR")
+                val showImportStatus = e.url.isNotBlank() && (e.state == "CANCELLED" || !videoHidden &&
+                    (e.state in setOf("PARTIAL", "FAILED", "ERROR") ||
+                        (!isLoadingMedia && onlineVideo && video == null && (e.isReel() || file == null))))
+                if (showImportStatus) {
                     item {
                         val linkOnly = instagramPartialMessage && unsupportedInstagramLink(e.url)
                         val status = when {
                                 e.state == "CANCELLED" -> "Загрузка отменена"
-                                instagramPartialMessage -> e.error
+                                !isLoadingMedia && importIssue != null -> importIssue.summary
                                 offlineMedia && e.format != "Карусель" -> "Медиа доступны офлайн"
                                 onlineVideo && video == null -> "Видео не загружено"
                                 e.format == "Ссылка" && e.web == null && file == null -> "Только ссылка"
                                 else -> "Сохранено частично"
                         }
-                        if (instagramPartialMessage && !sourcePlayback) {
+                        if (socialProblem || instagramPartialMessage && !sourcePlayback) {
                             Column {
                                 Text(status, fontSize = 13.sp, lineHeight = 19.sp, color = HubPalette.Muted)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (!linkOnly) TextButton(onClick = { onRetry(e.id) }) { Text("Повторить") }
-                                    TextButton(onClick = { openSource() }) { Text("Открыть в Instagram") }
+                                    if (!linkOnly) TextButton(onClick = { onRetry(e.id) }) {
+                                        Text(if (socialProblem) "Повторить загрузку" else "Повторить")
+                                    }
+                                    TextButton(onClick = { openSource() }) { Text("Открыть в ${e.source}") }
+                                    if (onAttach != null) {
+                                        TextButton(onClick = { onAttach(e.id) }) { Text("Прикрепить файл") }
+                                    }
                                 }
                             }
                         } else {
@@ -693,11 +720,15 @@ internal fun displayText(raw: String): String =
                 if (isLoadingMedia) item {
                     HubLoadingState(if (e.state == "QUEUED") "Ссылка сохранена · загрузка в очереди" else "Получаем содержимое")
                 }
-                val importError = if (offlineMedia) e.error
-                    .removePrefix("YouTube воспроизводит ролик в источнике.")
-                    .replace(" Оригинальные медиа откройте в источнике.", "") else e.error
-                if (importError.isNotBlank() && !onlineVideo && !instagramPartialMessage) {
-                    item { Text(importError, fontSize = 13.sp, color = HubPalette.Muted, lineHeight = 19.sp) }
+                if (!isLoadingMedia && importIssue != null) {
+                    if (!showImportStatus && (!onlineVideo || importIssue.kind != ImportIssueKind.Notice)) {
+                        item { Text(importIssue.summary, fontSize = 13.sp, color = HubPalette.Muted, lineHeight = 19.sp) }
+                    }
+                    if (importIssue.kind != ImportIssueKind.Notice || importIssue.summary != importIssue.diagnostic.trim()) {
+                        item {
+                            TextButton(onClick = { importDiagnosticId = e.id }) { Text("Технические сведения") }
+                        }
+                    }
                 }
                 val documents = e.attachments.filter {
                     !e.hidesMedia(it) && it.text("role") != "ICON" &&
@@ -1094,6 +1125,24 @@ internal fun displayText(raw: String): String =
             }
         }
     }
+    importDiagnosticId?.let { id ->
+        val entry = entries.firstOrNull { it.id == id }
+        val issue = entry?.let { importIssuePresentation(it.error) }
+        if (issue != null) {
+            PostActionSheet("Технические сведения", { importDiagnosticId = null }) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(issue.summary, style = HubType.Body, color = HubPalette.Ink)
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(issue.diagnostic, style = HubType.Body, color = HubPalette.Ink)
+                            Text("ID материала · $id", style = HubType.Metadata, color = HubPalette.Muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
     sourceActions?.let { url ->
         PostActionSheet("Источник", { sourceActions = null }) {
             Column(Modifier.fillMaxWidth().heightIn(max = 120.dp)
@@ -1104,6 +1153,16 @@ internal fun displayText(raw: String): String =
                 SelectionContainer { Text(url, color = HubPalette.Ink, style = HubType.Body) }
             }
             PostAction("link", if (maxMessagePath(url) != null) "Открыть в MAX" else "Открыть") { sourceActions = null; openSourceUrl(url) }
+            if (vkWallPost(url) != null || publicVkVideoUrl(url) != null) {
+                MediaDownloader.SEAL.intentFor(url)?.let { intent ->
+                    PostAction("download", "Открыть в Seal") {
+                        sourceActions = null
+                        runCatching { context.startActivity(intent) }.onFailure {
+                            warning = "Seal не открылся. Для доступного видео можно использовать приложение Seal или сохранить файл из VK."
+                        }
+                    }
+                }
+            }
             sourceAuthor?.let { profile ->
                 PostAction("link", "Профиль автора") { sourceActions = null; openSourceUrl(profile) }
             }
@@ -1301,7 +1360,7 @@ internal fun displayText(raw: String): String =
                 menu = false
                 scope.launch { pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(SelectionMotionMs)) }
             }
-            if (onAttach != null && supportsExternalMedia(current.url)) PostAction("attach", "Прикрепить скачанные файлы") {
+            if (onAttach != null && (supportsExternalMedia(current.url) || current.source in setOf("VK", "MAX"))) PostAction("attach", "Прикрепить скачанные файлы") {
                 menu = false
                 onAttach(current.id)
             }

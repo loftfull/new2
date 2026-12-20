@@ -60,6 +60,7 @@ class CollectionGalleryTest {
         val second = photo("gallery-second", 0xFFA47165.toInt())
         val obsolete = photo("gallery-obsolete", 0xFF8C9BB0.toInt())
         val carousel = entry("gallery-carousel", "Ремесло", 5, obsolete, first, second)
+        carousel.json.put("sourceUrl", "https://www.instagram.com/p/CollectionCarouselFixture/")
         carousel.json.put("webPublication", JSONObject().put("instagramOriginalIds",
             JSONArray().put(first.text("id")).put(second.text("id"))))
         val duplicate = entry("gallery-fragment", "Кадр", 3,
@@ -180,6 +181,44 @@ class CollectionGalleryTest {
         compose.waitForIdle()
         compose.onNodeWithTag("material-notes-only").assertIsDisplayed().performClick()
         assertEquals(note.id, opened)
+    }
+
+    @Test fun advancedFiltersCountTheActiveFolderScopeAndOnlyCommitOnApply() {
+        val direct = entry("filter-direct", "Материал без заметки", 1)
+        val nested = entry("filter-nested", "Материал с заметкой", 2).apply { json.put("note", "Есть заметка") }
+        val child = LibraryCollection("filter-folder", "Вложенная папка", 1, visibleMembers = setOf(nested.id))
+        var folders by mutableStateOf(false)
+        compose.setContent { RecoveryTheme {
+            CollectionGallery("Поездки", listOf(direct), store, false, null, CollectionMediaFilter.All,
+                folders, {}, { folders = it }, {}, { _, _, _ -> }, children = listOf(child),
+                materialById = mapOf(nested.id to nested))
+        } }
+        fun openFilters() {
+            val filterButton = hasContentDescription("Фильтры коллекции") and isEnabled()
+            compose.waitUntil(10_000) { compose.onAllNodes(filterButton).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(filterButton).performClick()
+        }
+        fun shows(count: Int) = compose.onNodeWithTag("apply-material-filters").assertTextContains("Показать $count")
+
+        openFilters()
+        shows(2)
+        compose.onNodeWithTag("filter-tab-Notes").performClick()
+        compose.onNodeWithTag("filter-note-$FilterWithNote").performClick()
+        shows(1)
+        compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
+        compose.onNodeWithTag("material-${direct.id}").assertIsDisplayed()
+
+        openFilters()
+        shows(2)
+        compose.onNodeWithTag("filter-tab-Notes").performClick()
+        compose.onNodeWithTag("filter-note-$FilterWithNote").performClick()
+        compose.onNodeWithTag("apply-material-filters").performClick()
+        compose.onNodeWithTag("material-${direct.id}").assertDoesNotExist()
+        compose.onNodeWithTag("material-${nested.id}").assertIsDisplayed()
+
+        compose.runOnIdle { folders = true }
+        openFilters()
+        shows(0)
     }
 
     @Test fun filtersStayAboveMediaAndGroupedModeAddsContext() {

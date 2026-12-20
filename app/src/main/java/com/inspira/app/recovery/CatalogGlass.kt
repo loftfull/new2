@@ -3,9 +3,13 @@ package com.inspira.app.recovery
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,9 +24,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -95,7 +101,8 @@ internal fun CatalogIconPill(icon: String, label: String, tag: String? = null,
 internal fun CatalogBareIcon(
     icon: String, label: String, active: Boolean = false, width: Dp = 48.dp,
     tag: String? = null, height: Dp = 48.dp, glyphSize: Dp = 19.dp,
-    glyphEndInset: Dp? = null, layoutChoice: Boolean = false, actionLabel: String? = null, onClick: () -> Unit,
+    glyphEndInset: Dp? = null, layoutChoice: Boolean = false, actionLabel: String? = null,
+    accessibilityState: String? = null, onClick: () -> Unit,
 ) {
     val action = if (layoutChoice) Modifier.selectable(active, interactionSource = null, indication = null,
         role = Role.RadioButton, onClick = onClick)
@@ -105,7 +112,7 @@ internal fun CatalogBareIcon(
         .then(action)
         .semantics {
             contentDescription = label
-            if (!layoutChoice && actionLabel == null) selected = active
+            if (accessibilityState != null) stateDescription = accessibilityState
         }
         .then(if (tag == null) Modifier else Modifier.testTag(tag)), contentAlignment = Alignment.Center) {
         Box(if (glyphEndInset == null) Modifier else Modifier.align(Alignment.CenterEnd).padding(end = glyphEndInset)) {
@@ -127,29 +134,64 @@ internal fun CatalogMoreMenu(
 }
 
 @Composable
-internal fun CatalogLayoutBar(columns: Int, feedView: Boolean, compact: Boolean, singleColumn: Boolean, onChooseLayout: () -> Unit,
-    onLayoutSelect: (Int, Boolean) -> Unit) {
+internal fun CatalogLayoutBar(
+    columns: Int, feedView: Boolean, activeFilterCount: Int, onFilters: () -> Unit, onLayoutSelect: (Int, Boolean) -> Unit,
+) {
     val selectedLayout = CatalogLayout.selected(columns, feedView)
-    if (!compact) {
-        Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-            for (layout in CatalogLayout.entries.filter { it != CatalogLayout.Automatic }) {
+    Row(Modifier.fillMaxWidth().testTag("catalog-layout-bar"), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).testTag("catalog-layout-modes").horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            for (layout in CatalogLayout.entries) {
                 val feed = layout == CatalogLayout.Feed
-                val tag = "catalog-mode-${if (feed) 0 else layout.columns}"
-                CatalogBareIcon(layout.icon, layout.label, layout == selectedLayout, tag = tag, layoutChoice = true) {
-                    onLayoutSelect(if (feed) columns else layout.columns, feed)
+                val tag = when (layout) {
+                    CatalogLayout.Feed -> "catalog-mode-0"
+                    CatalogLayout.Automatic -> "catalog-mode-auto"
+                    CatalogLayout.Project -> "catalog-mode-project"
+                    else -> "catalog-mode-${layout.columns}"
+                }
+                val requester = remember { BringIntoViewRequester() }
+                val active = layout == selectedLayout
+                LaunchedEffect(active) {
+                    if (active) {
+                        withFrameNanos { }
+                        requester.bringIntoView()
+                    }
+                }
+                Box(Modifier.bringIntoViewRequester(requester)) {
+                    CatalogBareIcon(layout.icon, layout.label, active, tag = tag, layoutChoice = true) {
+                        onLayoutSelect(if (feed) columns else layout.columns, feed)
+                    }
                 }
             }
         }
+        Box {
+            CatalogBareIcon("filter", "Фильтры", active = activeFilterCount > 0, tag = "catalog-filter",
+                accessibilityState = if (activeFilterCount > 0) "Применено фильтров: $activeFilterCount" else null,
+                onClick = onFilters)
+            if (activeFilterCount > 0) Text(activeFilterCount.toString(),
+                Modifier.align(Alignment.TopEnd).padding(top = 3.dp).testTag("active-filter-count")
+                    .background(HubPalette.Accent, androidx.compose.foundation.shape.CircleShape)
+                    .padding(horizontal = 4.dp).clearAndSetSemantics {},
+                color = Color.White, fontSize = 8.sp, lineHeight = 10.sp)
+        }
     }
-    val adapted = singleColumn && selectedLayout != CatalogLayout.Feed && selectedLayout != CatalogLayout.Rows
-    val description = if (adapted) "Вид каталога: один столбец при крупном шрифте" else "Вид каталога: ${selectedLayout.label}"
-    val icon = when {
-        !compact -> CatalogLayout.Automatic.icon
-        adapted -> CatalogLayout.Rows.icon
-        else -> selectedLayout.icon
+}
+
+@Composable
+internal fun CatalogLayoutOptions(layout: CatalogLayout, singleColumn: Boolean, onChooseLayout: () -> Unit, modifier: Modifier) {
+    val adapted = singleColumn && layout in setOf(CatalogLayout.TwoColumns, CatalogLayout.ThreeColumns, CatalogLayout.Automatic)
+    val description = if (adapted) "Вид каталога: один столбец при крупном шрифте" else "Вид каталога: ${layout.label}"
+    Box(modifier.heightIn(min = 48.dp).clickable(role = Role.Button,
+        onClickLabel = "Открыть варианты отображения и Reels", onClick = onChooseLayout)
+        .testTag("catalog-layout-trigger").semantics { contentDescription = description },
+        contentAlignment = Alignment.CenterEnd) {
+        Row(Modifier.padding(start = 4.dp).clearAndSetSemantics {},
+            horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(layout.label, Modifier.weight(1f, fill = false), color = HubPalette.Muted,
+                fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Glyph("down", HubPalette.Muted, 12.dp)
+        }
     }
-    CatalogBareIcon(icon, description, active = !compact && selectedLayout == CatalogLayout.Automatic,
-        tag = "catalog-layout-trigger", actionLabel = "Открыть варианты отображения и Reels", onClick = onChooseLayout)
 }
 
 @Composable

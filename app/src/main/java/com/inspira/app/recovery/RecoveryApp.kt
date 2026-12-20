@@ -53,6 +53,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -126,12 +127,25 @@ private fun RecoveryLibrary(
     var selectedSources by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var topic by rememberSaveable{mutableStateOf<String?>(null)}
     var materialFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
+    var searchTagScope by rememberSaveable { mutableStateOf<String?>(null) }
+    val filterDate = rememberFilterDate()
     var editingSection by rememberSaveable { mutableStateOf<String?>(null) }
     var buildingCarousel by rememberSaveable { mutableStateOf(false) }
+    var projectNoteEditor by rememberSaveable { mutableStateOf<String?>(null) }
     var organizing by remember { mutableStateOf(false) }
     var organizationError by remember { mutableStateOf<String?>(null) }
-    var columns by rememberSaveable { mutableIntStateOf(prefs.getInt("columns", AutomaticCatalogColumns)) }
-    var feedView by rememberSaveable { mutableStateOf(prefs.getBoolean("feedView", false)) }
+    val savedLayout = remember(prefs) { CatalogLayout.selected(prefs.getInt("columns", AutomaticCatalogColumns), prefs.getBoolean("feedView", false)) }
+    var catalogLayout by rememberSaveable { mutableStateOf(savedLayout) }
+    var regularLayout by rememberSaveable {
+        mutableStateOf(CatalogLayout.entries.firstOrNull {
+            it != CatalogLayout.Project && it.name == prefs.getString("regular-catalog-layout", null)
+        } ?: savedLayout.takeUnless { it == CatalogLayout.Project } ?: CatalogLayout.Automatic)
+    }
+    var regularSelection by rememberSaveable { mutableStateOf<CatalogFiltersSnapshot?>(null) }
+    var projectSelection by rememberSaveable { mutableStateOf<CatalogFiltersSnapshot?>(null) }
+    val columns = catalogLayout.columns
+    val feedView = catalogLayout == CatalogLayout.Feed
+    val projectView = catalogLayout == CatalogLayout.Project
     var query by rememberSaveable { mutableStateOf("") }
     var openCollectionId by rememberSaveable { mutableStateOf<String?>(null) }
     var collectionAnalysis by rememberSaveable { mutableStateOf<String?>(null) }
@@ -159,7 +173,6 @@ private fun RecoveryLibrary(
     var reelsIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var saveRevision by rememberSaveable { mutableIntStateOf(0) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
-    var filterTagsExpanded by rememberSaveable { mutableStateOf(false) }
     var filterDraft by rememberSaveable { mutableStateOf(MaterialFilters()) }
     var editId by rememberSaveable{mutableStateOf<String?>(null)}
     var quickEditId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -211,21 +224,54 @@ private fun RecoveryLibrary(
         prefs.edit().putString("topic-covers", JSONObject(topicCovers.mapValues { it.value.name }).toString())
             .putStringSet("illustrated-topic-overrides", illustratedOverrides).apply()
     }
-    val catalogEntries = remember(all) { all.filterNot { it.collectionOnly || it.savedInNotes } }
+    val notesLinks = remember(all) { all.filter(LibraryEntry::isNotesLink) }
+    val (projectReasons, projectScopeReady) = key(store) {
+        val known = remember(all) { all.mapNotNull { entry -> entry.catalogProjectReason()?.let { entry.id to it } }.toMap() }
+        val issues by produceState(emptyMap<String, CatalogCoverCheck>(), all) {
+            val previous = value
+            value = withContext(Dispatchers.IO) {
+                val context = kotlinx.coroutines.currentCoroutineContext()
+                all.asSequence().filterNot { it.id in known }.associate { entry ->
+                    context.ensureActive()
+                    // Store updates publish a new snapshot only for changed records.
+                    entry.id to (previous[entry.id]?.takeIf { it.entry === entry }
+                        ?: CatalogCoverCheck(entry, entry.catalogCoverIssue(store)))
+                }
+            }
+        }
+        remember(all, known, issues) {
+            val complete = all.all { entry -> entry.id in known || issues[entry.id]?.entry === entry }
+            val reasons = buildMap {
+                putAll(known)
+                all.forEach { entry ->
+                    issues[entry.id]?.takeIf { it.entry === entry }?.reason?.let { put(entry.id, it) }
+                }
+            }
+            reasons to complete
+        }
+    }
+    val catalogEntries = remember(all, projectReasons) {
+        all.filterNot { it.collectionOnly || it.savedInNotes || it.id in projectReasons }
+    }
     val availableTopics = remember(catalogEntries, savedTopics) {
         (catalogEntries.map { it.topic } + savedTopics).filter { it.isNotBlank() && it != "Без темы" }.distinct().sorted()
     }
     val assignableTopics = remember(catalogEntries, savedTopics) {
         catalogTopicGroups(catalogEntries, savedTopics).map { it.first }.filterNot { it == "Без темы" }
     }
+    val displayedEntries = remember(projectView, all, projectReasons, favoritesOnly, catalogEntries) {
+        when {
+            projectView -> all.filter { it.id in projectReasons }
+            favoritesOnly -> all
+            else -> catalogEntries
+        }
+    }
     val eligibleTopic = topic?.takeUnless { it == "Без темы" }
-    val topicEntries = remember(catalogEntries, eligibleTopic) {
-        if (eligibleTopic == null) emptyList() else catalogEntries.filter { it.topic == eligibleTopic }.sortedByDescending { it.savedAt }
+    val topicEntries = remember(displayedEntries, eligibleTopic) {
+        if (eligibleTopic == null) emptyList() else displayedEntries.filter { it.topic == eligibleTopic }.sortedByDescending { it.savedAt }
     }
     val sections = remember(topicEntries, eligibleTopic) { eligibleTopic?.let { topicSections(topicEntries, it) }.orEmpty() }
-    val activeSection = materialFilters.section?.takeIf { name ->
-        eligibleTopic != null && (name == UnassignedSection || sections.any { topicSectionKey(it.name) == topicSectionKey(name) })
-    }
+    val activeSection = materialFilters.section.takeIf { eligibleTopic != null }
     val materialById = remember(all) { all.associateBy(LibraryEntry::id) }
     val collectionsById = remember(collections) { collections.associateBy(LibraryCollection::id) }
     val collectionChildren = remember(collections) { collections.groupBy { it.settings.parentId } }
@@ -241,10 +287,16 @@ private fun RecoveryLibrary(
     }
     val recentSearches = remember(prefs) { SearchHistory(prefs) }
     val normalizedQuery = query.trim()
-    val searchResult = key(normalizedQuery, tagAliases) {
-        produceState<Result<Set<String>>?>(null, normalizedQuery, all) {
-            if (normalizedQuery.isNotBlank()) {
-                value = withContext(Dispatchers.IO) { runCatching { store.search(normalizedQuery) } }
+    val searchResult = if (normalizedQuery.isBlank()) null else key(normalizedQuery, tagAliases, all) {
+        produceState<Result<Set<String>>?>(null) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    Result.success(store.search(normalizedQuery))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
             }
         }.value
     }
@@ -261,34 +313,40 @@ private fun RecoveryLibrary(
     val coverPreview = remember { CatalogCoverPreview() }
     var catalogBottomPadding by remember { mutableStateOf(0.dp) }
     var selectedFromCatalog by rememberSaveable { mutableStateOf(false) }
-    fun resetCatalog() {
-        selectedSources = emptyList()
-        topic = null
-        materialFilters = MaterialFilters()
-        query = ""
-        favoritesOnly = false
+    fun catalogSelection() = CatalogFiltersSnapshot(selectedSources, topic, materialFilters, query, favoritesOnly, searchTagScope)
+    fun applyCatalogSelection(selection: CatalogFiltersSnapshot) {
+        selectedSources = selection.sources
+        topic = selection.topic
+        materialFilters = selection.filters
+        query = selection.query
+        favoritesOnly = selection.favoritesOnly
+        searchTagScope = selection.searchTag
     }
-    fun openSearchDestination(destination: SearchDestination) {
-        stateHolder.removeState("catalog-from-search")
-        searchCatalogReturn = SearchCatalogReturn(nav, selectedSources, topic, materialFilters, query, favoritesOnly)
+    fun resetCatalog() = applyCatalogSelection(CatalogFiltersSnapshot(emptyList(), null, MaterialFilters(), "", false))
+    fun showSearchInCatalog(returnToResults: Boolean = true, configure: () -> Unit) {
+        if (returnToResults || projectView || nav != "Библиотека") {
+            stateHolder.removeState("catalog-from-search")
+            searchCatalogReturn = SearchCatalogReturn(nav, catalogLayout, catalogSelection())
+        }
         val sort = materialFilters.sort
         resetCatalog()
+        if (projectView) catalogLayout = regularLayout
         materialFilters = MaterialFilters(sort = sort)
-        when (destination.kind) {
-            SearchDestinationKind.Topic -> topic = destination.key
-            SearchDestinationKind.Tag -> materialFilters = materialFilters.copy(tags = listOf(destination.key))
-        }
+        configure()
         searchOpen = false
         nav = "Библиотека"
+    }
+    fun openSearchDestination(destination: SearchDestination) = showSearchInCatalog {
+        when (destination.kind) {
+            SearchDestinationKind.Topic -> topic = destination.key
+            SearchDestinationKind.Tag -> searchTagScope = destination.key
+        }
     }
     fun restoreCatalogBeforeSearch() {
         val previous = searchCatalogReturn ?: return
         searchCatalogReturn = null
-        selectedSources = previous.sources
-        topic = previous.topic
-        materialFilters = previous.filters
-        query = previous.query
-        favoritesOnly = previous.favoritesOnly
+        catalogLayout = previous.layout
+        applyCatalogSelection(previous.selection)
         nav = previous.navigation
     }
     fun returnFromSearchCatalog() {
@@ -436,18 +494,21 @@ private fun RecoveryLibrary(
             loading = false
         }
     }
-    val displayedEntries = if (favoritesOnly) all else catalogEntries
-    val filterScope = remember(displayedEntries, selectedSources, topic, normalizedQuery, matches, favoritesOnly) {
+    val filterScope = remember(displayedEntries, selectedSources, topic, normalizedQuery, matches, favoritesOnly, searchTagScope, tagAliases) {
+        val tagScope = searchTagScope?.let { tagKey(tagAliases.canonical(it)) }
         displayedEntries.filter { entry ->
             matchesSelectedCatalogSources(entry, selectedSources) &&
                 (topic == null || entry.topic == topic) &&
                 (normalizedQuery.isEmpty() || matches?.contains(entry.id) == true) &&
-                (!favoritesOnly || entry.favorite)
+                (!favoritesOnly || entry.favorite) &&
+                (tagScope == null || entry.tags.any { tagKey(tagAliases.canonical(it)) == tagScope })
         }
     }
-    val visible = remember(filterScope, materialFilters, activeSection, tagAliases) {
-        materialFilters.ordered(materialFilters.copy(section = activeSection).matching(filterScope, tagAliases))
-    }
+    val queryEngine = rememberFilterQueryEngine(filterScope, tagAliases)
+    val activeFilters = materialFilters.copy(section = activeSection)
+    val orderedResults = rememberOrderedFilterResults(queryEngine, activeFilters, filterDate)
+    val visible = orderedResults.orEmpty()
+    val catalogFiltering = filtering || orderedResults == null
     var fullscreenMediaWindows by remember { mutableIntStateOf(0) }
     var mediaFileError by rememberSaveable { mutableStateOf<String?>(null) }
     var saveAsset by rememberSaveable { mutableStateOf<String?>(null) }
@@ -601,6 +662,21 @@ private fun RecoveryLibrary(
             "Файлы доступны в материале"
         }
     }
+    fun attachToMaterial(id: String) {
+        attachmentTarget = id
+        try {
+            pickAttachments.launch(arrayOf("image/*", "video/*", "application/pdf"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            attachmentTarget = null
+            postNotice("Не удалось открыть выбор файлов")
+        }
+    }
+    fun openOriginalSource(raw: String) {
+        val url = sourceOpeningUrl(raw)
+        if (url == null) postNotice("Ссылка на источник недоступна")
+        else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { postNotice("Не удалось открыть источник") }
+    }
     fun saveMediaFile(asset: JSONObject) {
         saveAsset = asset.toString()
         try {
@@ -677,53 +753,66 @@ private fun RecoveryLibrary(
                     linkedArticle = url
                     addOpen = true
                 },
-                onAttach = { id ->
-                    attachmentTarget = id
-                    try {
-                        pickAttachments.launch(arrayOf("image/*", "video/*"))
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        attachmentTarget = null
-                        postNotice("Не удалось открыть выбор файлов")
-                    }
-                },
+                onAttach = ::attachToMaterial,
             )
         } else if (foreground) LaunchedEffect(id) { closeDetail() }
     }
     fun selectCatalogLayout(count: Int, feed: Boolean) {
-        columns = count
-        feedView = feed
-        prefs.edit().putInt("columns", count).putBoolean("feedView", feed).apply()
+        val layout = CatalogLayout.selected(count, feed)
+        val searchOrigin = searchCatalogReturn
+        if (searchOrigin != null && layout == CatalogLayout.Project) {
+            restoreCatalogBeforeSearch()
+            nav = "Библиотека"
+        }
+        if (layout != CatalogLayout.Project) regularLayout = layout
+        val persistedLayout = if (searchOrigin != null && layout != CatalogLayout.Project) {
+            if (searchOrigin.layout == CatalogLayout.Project) CatalogLayout.Project
+            else {
+                searchCatalogReturn = searchOrigin.copy(layout = layout)
+                layout
+            }
+        } else {
+            if (layout == CatalogLayout.Project && catalogLayout != CatalogLayout.Project) {
+                regularSelection = catalogSelection()
+                projectSelection?.let(::applyCatalogSelection) ?: resetCatalog()
+            } else if (layout != CatalogLayout.Project && catalogLayout == CatalogLayout.Project) {
+                projectSelection = catalogSelection()
+                regularSelection?.let(::applyCatalogSelection) ?: resetCatalog()
+                regularSelection = null
+            }
+            layout
+        }
+        prefs.edit().putInt("columns", persistedLayout.columns).putBoolean("feedView", persistedLayout == CatalogLayout.Feed)
+            .putString("regular-catalog-layout", regularLayout.name).apply()
+        catalogLayout = layout
         layoutOpen = false
     }
     fun openReels() {
-        reelsIds = visible.filter { it.isReel() && (it.hiddenMedia.isEmpty() ||
+        reelsIds = (if (CatalogLayout.selected(columns, feedView) == CatalogLayout.Project) catalogEntries else visible).filter { it.isReel() && (it.hiddenMedia.isEmpty() ||
             it.content.any { asset -> asset.text("mimeType").startsWith("video/") }) }.map { it.id }
         stateHolder.removeState("reels")
         reelsFullscreenPlayback.clear()
         layoutOpen = false
         reelsOpen = true
     }
-    fun openCatalogFilters(page: String) {
-        filterTagsExpanded = false
-        filterDraft = materialFilters.copy(
-            section = activeSection, formats = materialFilters.formats.filter { it in materialFormats },
-            sort = if (materialFilters.oldestFirst) SortOldest else SortNewest,
-        )
-        sheet = page
+    fun openCatalogFilters() {
+        stateHolder.removeState("material-filters")
+        filterDraft = activeFilters.normalized(tagAliases)
+        sheet = "Фильтры"
     }
     @Composable
     fun CatalogScreen() {
         stateHolder.SaveableStateProvider(if (searchCatalogReturn == null) "catalog" else "catalog-from-search") {
             val contextName = "Избранное".takeIf { favoritesOnly }
-            LibraryCatalog(catalogEntries, visible, store, selectedSources, topic, columns, feedView, materialFilters,
-                contextName, query, "$query|$favoritesOnly|$saveRevision", filtering, filterError,
+            LibraryCatalog(if (projectView) displayedEntries else catalogEntries, visible, store, selectedSources, topic, columns, feedView, materialFilters,
+                contextName, searchTagScope?.let { "#$it" } ?: query, "$query|$searchTagScope|$favoritesOnly|$saveRevision", catalogFiltering, filterError,
                 onAdd = { addOpen = true }, onOpenSettings = ::openSettings,
                 onSearch = { openSearch() },
                 onSource = { selectedSources = toggleCatalogSource(selectedSources, it) }, onTopic = {
                     topic = if (topic == it) null else it
                     materialFilters = materialFilters.copy(section = null)
                 },
-                onFilters = { openCatalogFilters("Фильтры") },
+                onFilters = ::openCatalogFilters,
                 onLayoutSelect = ::selectCatalogLayout,
                 onChooseLayout = { layoutOpen = true },
                 savedTopics = savedTopics,
@@ -758,7 +847,14 @@ private fun RecoveryLibrary(
                     selected = id
                 },
                 topicSection = activeSection,
-                onEditMaterial = { quickEditId = it },
+                onEditMaterial = { id ->
+                    if (materialById[id]?.savedInNotes == true) {
+                        projectNoteEditor = id
+                    } else quickEditId = id
+                },
+                projectReasons = projectReasons,
+                onRetryProject = { id -> task { store.requestImportRetry(id); null } },
+                onOpenProjectSource = ::openOriginalSource, onAttachProject = ::attachToMaterial,
                 sourceDisplayMode = sourceDisplayMode,
                 sourceIconShape = sourceIconShape,
                 onSourceSettings = { sourceAppearanceOpen = true },
@@ -787,7 +883,7 @@ private fun RecoveryLibrary(
         aiConnectionsOpen || addingProfile || editingProfile != null || chooseImportProject ||
         buildingCarousel ||
         editId != null || quickEditId != null || collectionItem != null || createCollection || editCollectionRule != null ||
-        moveCollectionParent != null || coverActions != null || coverEditor != null
+        moveCollectionParent != null || coverActions != null || coverEditor != null || projectNoteEditor != null
     val overlayOpen = formOpen || importConflict != null
     val archiveResult = archiveWork.completion
     LaunchedEffect(archiveResult) {
@@ -860,6 +956,7 @@ private fun RecoveryLibrary(
                 onImportSettings = { leaveSettings { importSettingsOpen = true } },
                 onBackup = { leaveSettings { management = LibraryManagement.Backup } },
                 onTrash = { leaveSettings { management = LibraryManagement.Trash } },
+                onTags = { leaveSettings { sheet = "Управление тегами" } },
             )
         }) {
         Scaffold(modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -968,12 +1065,7 @@ private fun RecoveryLibrary(
                                             initialFullscreenPlayback = playback
                                             selected = id
                                         }, onRetry = { id -> task { store.requestImportRetry(id); null } },
-                                        onOpenSource = { url ->
-                                            val canonical = instagramPostIdentity(url)?.let { canonicalUrl(url) }
-                                            if (canonical == null) postNotice("Ссылка на источник недоступна")
-                                            else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(canonical))) }
-                                                .onFailure { postNotice("Не удалось открыть источник") }
-                                        }, onFrame = { entry, asset, time ->
+                                        onOpenSource = ::openOriginalSource, onFrame = { entry, asset, time ->
                                             frameRequest = videoFrameRequest(entry, asset, time)
                                         })
                                 }
@@ -1049,11 +1141,16 @@ private fun RecoveryLibrary(
                                     childCounts = collectionChildCounts,
                                     rule = currentCollection?.settings?.rule, onOpenChild = ::openCollection,
                                     onCreateChild = { startCollection(collection) }, onCollectionActions = { coverActions = it },
-                                    onAnalyze = { analysisIncludesChildren = !collectionFolders; collectionAnalysis = collection })
+                                    onAnalyze = { analysisIncludesChildren = !collectionFolders; collectionAnalysis = collection }, tagAliases = tagAliases)
                             } else when(nav) {
                                 "Коллекции" -> stateHolder.SaveableStateProvider("collection-board") {
                                     CollectionBoard(collectionChildren[null].orEmpty(), all.count { it.favorite }, store,
-                                        onFavorite = { resetCatalog(); favoritesOnly = true; nav = "Библиотека" },
+                                        onFavorite = {
+                                            if (projectView) selectCatalogLayout(regularLayout.columns, regularLayout == CatalogLayout.Feed)
+                                            resetCatalog()
+                                            favoritesOnly = true
+                                            nav = "Библиотека"
+                                        },
                                         onOpen = ::openCollection, onCreate = { startCollection() }, onEdit = { coverActions = it },
                                         materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings,
                                         onSearch = { openSearch() })
@@ -1063,7 +1160,7 @@ private fun RecoveryLibrary(
                                         onSearch = { openSearch() })
                                 }
                                 "Заметки" -> stateHolder.SaveableStateProvider("notes") {
-                                    RecoveryNotes(all, store, onSearch = { openSearch() }, onOpen = { id, attachment ->
+                                    RecoveryNotes(all, notesLinks, store, onSearch = { openSearch() }, onOpen = { id, attachment ->
                                         openReferencedMaterial(id)
                                         initialCollectionAttachment = attachment
                                     })
@@ -1150,7 +1247,7 @@ private fun RecoveryLibrary(
         }
         if (searchOpen) stateHolder.SaveableStateProvider("search") {
             val searchTopic = topic.takeIf { inCatalog }
-            val scope = remember(currentCollection, collectionEntries, collectionChildren, materialById, searchTopic, activeSection, catalogEntries) {
+            val scope = remember(currentCollection, collectionEntries, collectionChildren, materialById, searchTopic, activeSection, displayedEntries, projectView, inCatalog) {
                 val selectedCollection = currentCollection
                 when {
                     selectedCollection != null -> {
@@ -1158,8 +1255,9 @@ private fun RecoveryLibrary(
                             collectionChildren, materialById).mapTo(hashSetOf(), LibraryEntry::id)
                         SearchScope(selectedCollection.name, within)
                     }
-                    searchTopic != null -> SearchScope(activeSection?.takeUnless { it == UnassignedSection } ?: searchTopic,
-                        catalogEntries.asSequence().filter { it.topic == searchTopic && matchesTopicSection(it, activeSection) }
+                    searchTopic != null || projectView && inCatalog -> SearchScope(
+                        activeSection?.takeUnless { it == UnassignedSection } ?: searchTopic ?: "Проект",
+                        displayedEntries.asSequence().filter { (searchTopic == null || it.topic == searchTopic) && matchesTopicSection(it, activeSection) }
                             .map(LibraryEntry::id).toSet())
                     else -> null
                 }
@@ -1167,14 +1265,7 @@ private fun RecoveryLibrary(
             LibrarySearchSheet(query.takeIf { inCatalog && searchInitialCategory == SearchCategory.All.name }.orEmpty(),
                 searchResume, all, store,
                 onClose = { searchOpen = false },
-                onApply = { value ->
-                    val savedSort = materialFilters.sort
-                    resetCatalog()
-                    materialFilters = materialFilters.copy(sort = savedSort)
-                    query = value
-                    searchOpen = false
-                    nav = "Библиотека"
-                },
+                onApply = { value -> showSearchInCatalog(returnToResults = false) { query = value } },
                 onOpen = { entry, hits ->
                     searchOpen = false
                     returnToSearch = true
@@ -1192,7 +1283,11 @@ private fun RecoveryLibrary(
                 topicLabels = topicLabels,
                 onOpenDestination = ::openSearchDestination,
                 initialCategory = SearchCategory.valueOf(searchInitialCategory),
+                catalogEntries = catalogEntries,
             )
+        }
+        projectNoteEditor?.let { id ->
+            materialById[id]?.let { entry -> NewNoteSheet(store, entry) { projectNoteEditor = null } }
         }
         if (layoutOpen) CatalogLayoutSheet(columns, feedView, onClose = { layoutOpen = false },
             onReels = { openReels() }, onSelect = ::selectCatalogLayout)
@@ -1290,8 +1385,12 @@ private fun RecoveryLibrary(
                 clearPickedFiles()
                 if (showingSharedDraft) onShareHandled()
                 showingSharedDraft = false
+                restoreCatalogBeforeSearch()
                 if (destination == SaveDestination.Collections) openCollection(collectionId)
                 else {
+                    if (catalogLayout == CatalogLayout.Project) {
+                        selectCatalogLayout(regularLayout.columns, regularLayout == CatalogLayout.Feed)
+                    }
                     resetCatalog()
                     nav = "Библиотека"
                     saveRevision++
@@ -1307,7 +1406,7 @@ private fun RecoveryLibrary(
                 initialFullscreenPlayback = null
                 scope.launch {
                     snackbar.currentSnackbarData?.dismiss()
-                    val location = if (destination == SaveDestination.Collections) "В коллекциях" else "В темах"
+                    val location = if (destination == SaveDestination.Collections) "В коллекциях" else "Сохранено"
                     val confirmation = "$location · ${materialCount(ids.size)}"
                     val result = snackbar.showSnackbar(attachmentError ?: confirmation, actionLabel = "Открыть",
                         duration = SnackbarDuration.Long)
@@ -1318,40 +1417,26 @@ private fun RecoveryLibrary(
                 }
             },
         )
-        fun closeFilters() {
-            filterTagsExpanded = false
-            sheet = null
-        }
         when (sheet) {
-            "Фильтры" -> {
-                val count = remember(filterScope, filterDraft, tagAliases) {
-                    filterDraft.matching(filterScope, tagAliases).size
-                }
+            "Фильтры" -> stateHolder.SaveableStateProvider("material-filters") {
+                val filters = filterDraft.normalized(tagAliases)
+                val awaitingProjectClassification = !projectScopeReady && (projectView || !favoritesOnly)
+                val evaluation = rememberFilterEvaluation(
+                    queryEngine.takeUnless { filtering || filterError != null || awaitingProjectClassification }, filters, filterDate,
+                )
                 MaterialFiltersSheet(
-                    filterDraft,
-                    scopeLabel = listOfNotNull(topic?.let { topicLabels[it] ?: if (it == "Без темы") "Входящие" else it },
+                    filters, evaluation, tagAliases,
+                    onChange = { filterDraft = it },
+                    onApply = { materialFilters = filters; sheet = null },
+                    onClose = { sheet = null },
+                    sectionLabel = filters.section?.ifBlank { "Без раздела" },
+                    onOpenSections = { sheet = "Разделы" }.takeIf { eligibleTopic != null },
+                    scopeLabel = listOfNotNull("Проект".takeIf { projectView }, topic?.let { topicLabels[it] ?: if (it == "Без темы") "Входящие" else it },
                         selectedSources.takeIf { it.isNotEmpty() }?.joinToString(", ", transform = ::catalogSourceLabel),
-                        "Избранное".takeIf { favoritesOnly },
+                        "Избранное".takeIf { favoritesOnly }, searchTagScope?.let { "#$it" },
                         normalizedQuery.takeIf(String::isNotBlank)?.let { "«$it»" },
                     ).joinToString(" · "),
-                    count = count.takeUnless { filtering || filterError != null },
-                    scopedEntries = filterScope, aliases = tagAliases, hiddenLegacyTags = hiddenLegacyTags,
-                    tagCatalog = tagCatalog, onChangeCatalogTag = { label, visible ->
-                        task { store.setCatalogTag(label, visible); if (visible) "Тег добавлен" else "Тег убран из списка" }
-                    }, onHideAutoTag = { label ->
-                        task { store.setLegacyTagVisibility(setOf(label), true); "Автоматический тег скрыт" }
-                    },
-                    tagsExpanded = filterTagsExpanded,
-                    onToggleTags = { filterTagsExpanded = !filterTagsExpanded },
-                    onRenameTag = { old, new ->
-                        task { store.mergeTagsAsAliases(listOf(old), new); "Тег обновлён" }
-                    },
-                    onResetCatalog = { resetCatalog(); closeFilters() },
-                    hasSections = eligibleTopic != null,
-                    onChange = { filterDraft = it },
-                    onOpen = { sheet = it },
-                    onApply = { materialFilters = filterDraft; closeFilters() },
-                    onClose = ::closeFilters,
+                    today = filterDate.today, error = filterError,
                 )
             }
             "Разделы" -> if (eligibleTopic != null) {
@@ -1383,7 +1468,7 @@ private fun RecoveryLibrary(
                     }
                 }
             }
-            "Управление тегами" -> TagManager(catalogEntries, store) { sheet = "Фильтры" }
+            "Управление тегами" -> TagManager(catalogEntries, store) { sheet = null }
         }
         if (buildingCarousel) {
             PhotoCarouselSheet(all, store, eligibleTopic.takeIf { inCatalog },
@@ -1397,6 +1482,10 @@ private fun RecoveryLibrary(
                             try {
                                 val id = withContext(Dispatchers.IO) { store.savePhotoCarousel(photos, title, saveTopic, saveSection, carouselOrganization) }
                                 buildingCarousel = false
+                                restoreCatalogBeforeSearch()
+                                if (catalogLayout == CatalogLayout.Project) {
+                                    selectCatalogLayout(regularLayout.columns, regularLayout == CatalogLayout.Feed)
+                                }
                                 resetCatalog()
                                 nav = "Библиотека"
                                 topic = saveTopic

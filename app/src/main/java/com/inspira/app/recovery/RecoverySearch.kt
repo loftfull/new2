@@ -157,6 +157,7 @@ internal fun LibrarySearchSheet(
     topicLabels: Map<String, String> = emptyMap(),
     onOpenDestination: ((SearchDestination) -> Unit)? = null,
     initialCategory: SearchCategory = SearchCategory.All,
+    catalogEntries: List<LibraryEntry> = entries.filterNot { it.collectionOnly || it.savedInNotes || it.catalogProjectReason() != null },
 ) {
     var draft by rememberSaveable { mutableStateOf(initialQuery) }
     var restricted by rememberSaveable { mutableStateOf(false) }
@@ -178,17 +179,25 @@ internal fun LibrarySearchSheet(
         searchKey.takeIf { resumeResults && (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0) }
     }
     val restoringScroll = restoredKey == searchKey
-    val allowedIds = remember(entries, restricted, currentScope, format) {
-        val scope = currentScope?.materialIds?.takeIf { restricted }
-        if (format == null) scope else entries.asSequence()
-            .filter { (scope == null || it.id in scope) && it.filterFormat() == format }.map(LibraryEntry::id).toSet()
+    val scope = currentScope?.materialIds?.takeIf { restricted }
+    val selectedFormat = format
+    val allowedIds = if (selectedFormat == null) scope else key(entries, scope, selectedFormat) {
+        produceState<Set<String>?>(null) {
+            value = withContext(Dispatchers.Default) {
+                val inScope = if (scope == null) entries else entries.filter { it.id in scope }
+                MaterialFilters(formats = listOf(selectedFormat)).matching(inScope, TagAliases())
+                    .mapTo(hashSetOf(), LibraryEntry::id)
+            }
+        }.value
     }
+    val computingFormat = selectedFormat != null && allowedIds == null
     val showsMaterials = category == SearchCategory.All || category == SearchCategory.Materials
     val showsDestinations = category.kind != null || category == SearchCategory.All && query.isNotBlank()
-    val destinations = key(entries, savedTopics, topicLabels, aliases, hiddenLegacyTags, onOpenDestination != null) {
+    val catalogIds = remember(catalogEntries) { catalogEntries.mapTo(hashSetOf(), LibraryEntry::id) }
+    val destinations = key(catalogEntries, savedTopics, topicLabels, aliases, hiddenLegacyTags, onOpenDestination != null) {
         produceState<SearchDestinations?>(null) {
             if (onOpenDestination != null) value = withContext(Dispatchers.Default) {
-                SearchDestinations(entries, savedTopics, topicLabels, aliases, hiddenLegacyTags)
+                SearchDestinations(catalogEntries, savedTopics, topicLabels, aliases, hiddenLegacyTags)
             }
         }.value
     }
@@ -197,9 +206,9 @@ internal fun LibrarySearchSheet(
             if (destinations != null && showsDestinations) value = withContext(Dispatchers.Default) { destinations.find(query) }
         }.value
     }
-    val result = key(query, allowedIds, retry, aliases, showsMaterials) {
+    val result = key(query, allowedIds, computingFormat, retry, aliases, showsMaterials) {
         produceState<SearchResults?>(null, query, entries, allowedIds) {
-            if (query.isBlank() || !showsMaterials) return@produceState
+            if (query.isBlank() || computingFormat || !showsMaterials) return@produceState
             delay(120)
             try {
                 if (!restoringScroll) {
@@ -222,8 +231,9 @@ internal fun LibrarySearchSheet(
         }.value
     }
     val hits = result?.hits
-    val newItems = remember(entries, allowedIds) {
-        entries.asSequence().filter { allowedIds == null || it.id in allowedIds }.take(6).toList()
+    val newItems = remember(entries, allowedIds, computingFormat) {
+        if (computingFormat) emptyList()
+        else entries.asSequence().filter { allowedIds == null || it.id in allowedIds }.take(6).toList()
     }
     val materials = remember(query, hits, newItems) {
         if (query.isBlank()) newItems else hits.orEmpty().map(LibrarySearchHit::entry)
@@ -236,8 +246,8 @@ internal fun LibrarySearchSheet(
         focusManager.clearFocus()
         update()
     }
-    LaunchedEffect(searchKey, result) {
-        if ((query.isEmpty() || !showsMaterials || result != null) && settledSearch != searchKey) {
+    LaunchedEffect(searchKey, result, computingFormat) {
+        if ((!computingFormat || !showsMaterials) && (query.isEmpty() || !showsMaterials || result != null) && settledSearch != searchKey) {
             list.scrollToItem(0)
             settledSearch = searchKey
         }
@@ -278,7 +288,7 @@ internal fun LibrarySearchSheet(
                         changeScope { formatMenu = true }
                     }
                     DropdownMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
-                        (listOf(null) + materialFormats + "Текст").forEach { option ->
+                        (listOf(null) + materialFormats).forEach { option ->
                                 DropdownMenuItem(text = { Text(option ?: "Любой формат") },
                                     leadingIcon = { Glyph(filterChoiceIcons[option] ?: "stack", HubPalette.Accent, 18.dp) }, onClick = {
                                     format = option
@@ -370,6 +380,7 @@ internal fun LibrarySearchSheet(
                         onExpand = { focusManager.clearFocus() })
                 }
                 if (showsMaterials) when {
+                    computingFormat -> item(key = "format-loading") { HubLoadingState("Отбираем материалы по формату") }
                     result?.failed == true && materials.isEmpty() -> item(key = "error") {
                         HubScreenState("info", "Не удалось выполнить поиск", error = true,
                             action = "Повторить поиск", onAction = { retry++ })
@@ -416,7 +427,7 @@ internal fun LibrarySearchSheet(
                 }
             }
             if (showsMaterials && query.isNotBlank() && result?.complete == true &&
-                materials.any { !it.collectionOnly && !it.savedInNotes } && allowedIds == null) {
+                materials.any { it.id in catalogIds } && allowedIds == null) {
                 OutlinedButton(onClick = { rememberQuery(); onApply(query) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(bottom = 4.dp)) { Text("Показать в каталоге") }
             }

@@ -134,7 +134,8 @@ internal val LibraryEntry.visualAttachments: List<JSONObject>
     }
 
 internal val LibraryEntry.orderedSocialMedia: List<String>
-    get() = if (telegramLinkHost(runCatching { URI(url).host }.getOrNull()) || xPostId(url) != null) {
+    get() = if (telegramLinkHost(runCatching { URI(url).host }.getOrNull()) || xPostId(url) != null ||
+        vkWallPost(url) != null || maxMessagePath(url) != null) {
         val contentIds = content.mapTo(hashSetOf()) { it.text("id") }
         readerBlocks.asSequence()
         .filter { it.text("kind") in setOf("IMAGE", "VIDEO") }

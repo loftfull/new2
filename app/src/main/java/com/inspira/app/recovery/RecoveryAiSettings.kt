@@ -60,15 +60,8 @@ internal class RecoveryAiSettings(context: Context) {
         }
         if (provider == RecoveryAiProvider.Custom) editor.putString("custom_endpoint", config.endpoint.toString())
         when {
-            replacement.isNotEmpty() -> {
-                val cipher = Cipher.getInstance(AiCipher).apply {
-                    init(Cipher.ENCRYPT_MODE, aiKey(create = true))
-                    updateAAD(binding.toByteArray())
-                }
-                check(cipher.iv.size == AiIvSize)
-                val packed = cipher.iv + cipher.doFinal(replacement.toByteArray())
-                editor.putString(secretName, Base64.encodeToString(packed, Base64.NO_WRAP)).putString(bindingName, binding)
-            }
+            replacement.isNotEmpty() ->
+                editor.putString(secretName, sealRecoveryCredential(binding, replacement)).putString(bindingName, binding)
             clearCredential || !hasCredential(config) -> editor.remove(secretName).remove(bindingName)
         }
         check(editor.commit()) { "Не удалось сохранить настройки AI" }
@@ -78,25 +71,38 @@ internal class RecoveryAiSettings(context: Context) {
         if (!hasCredential(config)) return ""
         val binding = requireNotNull(config.credentialBinding())
         val encoded = prefs.getString("secret_${config.provider.name}", null) ?: return ""
-        val packed = ByteBuffer.wrap(Base64.decode(encoded, Base64.DEFAULT))
-        val iv = ByteArray(AiIvSize).also { packed.get(it) }
-        val ciphertext = ByteArray(packed.remaining()).also { packed.get(it) }
-        val cipher = Cipher.getInstance(AiCipher).apply {
-            init(Cipher.DECRYPT_MODE, aiKey(create = false), GCMParameterSpec(AiTagSize, iv))
-            updateAAD(binding.toByteArray())
-        }
-        return cipher.doFinal(ciphertext).decodeToString()
+        return openRecoveryCredential(binding, encoded)
     }
+}
 
-    private fun aiKey(create: Boolean): SecretKey = synchronized(AiKeyAlias) {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(AiKeyAlias, null) as? SecretKey)?.let { return@synchronized it }
-        check(create)
-        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(AiKeyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256).build())
-        }.generateKey()
+internal fun sealRecoveryCredential(binding: String, value: String): String {
+    val cipher = Cipher.getInstance(AiCipher).apply {
+        init(Cipher.ENCRYPT_MODE, recoveryKey(create = true))
+        updateAAD(binding.toByteArray())
     }
+    check(cipher.iv.size == AiIvSize)
+    return Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()), Base64.NO_WRAP)
+}
+
+internal fun openRecoveryCredential(binding: String, encoded: String): String {
+    val packed = ByteBuffer.wrap(Base64.decode(encoded, Base64.DEFAULT))
+    val iv = ByteArray(AiIvSize).also { packed.get(it) }
+    val ciphertext = ByteArray(packed.remaining()).also { packed.get(it) }
+    val cipher = Cipher.getInstance(AiCipher).apply {
+        init(Cipher.DECRYPT_MODE, recoveryKey(create = false), GCMParameterSpec(AiTagSize, iv))
+        updateAAD(binding.toByteArray())
+    }
+    return cipher.doFinal(ciphertext).decodeToString()
+}
+
+private fun recoveryKey(create: Boolean): SecretKey = synchronized(AiKeyAlias) {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (store.getKey(AiKeyAlias, null) as? SecretKey)?.let { return@synchronized it }
+    check(create)
+    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+        init(KeyGenParameterSpec.Builder(AiKeyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build())
+    }.generateKey()
 }

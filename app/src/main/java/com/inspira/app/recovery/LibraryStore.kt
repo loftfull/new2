@@ -46,6 +46,7 @@ internal fun canonicalUrl(raw: String): String {
     if (instagramPost != null) return "https://www.instagram.com/${instagramPost.first}/${instagramPost.second}/"
     xPostId(raw)?.let { return xCanonicalPost(it) }
     maxMessagePath(raw)?.let { return "https://max.ru$it" }
+    vkWallPost(raw)?.let { return vkPostUrl(it) }
     val path = u.rawPath.ifBlank { "/" }
     val query = when {
         host == "youtu.be" -> null
@@ -78,7 +79,8 @@ internal fun sourceName(url: String): String {
     fun domain(d: String) = h == d || h.endsWith(".$d")
     return when { domain("instagram.com") -> "Instagram"; domain("youtube.com") || domain("youtu.be") -> "YouTube"
         domain("t.me") || domain("telegram.me") || domain("telegram.org") -> "Telegram"
-        xHost(h) -> "X"; h == "max.ru" || h == "web.max.ru" -> "MAX"; domain("vc.ru") -> "VC"; h.isBlank() -> "Файлы"; else -> "Internet" }
+        xHost(h) -> "X"; h == "max.ru" || h == "web.max.ru" -> "MAX"; vkHost(h) -> "VK"
+        domain("vc.ru") -> "VC"; h.isBlank() -> "Файлы"; else -> "Internet" }
 }
 internal data class LibraryEntry(val json: JSONObject) {
     val id get() = json.text("id")
@@ -151,7 +153,8 @@ internal data class LibraryEntry(val json: JSONObject) {
         json.text("recoveryPartKind") in setOf("Текст", "Скан") -> json.text("recoveryPartKind")
         orderedSocialMedia.size > 1 -> "Карусель"
         isReel() || expectsInstagramVideo() || youtubeVideoId(url) != null || isDirectVideoUrl(url) -> "Видео"
-        xPostId(url) == null && !telegramLinkHost(runCatching { URI(url).host }.getOrNull()) &&
+        xPostId(url) == null && vkWallPost(url) == null && maxMessagePath(url) == null &&
+            !telegramLinkHost(runCatching { URI(url).host }.getOrNull()) &&
             web?.text("readableText")?.isNotBlank() == true -> "Статья"
         (web?.text("instagramKind") == "CAROUSEL" || json.optJSONObject("publication")?.text("kind") == "CAROUSEL") &&
             content.isNotEmpty() -> "Карусель"
@@ -160,7 +163,7 @@ internal data class LibraryEntry(val json: JSONObject) {
         content.any { it.text("mimeType").startsWith("image/") } -> "Фото"
         attachments.any { it.text("mimeType") == "application/pdf" } -> "Документ"
         url.isBlank() && (json.text("originalText").isNotBlank() || json.has("recoveryReadingText")) -> "Текст"
-        source in setOf("Telegram", "X") && readerBody.isNotBlank() -> "Текст"
+        source in setOf("Telegram", "X", "VK", "MAX") && readerBody.isNotBlank() -> "Текст"
         else -> "Ссылка"
     }
     val cover: JSONObject? get() = pickCover { true }
@@ -1272,7 +1275,7 @@ internal class LibraryStore(
             if (c.moveToFirst()) c.getString(0) to (c.getLong(1) != 0L) else null
         }
         val matches = listOfNotNull(exact, findLegacyInstagram(normalized), findLegacyX(normalized),
-            findLegacyYouTube(normalized), findLegacyMax(normalized))
+            findLegacyYouTube(normalized), findLegacyMax(normalized), findLegacyVk(normalized))
         return matches.firstOrNull { !it.second } ?: matches.firstOrNull()
     }
 
@@ -1282,6 +1285,17 @@ internal class LibraryStore(
             arrayOf("%max.ru/c/%")).use { cursor ->
             while (cursor.moveToNext()) {
                 if (maxMessagePath(cursor.getString(2)) == path) return@use cursor.getString(0) to (cursor.getLong(1) != 0L)
+            }
+            null
+        }
+    }
+
+    private fun findLegacyVk(normalized: String): Pair<String, Boolean>? {
+        val post = vkWallPost(normalized) ?: return null
+        return readableDatabase.rawQuery("SELECT id,deleted,url FROM materials WHERE url LIKE ? ORDER BY deleted,rowid",
+            arrayOf("%wall$post%")).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (vkWallPost(cursor.getString(2)) == post) return@use cursor.getString(0) to (cursor.getLong(1) != 0L)
             }
             null
         }
