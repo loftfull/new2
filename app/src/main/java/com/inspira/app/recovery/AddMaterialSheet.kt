@@ -6,6 +6,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -26,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -69,6 +74,7 @@ internal fun AddMaterialSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
     val aiSettings = remember(context) { RecoveryAiSettings(context) }
     val aiClient = remember(context) { RecoveryAiClient(context) }
     val importPreferences = remember(context, store) { ImportPreferences(context, store.projectId) }
@@ -291,7 +297,11 @@ internal fun AddMaterialSheet(
         feedback = null
     }
 
+    val formScroll = key(share, linkedArticle, pickedFiles) { rememberScrollState() }
+    var showingAlso by rememberSaveable(share, linkedArticle, pickedFiles) { mutableStateOf(false) }
+
     fun changePanel(next: ImportPanel) {
+        if (next != panel) focus.clearFocus()
         if (next == ImportPanel.Tags) {
             pickerTags = selectedTags
             pickerRejectedHashtags = rejectedHashtags
@@ -468,9 +478,11 @@ internal fun AddMaterialSheet(
                 HubSearchField(query, { query = it.take(100) },
                     searchLabel, Modifier.fillMaxWidth())
             }
-            key(panel) {
-                Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.fillMaxWidth().weight(1f, fill = false).captureHeightMotion()) {
+                val scroll = if (panel == ImportPanel.Form) formScroll else key(panel) { rememberScrollState() }
+                Column(Modifier.fillMaxWidth().captureFade(panel, ScreenMotionMs).verticalScroll(scroll)
+                    .testTag("import-panel-scroll").padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (panel) {
                         ImportPanel.Entry -> {
                             ImportActionRow("clipboard", "Вставить ссылку", "Instagram, YouTube и другие сайты", primary = true, modifier = Modifier.testTag("paste-link")) {
@@ -604,6 +616,7 @@ internal fun AddMaterialSheet(
                                 ImportPreviewCard(metadata, original,
                                     displayTitle = displayedTitle,
                                     suggestedTitle = !titleEdited && proposedTitle.isNotBlank(),
+                                    modifier = if (preview != null) Modifier.captureFade(previewState) else Modifier,
                                     onDescription = { changePanel(ImportPanel.Description) },
                                     onEditTitle = if (!addingToExistingLink && duplicateId == null) {
                                         { titleExpanded = !titleExpanded }
@@ -756,7 +769,8 @@ internal fun AddMaterialSheet(
                                     Text(it.reason, style = HubType.Metadata, color = HubPalette.Muted)
                                 }
                                 if (aiDestination != null) Text("Направление предложено AI", style = HubType.Metadata, color = HubPalette.Muted)
-                                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(HubDimensions.CardRadius)).background(HubPalette.Surface)) {
+                                Column(Modifier.fillMaxWidth().captureHeightMotion()
+                                    .clip(RoundedCornerShape(HubDimensions.CardRadius)).background(HubPalette.Surface)) {
                                     if (!addingToExistingLink && placement.inLibrary) {
                                         ImportParameterRow("folder", "Основная тема", topicSummary) { changePanel(ImportPanel.Topic) }
                                         if (displayedTopic != null && displayedTopic != "Без темы") {
@@ -773,25 +787,26 @@ internal fun AddMaterialSheet(
                                         ImportParameterRow("stack", "Коллекции", collectionSummary, modifier = Modifier.testTag("capture-collections")) { changePanel(ImportPanel.Collections) }
                                     }
                                 }
-                                var showingAlso by rememberSaveable { mutableStateOf(false) }
                                 TextButton(onClick = { showingAlso = !showingAlso }, enabled = !busy) {
                                     Text(if (showingAlso) "Закрыть дополнительные направления" else "Также добавить…")
                                 }
-                                if (showingAlso) {
-                                    if (manualDestination != null && ruleKey != null) {
-                                        HubSelectionRow("Запомнить для ${catalogSourceLabel(ruleKey)}", rememberDestination,
-                                            { rememberDestination = !rememberDestination }, multiple = true, enabled = !busy)
-                                    }
-                                    if (destination != CaptureDestination.Library) HubSelectionRow("В библиотеку", alsoLibrary,
-                                        onClick = { alsoLibrary = !alsoLibrary; manuallyEdited = true }, enabled = !busy)
-                                    if (destination != CaptureDestination.Collections && activeCollections.isEmpty()) {
-                                        ImportParameterRow("stack", "В коллекции", collectionSummary, modifier = Modifier.testTag("capture-collections")) { changePanel(ImportPanel.Collections) }
-                                    }
-                                    if (destination != CaptureDestination.Notes) HubSelectionRow("В заметки", alsoNotes,
-                                        onClick = { alsoNotes = !alsoNotes; manuallyEdited = true }, enabled = !busy)
-                                    if (destination != CaptureDestination.Notes && alsoNotes) {
-                                        ImportParameterRow("edit", "Запись", entriesById[noteId]?.title ?: "Новая заметка") {
-                                            changePanel(ImportPanel.Notes)
+                                Column(Modifier.fillMaxWidth().captureHeightMotion()) {
+                                    if (showingAlso) {
+                                        if (manualDestination != null && ruleKey != null) {
+                                            HubSelectionRow("Запомнить для ${catalogSourceLabel(ruleKey)}", rememberDestination,
+                                                { rememberDestination = !rememberDestination }, multiple = true, enabled = !busy)
+                                        }
+                                        if (destination != CaptureDestination.Library) HubSelectionRow("В библиотеку", alsoLibrary,
+                                            onClick = { alsoLibrary = !alsoLibrary; manuallyEdited = true }, enabled = !busy)
+                                        if (destination != CaptureDestination.Collections && activeCollections.isEmpty()) {
+                                            ImportParameterRow("stack", "В коллекции", collectionSummary, modifier = Modifier.testTag("capture-collections")) { changePanel(ImportPanel.Collections) }
+                                        }
+                                        if (destination != CaptureDestination.Notes) HubSelectionRow("В заметки", alsoNotes,
+                                            onClick = { alsoNotes = !alsoNotes; manuallyEdited = true }, enabled = !busy)
+                                        if (destination != CaptureDestination.Notes && alsoNotes) {
+                                            ImportParameterRow("edit", "Запись", entriesById[noteId]?.title ?: "Новая заметка") {
+                                                changePanel(ImportPanel.Notes)
+                                            }
                                         }
                                     }
                                 }
@@ -983,6 +998,7 @@ internal fun ImportPreviewCard(
     onDescription: (() -> Unit)? = null,
     onEditTitle: (() -> Unit)? = null,
     suggestedTitle: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     var expanded by rememberSaveable(url, preview.description) { mutableStateOf(false) }
     var canExpand by remember(url, preview.description) { mutableStateOf(false) }
@@ -1000,7 +1016,8 @@ internal fun ImportPreviewCard(
         preview.videoCount?.let { "Видео: $it" },
         preview.slides.takeIf { it > 1 && preview.imageCount == null && preview.videoCount == null }?.let { "Слайдов: $it" },
     )
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(HubDimensions.CardRadius)).background(HubPalette.Surface)
+    Column(modifier.fillMaxWidth().captureHeightMotion()
+        .clip(RoundedCornerShape(HubDimensions.CardRadius)).background(HubPalette.Surface)
         .padding(horizontal = 10.dp, vertical = 8.dp).testTag("import-preview"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
             val thumb = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp))
@@ -1149,29 +1166,46 @@ internal fun LinkInput(
 
 @Composable
 private fun CaptureDestinationSelector(selected: CaptureDestination, enabled: Boolean, onSelect: (CaptureDestination) -> Unit) {
-    val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
-    val row = Modifier.fillMaxWidth().selectableGroup().testTag("capture-destinations")
-    Row(if (largeText) row.horizontalScroll(rememberScrollState()) else row,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (option in CaptureDestination.entries) {
-            val shape = RoundedCornerShape(HubDimensions.FieldRadius)
-            val active = option == selected
-            val fill by androidx.compose.animation.animateColorAsState(
-                if (active) HubPalette.Selected else HubPalette.Surface,
-                androidx.compose.animation.core.tween(180), label = "Capture destination")
-            Box((if (largeText) Modifier.widthIn(min = 134.dp) else Modifier.weight(1f))
-                .heightIn(min = HubDimensions.TouchTarget).clip(shape).background(fill)
-                .selectable(active, enabled, Role.RadioButton) { onSelect(option) }
-                .testTag("capture-destination-${option.name}").padding(horizontal = 4.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center) {
-                val tint = if (active) HubPalette.Accent else HubPalette.Ink
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Glyph(when (option) {
-                        CaptureDestination.Library -> "library"
-                        CaptureDestination.Collections -> "stack"
-                        CaptureDestination.Notes -> "edit"
-                    }, tint, 18.dp)
-                    Text(option.label, style = HubType.Metadata, color = tint)
+    val largeText = LocalDensity.current.fontScale >= 1.5f
+    val gap = 4.dp
+    val shape = RoundedCornerShape(HubDimensions.FieldRadius)
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("capture-destinations")) {
+        val options = CaptureDestination.entries
+        val cell = ((maxWidth - gap * (options.size - 1)) / options.size)
+            .coerceAtLeast(if (largeText) 142.dp else 0.dp)
+        val width = cell * options.size + gap * (options.size - 1)
+        val slide by animateDpAsState((cell + gap) * options.indexOf(selected), tween(ScreenMotionMs),
+            label = "Capture destination")
+        val rail = Modifier.fillMaxWidth()
+        Box(if (largeText) rail.horizontalScroll(rememberScrollState()) else rail) {
+            Box(Modifier.width(width)) {
+                Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    repeat(options.size) {
+                        Box(Modifier.width(cell).fillMaxHeight().background(HubPalette.Surface, shape))
+                    }
+                }
+                Box(Modifier.matchParentSize()) {
+                    Box(Modifier.offset(x = slide).width(cell).fillMaxHeight().background(HubPalette.Selected, shape))
+                }
+                Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    for (option in options) {
+                        val active = option == selected
+                        val tint by animateColorAsState(if (active) HubPalette.Accent else HubPalette.Ink,
+                            tween(SelectionMotionMs), label = "Capture destination icon")
+                        Box(Modifier.width(cell).heightIn(min = HubDimensions.TouchTarget).clip(shape)
+                            .selectable(active, enabled, Role.RadioButton) { onSelect(option) }
+                            .testTag("capture-destination-${option.name}").padding(horizontal = 4.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Glyph(when (option) {
+                                    CaptureDestination.Library -> "library"
+                                    CaptureDestination.Collections -> "stack"
+                                    CaptureDestination.Notes -> "edit"
+                                }, tint, 18.dp)
+                                Text(option.label, style = HubType.Metadata, color = tint)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1196,7 +1230,8 @@ private fun ImportTagSummary(
         if (selected.isNotEmpty()) Text("Будут сохранены · ${selected.size}", style = HubType.Metadata, color = HubPalette.Muted)
         if (selected.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(selected, key = ::tagKey) { label ->
-                TagChip(label, picked = true, enabled = enabled, onRemove = { onRemove(label) })
+                TagChip(label, modifier = Modifier.captureFade(label), picked = true, enabled = enabled,
+                    onRemove = { onRemove(label) })
             }
         }
         if (candidates.isNotEmpty()) {

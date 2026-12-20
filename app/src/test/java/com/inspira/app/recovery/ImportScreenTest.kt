@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -135,6 +136,29 @@ class ImportScreenTest {
             androidx.test.espresso.Espresso.pressBack()
             compose.onNodeWithText("Сохранить").assertIsDisplayed()
             compose.onNodeWithTag("import-url").assertTextContains(sample)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-rRU-w320dp-h640dp-xhdpi")
+    fun returnFromTagsKeepsTheFormScrollAndTheSaveButton() {
+        LibraryStore(context).use { store ->
+            val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, sample)
+            open(store, share)
+            val tags = compose.onNodeWithTag("import-tags-action")
+            val scroll = compose.onNodeWithTag("import-panel-scroll")
+            fun position() = scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            compose.onNodeWithText("Также добавить…").performScrollTo().performClick()
+            tags.performScrollTo()
+            val before = position()
+            assertTrue(before > 0)
+            tags.performClick()
+            compose.onNodeWithText("Теги материала").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Назад к материалу").performClick()
+            assertEquals(before, position(), 2f)
+            compose.onNodeWithText("Закрыть дополнительные направления").assertExists()
+            compose.onNodeWithText("Сохранить").assertIsDisplayed()
+            capture("MOTION-form-return-320dp")
         }
     }
 

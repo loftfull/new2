@@ -1,5 +1,7 @@
 package com.inspira.app.recovery
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -147,9 +149,12 @@ internal fun TagChip(
     fitLabel: Boolean = false,
 ) {
     val shape = RoundedCornerShape(HubDimensions.FieldRadius)
-    val ink = if (picked) HubPalette.Accent else HubPalette.Ink
-    val fill = if (picked) HubPalette.AccentSoft else HubPalette.Surface
-    val border = if (picked) HubPalette.Accent else HubPalette.Border
+    val ink by animateColorAsState(if (picked) HubPalette.Accent else HubPalette.Ink,
+        tween(SelectionMotionMs), label = "Tag text")
+    val fill by animateColorAsState(if (picked) HubPalette.AccentSoft else HubPalette.Surface,
+        tween(SelectionMotionMs), label = "Tag surface")
+    val border by animateColorAsState(if (picked) HubPalette.Accent else HubPalette.Border,
+        tween(SelectionMotionMs), label = "Tag border")
     val fitText = fitLabel || count != null
     Box(modifier.widthIn(max = 238.dp).sizeIn(minWidth = HubDimensions.TouchTarget, minHeight = HubDimensions.TouchTarget)
         .then(if (onClick != null && onRemove == null) Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
@@ -213,8 +218,11 @@ internal fun SelectedTagChips(
     val ordered = remember(tags) { alphabeticalTags(tags) }
     FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         ordered.forEach { tag ->
-            TagChip(tag, picked = true, enabled = enabled, onClick = onRename?.let { { it(tag) } },
-                onRemove = { onRemove(tag) }, removeLabel = removeLabel, rename = onRename != null)
+            key(tagKey(tag)) {
+                TagChip(tag, modifier = Modifier.captureFade(tag), picked = true, enabled = enabled,
+                    onClick = onRename?.let { { it(tag) } }, onRemove = { onRemove(tag) },
+                    removeLabel = removeLabel, rename = onRename != null)
+            }
         }
     }
 }
