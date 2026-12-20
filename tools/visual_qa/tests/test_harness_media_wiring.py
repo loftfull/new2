@@ -52,8 +52,13 @@ def test_only_the_harness_variant_runs_the_tests() -> None:
     may run the tests.
     """
     gradle = GRADLE.read_text(encoding="utf-8")
-    assert 'beforeVariants(selector().withBuildType("debug")) { it.enableUnitTest = false }' in gradle
-    assert 'beforeVariants(selector().withBuildType("release")) { it.enableUnitTest = false }' in gradle
+    # AGP 9 took `enableUnitTest` away from the plain variant builder, so the
+    # tests of a host are switched through the map of the host tests now.
+    assert "it.enableUnitTest" not in gradle
+    assert 'selector().withBuildType("debug")' in gradle
+    assert 'selector().withBuildType("release")' in gradle
+    assert gradle.count("?.enable = false") == 2
+    assert "HostTestBuilder.UNIT_TEST_TYPE" in gradle
 
 
 def test_the_capture_runs_against_the_harness_variant() -> None:

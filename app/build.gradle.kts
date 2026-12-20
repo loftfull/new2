@@ -1,5 +1,7 @@
 @file:OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
 
+import com.android.build.api.variant.HasHostTestsBuilder
+import com.android.build.api.variant.HostTestBuilder
 import java.io.File
 
 plugins {
@@ -97,9 +99,17 @@ android {
 // resources of the tested variant, so the product variants must not run the
 // harness tests: they would compile against an R class without the media and
 // would render the reference screens without their pictures.
+//
+// AGP 9 took `enableUnitTest` away from the plain variant builder, so the
+// tests of a host are switched through the map of the host tests now. This is
+// the way the sample "disableTests" of Google's gradle-recipes does it.
 androidComponents {
-    beforeVariants(selector().withBuildType("debug")) { it.enableUnitTest = false }
-    beforeVariants(selector().withBuildType("release")) { it.enableUnitTest = false }
+    beforeVariants(selector().withBuildType("debug")) {
+        (it as? HasHostTestsBuilder)?.hostTests?.get(HostTestBuilder.UNIT_TEST_TYPE)?.enable = false
+    }
+    beforeVariants(selector().withBuildType("release")) {
+        (it as? HasHostTestsBuilder)?.hostTests?.get(HostTestBuilder.UNIT_TEST_TYPE)?.enable = false
+    }
 }
 
 roborazzi {

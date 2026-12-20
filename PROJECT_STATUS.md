@@ -97,6 +97,44 @@ package-local имя, которое использует production-код, д�
 ресурсы — **26 production, 17 harness, 0 tooling, 0 unused**; структура
 Kotlin — **263 файла (88 production + 175 тестов), 0 разорванных файлов**.
 
+## 0.79.4-recovery · Сборка на GitHub Actions возвращена
+
+Сборка падала трижды, и каждый раз по-своему. Разбор — с подтверждёнными
+ссылками на issue и документацию — в `docs/ci/github-solutions.md`.
+
+- **Android SDK ставится из индекса пакетов Google.** Стороннее действие
+  `android-actions/setup-android` удалено: у него открытые issue на
+  распаковку архива (#369), на «SDK location not found» (#362), на несовместимость
+  класса с Java (#378) и на пропавший пакет build-tools (#546).
+  `tools/ci/android_sdk_url.py` читает `repository2-3.xml` и возвращает архив
+  `cmdline-tools;latest` для Linux — версия не написана вручную, поэтому её
+  отзыв Google не ломает сборку. SDK разворачивается в `/tmp/android-sdk`,
+  APK сохраняется в артефакте Actions вместе с доказательствами.
+- **Валидатор workflow больше не отклоняет файл.** По официальной таблице
+  Context availability у `jobs.<job_id>.env` нет контекста `runner`; путь
+  написан константой, а `$RUNNER_TEMP` используется только внутри шагов.
+- **Launcher образа runner'а больше не принимается за компилятор.** Образ
+  несёт Kotlin (в readme `actions/runner-images` для Ubuntu 24.04 указана
+  строка `Kotlin 2.4.21`), и `kotlinc` на `PATH` — это shell-скрипт, а harness
+  запускает компилятор как `java -cp <jar>`. Теперь launcher разрешается в
+  `kotlin-compiler.jar` своей дистрибуции, а launcher без jar'а считается
+  отсутствием компилятора; workflow ставит официальный пакет `kotlin-compiler`
+  из npm до гейта и закрепляет его в `KOTLIN_COMPILER_JAR`.
+- **Падение теперь можно прочитать.** Лог упавшего шага виден только в
+  веб-интерфейсе Actions, а он просит войти; в checks pull request'а было
+  видно лишь `Process completed with exit code 1`. Вывод Python-гейта и
+  каждого Gradle-шага сохраняется, а `tools/ci/annotate_pytest_failure.py` и
+  `tools/ci/annotate_gradle_failure.py` копируют причину в аннотации check'а,
+  которые отдаёт API. Так были найдены обе последние неисправности.
+- **Страница состояния проекта.** `docs/index.html` и `docs/index.md`
+  показывают, что сделано, чем это проверено и где смотреть дальше; на
+  ветке `arena/3dcb2df7-new2` она собрана как статический сайт.
+
+Проверено: **470 тестов Visual QA, 0 ошибок**; испытание маршрутизации —
+**30 из 30** живых ссылок; Kotlin-тест корпуса собран и прошёл против
+поднятых production-правил; символы — **267 файлов, 3199 объявлений,
+0 ошибок**; ресурсы — **26 production, 17 harness, 0 unused**.
+
 ## 0.79.4-recovery · Разделение производственного кода и эталонной оснастки
 
 Производственный источник теперь содержит только `MainActivity.kt` и пакет
