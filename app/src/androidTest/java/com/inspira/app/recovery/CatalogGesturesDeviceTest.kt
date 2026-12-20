@@ -3,8 +3,6 @@ package com.inspira.app.recovery
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -87,69 +85,38 @@ class CatalogGesturesDeviceTest {
         compose.onNodeWithText("Материал").assertExists()
     }
 
-    @Test fun sourcesInTheRailAndIndexFilterTheSameCatalog() {
+    @Test fun singleSourceAndInlineExpansionFilterTheSameCatalog() {
         val preferences = CatalogSourcePreferences(InstrumentationRegistry.getInstrumentation().targetContext)
         preferences.mode = SourceDisplayMode.ICONS
         preferences.shape = SourceIconShape.ROUND
+        preferences.pinned = defaultCatalogPins
         start()
         val count = compose.onNodeWithTag("catalog-count", useUnmergedTree = true)
         val instagram = compose.onNodeWithTag("catalog-source-Instagram")
         val youtube = compose.onNodeWithTag("catalog-source-YouTube")
         val rail = compose.onNodeWithTag("catalog-source-rail")
-        val reset = compose.onNodeWithTag("catalog-source-Все")
-        reset.assertIsDisplayed().assertIsSelected().assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-        val resetLeft = reset.fetchSemanticsNode().boundsInRoot.left
-        val youtubeFace = compose.onNodeWithTag("source-round-YouTube", useUnmergedTree = true)
-        val unselectedFace = youtubeFace.captureToImage().toPixelMap()
-        val unselectedTab = youtube.captureToImage().toPixelMap()
-        val round = compose.onNodeWithTag("source-round-Instagram", useUnmergedTree = true)
-        round.assertWidthIsEqualTo(32.dp).assertHeightIsEqualTo(32.dp)
-        instagram.performClick().assertIsSelected()
+        val more = compose.onNodeWithTag("catalog-source-more").assertIsDisplayed()
+        val moreBounds = more.getUnclippedBoundsInRoot()
+        compose.onNodeWithTag("catalog-source-Все").assertDoesNotExist()
+        instagram.assertIsNotSelected().performClick().assertIsSelected()
+        count.assertTextEquals("6 материалов")
         youtube.performClick().assertIsSelected()
-        instagram.assertIsSelected()
-        val selectedFace = youtubeFace.captureToImage().toPixelMap()
-        val selectedTab = youtube.captureToImage().toPixelMap()
-        val sampleX = selectedFace.width / 2
-        val sampleY = selectedFace.height / 9
-        org.junit.Assert.assertEquals(unselectedFace[sampleX, sampleY], selectedFace[sampleX, sampleY])
-        org.junit.Assert.assertEquals(unselectedFace[sampleX, selectedFace.height / 2], selectedFace[sampleX, selectedFace.height / 2])
-        val tabX = selectedTab.width / 2
-        val tabY = selectedTab.height / 8
-        org.junit.Assert.assertTrue(selectedTab[tabX, tabY].luminance() < unselectedTab[tabX, tabY].luminance() - .01f)
-        round.assertWidthIsEqualTo(32.dp).assertHeightIsEqualTo(32.dp)
-        count.assertTextEquals("12 материалов")
-        reset.assertContentDescriptionEquals("Сбросить выбор источников")
-        val x = compose.onNodeWithTag("catalog-source-X")
-        val xFace = compose.onNodeWithTag("source-round-X", useUnmergedTree = true)
-        rail.performScrollToNode(hasTestTag("catalog-source-X"))
-        org.junit.Assert.assertEquals(resetLeft, reset.fetchSemanticsNode().boundsInRoot.left)
-        val beforeX = xFace.captureToImage().toPixelMap()
-        x.performClick().assertIsSelected()
-        val afterX = xFace.captureToImage().toPixelMap()
-        val xColumn = afterX.width / 2
-        val xRow = afterX.height * 8 / 9
-        org.junit.Assert.assertEquals(beforeX[xColumn, xRow], afterX[xColumn, xRow])
-        x.performClick().assertIsNotSelected()
-        compose.onNodeWithContentDescription("Прочее · источники").performClick()
-        compose.onNode(hasText("Настройки источников") and hasAnyAncestor(isPopup())).performClick()
-        compose.onNodeWithTag("source-shape-ROUNDED_SQUARE").performScrollTo().performClick().assertIsSelected()
-        compose.onNodeWithContentDescription("Закрыть настройки источников").performClick()
-        rail.performScrollToNode(hasTestTag("catalog-source-Instagram"))
-        round.assertDoesNotExist()
-        compose.onNodeWithTag("source-square-Instagram", useUnmergedTree = true)
-            .assertWidthIsEqualTo(32.dp).assertHeightIsEqualTo(32.dp)
-        instagram.assertIsSelected()
-        rail.performScrollToNode(hasTestTag("catalog-source-YouTube"))
-        youtube.assertIsSelected()
-        compose.onNodeWithContentDescription("Прочее · источники").performClick()
-        compose.onNode(hasText("Все источники") and hasAnyAncestor(isPopup())).performClick()
-        compose.onNodeWithTag("catalog-index-search").performTextInput("Telegram")
-        compose.onNode(hasText("Telegram") and isSelectable() and hasAnyAncestor(isDialog()))
-            .performClick().assertIsSelected()
-        compose.onNodeWithTag("catalog-sources-done").performClick()
-        compose.onNodeWithTag("catalog-source-Telegram").assertIsSelected()
-        count.assertTextEquals("18 материалов")
-        reset.assertIsDisplayed().performClick().assertIsSelected()
+        instagram.assertIsNotSelected()
+        count.assertTextEquals("6 материалов")
+        youtube.performClick().assertIsNotSelected()
+        count.assertTextEquals("24 материала")
+        rail.performScrollToNode(hasTestTag("catalog-source-VK"))
+        org.junit.Assert.assertEquals(moreBounds, more.getUnclippedBoundsInRoot())
+        more.performClick()
+        compose.onNodeWithTag("source-expansion-panel").assertIsDisplayed()
+        compose.onNodeWithTag("source-expansion-Instagram").assertDoesNotExist()
+        val extra = compose.onNodeWithTag("source-expansion-Telegram").assertIsDisplayed()
+        extra.performClick()
+        compose.onNodeWithTag("source-expansion-panel").assertDoesNotExist()
+        val telegram = compose.onNodeWithTag("catalog-source-Telegram")
+        telegram.assertIsDisplayed().assertIsSelected()
+        count.assertTextEquals("6 материалов")
+        telegram.performClick().assertDoesNotExist()
         count.assertTextEquals("24 материала")
     }
 }

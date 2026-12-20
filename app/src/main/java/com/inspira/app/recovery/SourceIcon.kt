@@ -1,6 +1,10 @@
 package com.inspira.app.recovery
 
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,10 +31,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +45,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import com.inspira.app.R
 import java.io.File
 import java.net.URI
 import java.util.Locale
@@ -78,6 +87,108 @@ internal fun sourceBrand(key: String, url: String? = null): SourceBrand? {
         key == "VK" || hostIs("vk.com") || hostIs("vk.ru") -> SourceBrand.VK
         key == "X" || xHost(host) -> SourceBrand.X
         else -> null
+    }
+}
+
+private data class OrbitBrandArtwork(
+    @param:DrawableRes val icon: Int,
+    val color: Color,
+    val size: Dp = 24.dp,
+    @param:DrawableRes val activeIcon: Int = icon,
+    val keepColorOnActive: Boolean = false,
+)
+
+private val orbitBrandArtwork = mapOf(
+    "Instagram" to OrbitBrandArtwork(R.drawable.ic_orbit_source_instagram, Color(0xFFFF0069), 22.dp),
+    "YouTube" to OrbitBrandArtwork(R.drawable.ic_orbit_source_youtube, Color(0xFFFF0000), 28.dp),
+    "Pinterest" to OrbitBrandArtwork(R.drawable.ic_orbit_source_pinterest, Color(0xFFBD081C), 23.dp),
+    "X" to OrbitBrandArtwork(R.drawable.ic_orbit_source_x, Color.Black, 21.dp),
+    "VK" to OrbitBrandArtwork(R.drawable.ic_orbit_source_vk, Color(0xFF0077FF), 26.dp),
+    "Telegram" to OrbitBrandArtwork(R.drawable.ic_orbit_source_telegram, Color(0xFF26A5E4)),
+    "GitHub" to OrbitBrandArtwork(R.drawable.ic_orbit_source_github, Color.Black),
+    "Reddit" to OrbitBrandArtwork(R.drawable.ic_orbit_source_reddit, Color(0xFFFF4500), keepColorOnActive = true),
+    "Дзен" to OrbitBrandArtwork(R.drawable.ic_orbit_source_dzen_dark, Color(0xFF202022), 22.dp,
+        activeIcon = R.drawable.ic_orbit_source_dzen_light),
+    "MAX" to OrbitBrandArtwork(R.drawable.ic_orbit_source_max, Color.Black),
+)
+
+internal fun hasOrbitBrandArtwork(key: String): Boolean = key in orbitBrandArtwork
+
+private fun orbitIconContrast(color: Color, fill: Color): Float {
+    val foreground = color.luminance() + .05f
+    val background = fill.luminance() + .05f
+    return maxOf(foreground, background) / minOf(foreground, background)
+}
+
+/** Artwork only. The parent supplies the target, source name and selection semantics. */
+@Composable
+internal fun OrbitSourceBadge(key: String, active: Boolean, shape: SourceIconShape, modifier: Modifier = Modifier) {
+    val artwork = orbitBrandArtwork[key]
+    val color = artwork?.color ?: HubPalette.Accent
+    val selection by animateFloatAsState(if (active) 1f else 0f, tween(150), label = "Источник")
+    val fill = lerp(HubPalette.Surface, color, selection)
+    val whiteContrast = orbitIconContrast(Color.White, fill)
+    val brandContrast = orbitIconContrast(color, fill)
+    val ink = when {
+        selection == 0f -> color
+        selection == 1f -> Color.White
+        brandContrast >= 3f && brandContrast >= whiteContrast -> color
+        whiteContrast >= 3f && whiteContrast >= orbitIconContrast(Color.Black, fill) -> Color.White
+        artwork?.activeIcon != artwork?.icon -> color
+        else -> Color.Black
+    }
+    Box(modifier.testTag("orbit-source-badge-$key"), contentAlignment = Alignment.Center) {
+        val shapeTag = when (shape) {
+            SourceIconShape.ROUND -> "source-round-$key"
+            SourceIconShape.ROUNDED_SQUARE -> "source-square-$key"
+            SourceIconShape.SQUIRCLE -> "source-squircle-$key"
+        }
+        Box(Modifier.fillMaxSize().clip(shape.badgeShape).background(fill).testTag(shapeTag),
+            contentAlignment = Alignment.Center) {
+            if (artwork != null) {
+                // Preserve Reddit OrangeRed and a separate neutral surface for the mark in both states.
+                val logoBackground = if (artwork.keepColorOnActive) Modifier.background(Color.White, RoundedCornerShape(7.dp)) else Modifier
+                val resource = if (ink == Color.White) artwork.activeIcon else artwork.icon
+                Image(painterResource(resource), contentDescription = null,
+                    modifier = Modifier.size(artwork.size).then(logoBackground),
+                    colorFilter = when {
+                        artwork.activeIcon != artwork.icon -> null
+                        artwork.keepColorOnActive -> ColorFilter.tint(color)
+                        else -> ColorFilter.tint(ink)
+                    })
+            } else {
+                OrbitFallbackArtwork(key, ink)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrbitFallbackArtwork(key: String, ink: Color) {
+    val cacheKey = orbitSourceIconCacheKey(key)
+    val context = LocalContext.current.applicationContext
+    val cache = remember(context) { SourceIconCache(context) }
+    val revision by sourceIconCacheRevision.collectAsState()
+    val cached by keyedContent(cacheKey, revision) {
+        produceState<File?>(null) {
+            value = withContext(Dispatchers.IO) { cache.cachedIcon(cacheKey) }
+        }
+    }
+    val icon = when (key) {
+        "Файлы" -> "folder"
+        "Internet" -> "link"
+        else -> null
+    }
+    when {
+        cached != null -> LocalPicture(cached, "", Modifier.size(22.dp).clip(RoundedCornerShape(4.dp)), fit = true, target = 48)
+        icon != null -> Glyph(icon, ink, 22.dp)
+        else -> {
+            val initial = catalogSourceLabel(key).firstOrNull(Char::isLetterOrDigit)?.uppercaseChar()
+            val lettering = with(LocalDensity.current) { 16.dp.toSp() }
+            if (initial == null) Glyph("link", ink, 22.dp)
+            else Text(initial.toString(), color = ink, fontSize = lettering, lineHeight = lettering,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+        }
     }
 }
 

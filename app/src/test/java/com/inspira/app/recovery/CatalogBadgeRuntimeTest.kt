@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -362,9 +361,9 @@ class CatalogBadgeRuntimeTest {
 
     @Test
     @Config(qualifiers = "w320dp-h760dp-xhdpi")
-    fun sourceResetOnlyShowsARedArrowWhileSourcesAreSelected() {
+    fun sourceSelectionHasNoResetSlotAndOverflowStaysFixedOnTheRight() {
         val selected = mutableStateOf(emptyList<String>())
-        val materials = listOf(catalogPhoto("source-reset-photo", 90, 160))
+        val materials = listOf(catalogPhoto("source-dock-photo", 90, 160))
         compose.setContent {
             RecoveryTheme {
                 LibraryCatalog(materials, materials, store, selected.value, null, 1, true,
@@ -374,31 +373,22 @@ class CatalogBadgeRuntimeTest {
                     onSourceSettings = {})
             }
         }
-        val reset = compose.onNodeWithTag("catalog-source-Все", useUnmergedTree = true)
-        val slot = reset.getUnclippedBoundsInRoot()
-        fun color(): Int {
-            val bitmap = reset.captureToImage().asAndroidBitmap()
-            return bitmap.getPixel(bitmap.width / 2, bitmap.height / 7)
-        }
-        reset.assertHasNoClickAction()
-        val clearColor = color()
-        compose.onRoot().captureRoboImage("recovery-sources-reset-inactive.png")
-        for (source in listOf("Instagram", "YouTube")) {
-            compose.onNodeWithTag("catalog-source-$source").performClick().assertIsSelected()
-        }
-        assertEquals(2, selected.value.size)
-        assertEquals(slot, reset.getUnclippedBoundsInRoot())
-        reset.assertContentDescriptionEquals("Сбросить выбор источников").assertHasClickAction()
-        assertEquals(clearColor, color())
-        reset.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-        val pixels = reset.captureToImage().asAndroidBitmap()
-        val redPixels = (0 until pixels.height).sumOf { y ->
-            (0 until pixels.width).count { x -> pixels.getPixel(x, y) == HubPalette.Danger.toArgb() }
-        }
-        assertTrue(redPixels in 1 until pixels.width * pixels.height / 12)
-        compose.onRoot().captureRoboImage("recovery-sources-reset-active.png")
-        reset.performClick().assertHasNoClickAction()
-        assertEquals(clearColor, color())
+        val more = compose.onNodeWithTag("catalog-source-more").assertIsDisplayed().assertHasClickAction()
+        val dock = compose.onNodeWithTag("catalog-source-surface").getUnclippedBoundsInRoot()
+        val slot = more.getUnclippedBoundsInRoot()
+        val instagram = compose.onNodeWithTag("catalog-source-Instagram").assertIsDisplayed()
+        val youtube = compose.onNodeWithTag("catalog-source-YouTube").assertIsDisplayed()
+        compose.onNodeWithTag("catalog-source-Все", useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(instagram.getUnclippedBoundsInRoot().left - dock.left <= 12.dp)
+        assertTrue(dock.right - slot.right <= 12.dp)
+        instagram.performClick().assertIsSelected()
+        youtube.performClick().assertIsSelected()
+        instagram.assertIsNotSelected()
+        assertEquals(listOf("YouTube"), selected.value)
+        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-VK"))
+        assertEquals(slot, more.getUnclippedBoundsInRoot())
+        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-YouTube"))
+        youtube.performClick().assertIsNotSelected()
         assertTrue(selected.value.isEmpty())
     }
 

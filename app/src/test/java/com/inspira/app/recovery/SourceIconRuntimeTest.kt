@@ -75,16 +75,21 @@ class SourceIconRuntimeTest {
     }
 
     @Test fun iconSourceRailKeepsNamedSelectionAndExposesItsLabelOnLongPress() {
-        val selected = mutableStateOf(ALL_CATALOG_SOURCES)
+        val selected = mutableStateOf<String?>(null)
         val sources = listOf(CatalogSource(ALL_CATALOG_SOURCES, 4), CatalogSource("Instagram", 2),
             CatalogSource("YouTube", 1), CatalogSource("web:news.example", 1), CatalogSource("Internet", 1))
-        compose.setContent { CatalogSourceRail(sources, selected.value) { selected.value = it } }
+        compose.setContent {
+            RecoveryTheme {
+                SourceDock(sources, selected.value, SourceDisplayMode.ICONS, SourceIconShape.ROUND,
+                    listOf("Instagram", "YouTube"), {}, { selected.value = it.takeUnless { it == selected.value } }, {})
+            }
+        }
         val instagram = compose.onNodeWithTag("catalog-source-Instagram")
         instagram.assertContentDescriptionEquals("Instagram").assertHeightIsAtLeast(48.dp).performClick()
         instagram.assertIsSelected()
         assertEquals("Instagram", selected.value)
         compose.onNodeWithText("Instagram").assertDoesNotExist()
-        compose.onNodeWithTag("catalog-source-web:news.example").assertContentDescriptionEquals("news.example")
+        compose.onNodeWithTag("catalog-source-web:news.example").assertDoesNotExist()
         compose.onRoot().captureRoboImage("recovery-source-icon-rail.png")
         instagram.performSemanticsAction(SemanticsActions.OnLongClick) { assertTrue(it()) }
         compose.onNodeWithTag("source-tooltip-Instagram").assertIsDisplayed()

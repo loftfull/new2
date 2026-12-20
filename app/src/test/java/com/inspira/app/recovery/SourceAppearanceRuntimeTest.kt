@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -40,73 +43,104 @@ class SourceAppearanceRuntimeTest {
     }
     @After fun close() { CatalogSourcePreferences(context).mode = SourceDisplayMode.ICONS; store.close() }
 
-    @Test fun sourceSettingsPersistAllThreeModesAndRemainLastAfterSitesAndFiles() {
+    @androidx.compose.runtime.Composable
+    private fun appearanceFixture() {
+        val preferences = CatalogSourcePreferences(context)
+        var mode by rememberSaveable { mutableStateOf(preferences.mode) }
+        var shape by rememberSaveable { mutableStateOf(preferences.shape) }
+        var settings by rememberSaveable { mutableStateOf(false) }
+        val sources = defaultCatalogPins.map { CatalogSource(it, 1) } +
+            listOf(CatalogSource("web:news.example", 1), CatalogSource("Файлы", 1))
+        RecoveryTheme {
+            SourceDock(sources, "Instagram", mode, shape, defaultCatalogPins, {}, {}, { settings = true })
+            if (settings) CatalogSourceAppearanceSheet(mode, shape, { settings = false }, onShape = {
+                shape = it
+                preferences.shape = it
+            }, onSelect = {
+                mode = it
+                preferences.mode = it
+            })
+        }
+    }
+
+    private fun openAppearance() {
+        compose.onNodeWithTag("catalog-source-more").performClick()
+        compose.onNodeWithTag("source-manage-open").performClick()
+        compose.onNodeWithTag("source-appearance").performClick()
+    }
+
+    @Test fun sourceSettingsPersistAllThreeModesAndOverflowStaysOutsideRail() {
         val restore = StateRestorationTester(compose)
-        val sources = listOf(CatalogSource("Все", 3), CatalogSource("Instagram", 2), CatalogSource("web:news.example", 1))
-        restore.setContent { CatalogSourceRail(sources, "Instagram") {} }
+        restore.setContent { appearanceFixture() }
         val rail = compose.onNodeWithTag("catalog-source-rail")
-        rail.performScrollToNode(hasTestTag("catalog-source-settings"))
-        val sites = compose.onNodeWithTag("catalog-source-Internet").fetchSemanticsNode().boundsInRoot.left
-        val files = compose.onNodeWithTag("catalog-source-Файлы").fetchSemanticsNode().boundsInRoot.left
-        val settings = compose.onNodeWithTag("catalog-source-settings").fetchSemanticsNode().boundsInRoot.left
-        assertTrue(sites < files && files < settings)
-        compose.onNodeWithTag("catalog-source-settings").performClick()
+        val more = compose.onNodeWithTag("catalog-source-more")
+        val rightSlot = more.getUnclippedBoundsInRoot()
+        rail.performScrollToNode(hasTestTag("catalog-source-VK"))
+        assertEquals(rightSlot, more.getUnclippedBoundsInRoot())
+        openAppearance()
         compose.onNodeWithTag("source-mode-ICONS_AND_NAMES").performClick()
         assertEquals(SourceDisplayMode.ICONS_AND_NAMES, CatalogSourcePreferences(context).mode)
         compose.onNodeWithContentDescription("Закрыть настройки источников").performClick()
+        val instagramLabel = compose.onNode(hasText("Instagram") and hasAnyAncestor(hasTestTag("catalog-source-rail")),
+            useUnmergedTree = true)
         rail.performScrollToNode(hasTestTag("catalog-source-Instagram"))
-        compose.onNodeWithText("Instagram").assertIsDisplayed()
-        compose.onNodeWithTag("source-icon-Instagram", useUnmergedTree = true).assertExists()
+        instagramLabel.assertIsDisplayed()
+        compose.onNodeWithTag("orbit-source-badge-Instagram", useUnmergedTree = true).assertExists()
         restore.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText("Instagram").assertExists()
-        rail.performScrollToNode(hasTestTag("catalog-source-settings"))
-        compose.onNodeWithTag("catalog-source-settings").performClick()
+        instagramLabel.assertExists()
+        compose.onNodeWithTag("source-expansion-panel").assertDoesNotExist()
+        openAppearance()
         compose.onNodeWithTag("source-mode-NAMES").performClick()
         compose.onNodeWithContentDescription("Закрыть настройки источников").performClick()
         rail.performScrollToNode(hasTestTag("catalog-source-Instagram"))
-        compose.onNodeWithText("Instagram").assertIsDisplayed()
-        compose.onNodeWithTag("source-icon-Instagram", useUnmergedTree = true).assertDoesNotExist()
+        instagramLabel.assertIsDisplayed()
+        compose.onNodeWithTag("orbit-source-badge-Instagram", useUnmergedTree = true).assertDoesNotExist()
         assertEquals(SourceDisplayMode.NAMES, CatalogSourcePreferences(context).mode)
         compose.onRoot().captureRoboImage("recovery-source-names-mode.png")
     }
 
-    @Test fun roundBadgesShareTheirDiameterAndShapeSurvivesRestore() {
+    @Test fun allPinnedBadgesShareTheirDiameterAndShapeSurvivesRestore() {
         val restore = StateRestorationTester(compose)
-        val sources = listOf("Instagram", "YouTube", "Pinterest", "X", "Telegram", "web:news.example").map { CatalogSource(it, 1) }
-        restore.setContent { CatalogSourceRail(sources, "Instagram") {} }
-        val brands = sources.map(CatalogSource::key) + "Файлы"
-        brands.forEach { key ->
-            val rail = compose.onNodeWithTag("catalog-source-rail")
-            rail.performScrollToNode(hasTestTag("catalog-source-$key"))
-            compose.onNodeWithTag("catalog-source-$key").assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-            compose.onNodeWithTag("source-round-$key", useUnmergedTree = true)
-                .assertWidthIsEqualTo(28.dp).assertHeightIsEqualTo(28.dp)
+        restore.setContent { appearanceFixture() }
+        val rail = compose.onNodeWithTag("catalog-source-rail")
+        val source = compose.onNodeWithTag("catalog-source-Instagram")
+        fun assertCommonBadgeShape(prefix: String) {
+            for (key in defaultCatalogPins) {
+                rail.performScrollToNode(hasTestTag("catalog-source-$key"))
+                compose.onNodeWithTag("catalog-source-$key").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+                val face = compose.onNodeWithTag("$prefix-$key", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                assertEquals(face.right - face.left, face.bottom - face.top)
+                assertTrue(face.right - face.left in 36.dp..40.dp)
+            }
         }
-        val settings = compose.onNodeWithTag("catalog-source-settings")
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-settings"))
-        settings.performClick()
+        assertCommonBadgeShape("source-round")
+        openAppearance()
         compose.onNodeWithTag("source-shape-ROUNDED_SQUARE").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithContentDescription("Закрыть настройки источников").performClick()
         restore.emulateSavedInstanceStateRestore()
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Instagram"))
+        rail.performScrollToNode(hasTestTag("catalog-source-Instagram"))
+        source.assertIsSelected()
         compose.onNodeWithTag("source-round-Instagram", useUnmergedTree = true).assertDoesNotExist()
-        brands.forEach { key ->
-            compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-$key"))
-            compose.onNodeWithTag("source-square-$key", useUnmergedTree = true)
-                .assertWidthIsEqualTo(28.dp).assertHeightIsEqualTo(28.dp)
-        }
+        assertCommonBadgeShape("source-square")
         assertEquals(SourceIconShape.ROUNDED_SQUARE, CatalogSourcePreferences(context).shape)
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-settings"))
-        settings.performClick()
-        compose.onNodeWithTag("source-shape-SQUIRCLE").performScrollTo().performClick().assertIsSelected()
-        compose.onNodeWithContentDescription("Закрыть настройки источников").performClick()
-        restore.emulateSavedInstanceStateRestore()
-        brands.forEach { key ->
-            compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-$key"))
-            compose.onNodeWithTag("source-squircle-$key", useUnmergedTree = true)
-                .assertWidthIsEqualTo(28.dp).assertHeightIsEqualTo(28.dp)
-        }
-        assertEquals(SourceIconShape.SQUIRCLE, CatalogSourcePreferences(context).shape)
+    }
+
+    @Test fun appearanceOverridesStayInsideTheirProfileAndKeepTheExistingDefaultFallback() {
+        val home = CatalogSourcePreferences(context)
+        val work = CatalogSourcePreferences(context, "33333333-3333-4333-8333-333333333333")
+        val research = CatalogSourcePreferences(context, "44444444-4444-4444-8444-444444444444")
+        home.mode = SourceDisplayMode.ICONS
+        home.shape = SourceIconShape.ROUND
+        work.mode = SourceDisplayMode.NAMES
+        work.shape = SourceIconShape.SQUIRCLE
+        assertEquals(SourceDisplayMode.ICONS, home.mode)
+        assertEquals(SourceIconShape.ROUND, home.shape)
+        assertEquals(home.mode, research.mode)
+        assertEquals(home.shape, research.shape)
+        assertEquals(SourceDisplayMode.NAMES,
+            CatalogSourcePreferences(context, "33333333-3333-4333-8333-333333333333").mode)
+        assertEquals(SourceIconShape.SQUIRCLE,
+            CatalogSourcePreferences(context, "33333333-3333-4333-8333-333333333333").shape)
     }
 
     @Test fun narrowTextOnlyRowsUseTheWholeWidthAndShowTwoLineSourceExcerpt() {

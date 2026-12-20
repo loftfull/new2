@@ -124,7 +124,8 @@ private fun RecoveryLibrary(
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
     var initialFullscreenPlayback by rememberSaveable { mutableStateOf<VideoPlayback?>(null) }
     val reelsFullscreenPlayback = rememberVideoPlaybackHistory()
-    var selectedSources by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var selectedSource by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedSources = listOfNotNull(selectedSource)
     var topic by rememberSaveable{mutableStateOf<String?>(null)}
     var materialFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
     var searchTagScope by rememberSaveable { mutableStateOf<String?>(null) }
@@ -157,7 +158,7 @@ private fun RecoveryLibrary(
     var profiles by remember(projects) { mutableStateOf(projects.list()) }
     var editingProfile by rememberSaveable { mutableStateOf<String?>(null) }
     var addingProfile by rememberSaveable { mutableStateOf(false) }
-    val sourcePreferences = remember(context) { CatalogSourcePreferences(context) }
+    val sourcePreferences = remember(context, project.id) { CatalogSourcePreferences(context, project.id) }
     var sourceDisplayMode by remember(sourcePreferences) { mutableStateOf(sourcePreferences.mode) }
     var sourceIconShape by remember(sourcePreferences) { mutableStateOf(sourcePreferences.shape) }
     var sourceAppearanceOpen by rememberSaveable { mutableStateOf(false) }
@@ -315,7 +316,7 @@ private fun RecoveryLibrary(
     var selectedFromCatalog by rememberSaveable { mutableStateOf(false) }
     fun catalogSelection() = CatalogFiltersSnapshot(selectedSources, topic, materialFilters, query, favoritesOnly, searchTagScope)
     fun applyCatalogSelection(selection: CatalogFiltersSnapshot) {
-        selectedSources = selection.sources
+        selectedSource = selection.sources.lastOrNull()
         topic = selection.topic
         materialFilters = selection.filters
         query = selection.query
@@ -808,7 +809,7 @@ private fun RecoveryLibrary(
                 contextName, searchTagScope?.let { "#$it" } ?: query, "$query|$searchTagScope|$favoritesOnly|$saveRevision", catalogFiltering, filterError,
                 onAdd = { addOpen = true }, onOpenSettings = ::openSettings,
                 onSearch = { openSearch() },
-                onSource = { selectedSources = toggleCatalogSource(selectedSources, it) }, onTopic = {
+                onSource = { selectedSource = toggleCatalogSource(selectedSources, it).firstOrNull() }, onTopic = {
                     topic = if (topic == it) null else it
                     materialFilters = materialFilters.copy(section = null)
                 },
@@ -855,6 +856,7 @@ private fun RecoveryLibrary(
                 projectReasons = projectReasons,
                 onRetryProject = { id -> task { store.requestImportRetry(id); null } },
                 onOpenProjectSource = ::openOriginalSource, onAttachProject = ::attachToMaterial,
+                sourceEntries = all,
                 sourceDisplayMode = sourceDisplayMode,
                 sourceIconShape = sourceIconShape,
                 onSourceSettings = { sourceAppearanceOpen = true },
@@ -1432,7 +1434,7 @@ private fun RecoveryLibrary(
                     sectionLabel = filters.section?.ifBlank { "Без раздела" },
                     onOpenSections = { sheet = "Разделы" }.takeIf { eligibleTopic != null },
                     scopeLabel = listOfNotNull("Проект".takeIf { projectView }, topic?.let { topicLabels[it] ?: if (it == "Без темы") "Входящие" else it },
-                        selectedSources.takeIf { it.isNotEmpty() }?.joinToString(", ", transform = ::catalogSourceLabel),
+                        selectedSource?.let(::catalogSourceLabel),
                         "Избранное".takeIf { favoritesOnly }, searchTagScope?.let { "#$it" },
                         normalizedQuery.takeIf(String::isNotBlank)?.let { "«$it»" },
                     ).joinToString(" · "),

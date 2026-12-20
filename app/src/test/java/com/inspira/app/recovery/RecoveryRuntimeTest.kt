@@ -46,6 +46,14 @@ class RecoveryRuntimeTest {
         compose.waitUntil(15000){compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty()}
         compose.waitForIdle()
     }
+    private fun selectAdditionalSource(key: String) {
+        compose.onNodeWithTag("catalog-source-more").performClick()
+        val source = "source-expansion-$key"
+        compose.onNodeWithTag("source-expansion-grid").performScrollToNode(hasTestTag(source))
+        compose.onNodeWithTag(source).assertIsDisplayed().performClick()
+        compose.onNodeWithTag("catalog-source-$key").assertIsDisplayed().assertIsSelected()
+    }
+
     private fun settledImages() {
         compose.waitForIdle()
         val entries=LibraryStore.get(ApplicationProvider.getApplicationContext()).entries.value
@@ -118,8 +126,7 @@ class RecoveryRuntimeTest {
 
     @Test fun drawerSourceModeUpdatesMountedCatalogAndProfileSwitchOpensSeparateLibrary() {
         start()
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
-        compose.onNodeWithTag("catalog-source-Telegram").performClick()
+        selectAdditionalSource("Telegram")
         compose.onNodeWithTag("catalog-count", useUnmergedTree = true).assertTextEquals("2 материала")
         openSettings()
         compose.onNodeWithText("Настройки источников").performClick()
@@ -141,8 +148,9 @@ class RecoveryRuntimeTest {
         openSettings()
         compose.onNodeWithText("Дом").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("catalog-source-rail").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
-        compose.onNodeWithTag("catalog-source-Telegram").assertIsDisplayed()
+        compose.onNodeWithTag("catalog-source-more").performClick()
+        compose.onNodeWithTag("source-expansion-Telegram").assertIsDisplayed()
+        compose.onNodeWithTag("catalog-source-more").performClick()
     }
 
     @Test fun addSheetHasVisibleCloseAction() {
@@ -351,11 +359,9 @@ class RecoveryRuntimeTest {
         compose.onNode(hasText("Все темы") and hasAnyAncestor(isPopup())).performClick()
         compose.onNodeWithTag("topic-index-cover-Design", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithContentDescription("Закрыть Темы").performClick()
-        compose.onNodeWithContentDescription("Прочее · источники").performClick()
-        compose.onNodeWithText("Все источники").performClick()
-        compose.onNodeWithTag("catalog-index-search").performTextInput("Telegram")
-        compose.onNode(hasText("Telegram") and isSelectable() and hasAnyAncestor(isDialog())).assertIsDisplayed()
-        compose.onNodeWithContentDescription("Закрыть Источники").performClick()
+        compose.onNodeWithTag("catalog-source-more").performClick()
+        compose.onNodeWithTag("source-expansion-Telegram").assertIsDisplayed()
+        compose.onNodeWithTag("catalog-source-more").performClick()
         val layouts = compose.onNodeWithTag("catalog-layout-trigger")
         val filter = compose.onNodeWithContentDescription("Фильтры")
         layouts.assertHeightIsEqualTo(48.dp)
@@ -918,8 +924,7 @@ class RecoveryRuntimeTest {
         val parent = store.createCollection("Материалы поездки")
         val child = store.createCollection("Вложенная подборка", parentId = parent)
         start()
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
-        compose.onNodeWithTag("catalog-source-Telegram").performClick()
+        selectAdditionalSource("Telegram")
         val counter = compose.onNodeWithTag("catalog-count", useUnmergedTree = true)
         counter.assertTextEquals("2 материала")
 
@@ -1214,8 +1219,7 @@ class RecoveryRuntimeTest {
     @Test fun addLinkPasteSavesEveryUrlEvenWithAnActiveSourceFilter() {
         start()
         val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
-        compose.onNodeWithTag("catalog-source-Telegram").performClick()
+        selectAdditionalSource("Telegram")
         compose.onNodeWithContentDescription("Добавить").performClick()
         val links = System.getenv("INSTA_TEST_LINKS")?.lineSequence()?.toList() ?: listOf(
             "https://example.invalid/recovery-batch-one", "https://example.invalid/recovery-batch-two",
@@ -1326,8 +1330,7 @@ class RecoveryRuntimeTest {
         start()
         val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
         val article = store.entries.value.first { it.url.contains(SYNTHETIC_READER_HOST) }
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
-        compose.onNodeWithTag("catalog-source-Telegram").performClick()
+        selectAdditionalSource("Telegram")
         compose.onAllNodesWithContentDescription("Поиск в библиотеке")[0].performClick()
         compose.onNodeWithTag("library-search").performTextInput(SYNTHETIC_READER_QUERY)
         val hit = "search-hit-${article.id}"
@@ -1407,8 +1410,7 @@ class RecoveryRuntimeTest {
         store.edit(article.id) { it.put("favorite", true) }
         val failed = store.saveUrl("https://example.com/project-filter-import")
         store.edit(failed) { it.put("state", "FAILED") }
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
-        compose.onNodeWithTag("catalog-source-Telegram").performClick()
+        selectAdditionalSource("Telegram")
         compose.onNodeWithTag("catalog-mode-project").performClick()
         compose.onNodeWithTag("project-material-$failed").assertExists()
         compose.onNodeWithTag("catalog-mode-auto").performClick()
@@ -1534,8 +1536,7 @@ class RecoveryRuntimeTest {
 
     @Test fun sourceFilterSurvivesDetailAndTagsSheetOpens() {
         start()
-        compose.onNodeWithTag("catalog-source-rail").performScrollToNode(hasTestTag("catalog-source-Telegram"))
-        compose.onNodeWithTag("catalog-source-Telegram").performClick()
+        selectAdditionalSource("Telegram")
         val store=LibraryStore.get(ApplicationProvider.getApplicationContext());val e=store.entries.value.first{it.source=="Telegram"}
         compose.onNodeWithTag("material-${e.id}").performClick();compose.onNodeWithContentDescription("Назад").performClick()
         compose.onNodeWithTag("catalog-count", useUnmergedTree = true).assertTextEquals("2 материала")

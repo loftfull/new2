@@ -1,12 +1,11 @@
 package com.inspira.app.recovery
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,7 +42,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.semantics
@@ -237,6 +235,7 @@ internal fun LibraryCatalog(
     onChooseTopicLabel: (String, String) -> Unit = { _, _ -> },
     onBrowseTags: (() -> Unit)? = null,
     onBackToSearch: (() -> Unit)? = null,
+    sourceEntries: List<LibraryEntry> = all,
 ) {
     val topicGroups = remember(all, savedTopics) { catalogTopicGroups(all, savedTopics) }
     fun topicTitle(name: String): String = topicLabels[name] ?: when (name) {
@@ -245,15 +244,14 @@ internal fun LibraryCatalog(
         else -> name
     }
     var topicMenu by rememberSaveable { mutableStateOf(false) }
-    var sourceMenu by rememberSaveable { mutableStateOf(false) }
     var topicsOpen by rememberSaveable { mutableStateOf(false) }
-    var sourcesOpen by rememberSaveable { mutableStateOf(false) }
-    val sources = remember(all, selectedSources) {
-        val ranked = catalogSources(all)
-        ranked + selectedSources.filter { key -> ranked.none { it.key == key } }.map { CatalogSource(it, 0) }
-    }
+    val sources = remember(sourceEntries) { orbitCatalogSources(sourceEntries) }
+    val sourceDock = remember(projectId) { SourceDockState() }
+    BackHandler(sourceDock.expanded, sourceDock::close)
     val grid = rememberLazyGridState()
     val androidContext = androidx.compose.ui.platform.LocalContext.current
+    val sourcePreferences = remember(androidContext, projectId) { CatalogSourcePreferences(androidContext, projectId) }
+    var sourcePins by remember(sourcePreferences) { mutableStateOf(sourcePreferences.pinned) }
     val topicIcons = remember(androidContext, projectId) { TopicIconPreferences(androidContext, projectId) }
     var manualIcons by remember(topicIcons, topicAppearanceRevision) { mutableStateOf(topicIcons.read()) }
     var iconTopic by rememberSaveable { mutableStateOf<String?>(null) }
@@ -319,7 +317,8 @@ internal fun LibraryCatalog(
         val next = density?.step(denser) ?: if (denser) CatalogDensity.TwoColumns else CatalogDensity.Feed
         if (next != density) onLayoutSelect(next.columns, next.feed)
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(catalogPage).testTag("unified-catalog")) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(catalogPage).testTag("unified-catalog")
+        .dismissSourceDockOutside(sourceDock)) {
         val inset = 8.dp
         val tileGap = 3.dp
         val contentWidth = (maxWidth - inset * 2).coerceAtLeast(1.dp)
@@ -378,9 +377,9 @@ internal fun LibraryCatalog(
                     }
                     TopicRails(topicGroups, all.size, topic, manualIcons, illustratedTopics, topicCovers, illustratedOverrides, topicPhotos, topicLabels, onTopic,
                         onEditIcon = ::editCover)
-                    CatalogSourcesHeader(sources, selectedSources, sourceDisplayMode, sourceIconShape, menuOpen = sourceMenu,
-                        onMenuOpen = { sourceMenu = it }, onAll = { sourceMenu = false; sourcesOpen = true },
-                        onSourceSettings = { sourceMenu = false; onSourceSettings() }, onSource = onSource)
+                    SourceDock(sources, selectedSources.lastOrNull(), sourceDisplayMode, sourceIconShape, sourcePins,
+                        onPinned = { pins -> sourcePreferences.pinned = pins; sourcePins = pins },
+                        onSource = onSource, onAppearance = onSourceSettings, state = sourceDock)
                 }
             }
             stickyHeader(key = "catalog-controls") {
@@ -497,15 +496,6 @@ internal fun LibraryCatalog(
         topicsOpen = false
         if (name != topic) onTopic(name)
     }
-    if (sourcesOpen) CatalogIndexSheet("Источники", "Все источники",
-        sources.filter { it.key != ALL_CATALOG_SOURCES }.map { it.key to it.count },
-        selected = null, selectedKeys = selectedSources,
-        onClose = { sourcesOpen = false }, labelFor = ::catalogSourceLabel,
-        allCount = all.size, leading = { key ->
-            SourceIcon(key ?: ALL_CATALOG_SOURCES, Modifier.size(HubDimensions.SourceBadge), monochrome = false, shape = sourceIconShape)
-        }) { name ->
-        onSource(name ?: ALL_CATALOG_SOURCES)
-    }
     iconTopic?.let { name ->
         val editLabel = { labelTopic = name; iconTopic = null }
         val title = if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name
@@ -535,179 +525,6 @@ internal fun LibraryCatalog(
         TopicLabelSheet(if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name, topicLabels[name].orEmpty(), onClose = { labelTopic = null }) { label ->
             onChooseTopicLabel(name, label)
             labelTopic = null
-        }
-    }
-}
-
-@Composable
-private fun CatalogSourcesHeader(
-    sources: List<CatalogSource>,
-    selected: List<String>,
-    mode: SourceDisplayMode,
-    iconShape: SourceIconShape,
-    menuOpen: Boolean,
-    onMenuOpen: (Boolean) -> Unit,
-    onAll: () -> Unit,
-    onSourceSettings: () -> Unit,
-    onSource: (String) -> Unit,
-) {
-    val pinned = listOf("Instagram", "YouTube", "Pinterest", "X")
-    val ordered = remember(sources) {
-        val byKey = sources.associateBy(CatalogSource::key)
-        val extra = sources.filter { it.key !in pinned + listOf(ALL_CATALOG_SOURCES, "Internet", "Файлы") }
-        pinned.map { byKey[it] ?: CatalogSource(it, 0) } + extra +
-            listOfNotNull(byKey["Internet"], byKey["Файлы"])
-    }
-    val unfiltered = selected.isEmpty()
-    val railShape = RoundedCornerShape(24.dp)
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(railShape).background(HubPalette.Surface)
-        .border(1.dp, HubPalette.Soft, railShape).testTag("catalog-source-surface"), verticalAlignment = Alignment.CenterVertically) {
-        val resetLabel = if (unfiltered) "Все источники" else "Сбросить выбор источников"
-        Box(Modifier.size(HubDimensions.TouchTarget)
-            .then(if (unfiltered) Modifier else Modifier.clickable(role = Role.Button) {
-                onSource(ALL_CATALOG_SOURCES)
-            })
-            .semantics {
-                this.selected = unfiltered
-                if (!unfiltered) contentDescription = resetLabel
-                else hideFromAccessibility()
-            }
-            .testTag("catalog-source-Все"), contentAlignment = Alignment.Center) {
-            if (!unfiltered) Glyph("back", HubPalette.Danger, 18.dp)
-        }
-        Box(Modifier.weight(1f)) {
-            CatalogSourceRail(ordered, selected, mode, iconShape, onSourceSettings, onSource, tiles = true)
-        }
-        CatalogMoreMenu("Прочее · источники", menuOpen, onMenuOpen) {
-            DropdownMenuItem(text = { Text("Все источники") }, onClick = onAll)
-            DropdownMenuItem(text = { Text("Настройки источников") }, onClick = onSourceSettings)
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun CatalogSourceRail(sources: List<CatalogSource>, selectedSource: String, onSource: (String) -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val preferences = remember(context) { CatalogSourcePreferences(context) }
-    var modeName by rememberSaveable { mutableStateOf(preferences.mode.name) }
-    val mode = SourceDisplayMode.valueOf(modeName)
-    var iconShape by rememberSaveable { mutableStateOf(preferences.shape) }
-    var settings by rememberSaveable { mutableStateOf(false) }
-    CatalogSourceRail(sources, listOf(selectedSource), mode, iconShape, { settings = true }, onSource)
-    if (settings) CatalogSourceAppearanceSheet(mode, iconShape, { settings = false }, onShape = {
-        iconShape = it
-        preferences.shape = it
-    }, onSelect = {
-        modeName = it.name
-        preferences.mode = it
-    })
-}
-
-@Composable private fun CatalogSourceRail(
-    sources: List<CatalogSource>, selectedSources: List<String>, mode: SourceDisplayMode, iconShape: SourceIconShape,
-    onSettings: () -> Unit, onSource: (String) -> Unit,
-    tiles: Boolean = false,
-) {
-    val ordered = remember(sources, tiles) { if (tiles) sources else orderedCatalogSources(sources) }
-    val rail = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    // Reflowing labels or reranking sources can move the active tab outside the viewport.
-    val mostRecent = selectedSources.lastOrNull() ?: ALL_CATALOG_SOURCES
-    val activeIndex = ordered.indexOfFirst { it.key == mostRecent }
-    LaunchedEffect(mode, activeIndex, mostRecent) {
-        if (activeIndex >= 0) {
-            withFrameNanos { }
-            val layout = rail.layoutInfo
-            val item = layout.visibleItemsInfo.firstOrNull { it.index == activeIndex }
-            if (item == null || item.offset < layout.viewportStartOffset ||
-                item.offset + item.size > layout.viewportEndOffset) rail.scrollToItem(activeIndex)
-        }
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val iconSlot = if (tiles && mode == SourceDisplayMode.ICONS) {
-            val visibleSlots = (maxWidth / HubDimensions.TouchTarget).toInt().coerceIn(1, ordered.size.coerceAtLeast(1))
-            (maxWidth / visibleSlots).coerceAtMost(56.dp)
-        } else null
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LazyRow(Modifier.weight(1f).then(if (tiles) Modifier else Modifier.selectableGroup()).testTag("catalog-source-rail"), state = rail,
-                contentPadding = PaddingValues(0.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (tiles) 0.dp else 5.dp)) {
-                items(ordered, key = { it.key }) { source ->
-                    val allSources = source.key == ALL_CATALOG_SOURCES
-                    val active = source.key in selectedSources || allSources && selectedSources.isEmpty()
-                    val label = catalogSourceLabel(source.key)
-                    val interaction = remember { MutableInteractionSource() }
-                    val pressed by interaction.collectIsPressedAsState()
-                    var tooltip by remember(source.key) { mutableStateOf(false) }
-                    val tooltipGap = with(LocalDensity.current) { 6.dp.roundToPx() }
-                    val tooltipPosition = remember(tooltipGap) {
-                        object : androidx.compose.ui.window.PopupPositionProvider {
-                            override fun calculatePosition(anchorBounds: androidx.compose.ui.unit.IntRect,
-                                windowSize: androidx.compose.ui.unit.IntSize, layoutDirection: androidx.compose.ui.unit.LayoutDirection,
-                                popupContentSize: androidx.compose.ui.unit.IntSize): androidx.compose.ui.unit.IntOffset =
-                                sourceTooltipPosition(anchorBounds, windowSize, popupContentSize, tooltipGap)
-                        }
-                    }
-                    LaunchedEffect(tooltip) { if (tooltip) { kotlinx.coroutines.delay(2200); tooltip = false } }
-                    Box {
-                        Box(
-                            Modifier.then(if (iconSlot != null) Modifier.width(iconSlot) else Modifier)
-                                .sizeIn(minWidth = HubDimensions.TouchTarget, minHeight = HubDimensions.TouchTarget,
-                                maxWidth = if (tiles) 162.dp else 200.dp)
-                                .combinedClickable(interactionSource = interaction, indication = null,
-                                    role = if (tiles) Role.Button else Role.Tab, onClick = { onSource(source.key) },
-                                    onLongClickLabel = "Показать название источника", onLongClick = { tooltip = true })
-                                .semantics { selected = active; stateDescription = materialCount(source.count); contentDescription = label }
-                                .testTag("catalog-source-${source.key}").padding(horizontal = 2.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val tint by animateColorAsState(
-                                when {
-                                    active -> HubPalette.Selected
-                                    pressed -> HubPalette.Soft
-                                    else -> Color.Transparent
-                                }, tween(SelectionMotionMs), label = "Source selection",
-                            )
-                            Row(Modifier.background(tint, RoundedCornerShape(18.dp))
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(if (tiles) 5.dp else 6.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                val showIcon = mode != SourceDisplayMode.NAMES
-                                val showName = mode != SourceDisplayMode.ICONS
-                                if (showIcon) SourceIcon(source.key,
-                                    Modifier.size(if (tiles) HubDimensions.CatalogSourceBadge else HubDimensions.SourceBadge),
-                                    monochrome = false, shape = iconShape)
-                                if (showName) {
-                                    Text(label, fontSize = if (tiles) 12.sp else 13.sp,
-                                        lineHeight = 16.sp, fontWeight = FontWeight.Medium,
-                                        color = if (active) HubPalette.Accent else HubPalette.Ink,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                        if (tooltip) androidx.compose.ui.window.Popup(popupPositionProvider = tooltipPosition,
-                            onDismissRequest = { tooltip = false }) {
-                            Surface(shape = RoundedCornerShape(8.dp), color = HubPalette.Ink,
-                                modifier = Modifier.testTag("source-tooltip-${source.key}")) {
-                                Text(label, Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    color = HubPalette.Surface, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-                if (!tiles) item(key = "source-settings") {
-                    Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))
-                        .clickable(role = Role.Button, onClick = onSettings).testTag("catalog-source-settings")
-                        .semantics { contentDescription = "Настройки источников" }, contentAlignment = Alignment.Center) {
-                        Glyph("tune", HubPalette.Muted, 18.dp)
-                    }
-                }
-            }
-            if (!tiles) HubIcon("next", "Следующие источники", {
-                val visible = rail.layoutInfo.visibleItemsInfo
-                val next = visible.lastOrNull()?.index ?: return@HubIcon
-                scope.launch { rail.animateScrollToItem(maxOf(rail.firstVisibleItemIndex + 1, next)) }
-            }, enabled = rail.canScrollForward, glyphSize = 14.dp)
         }
     }
 }
@@ -743,7 +560,7 @@ private fun CatalogSourcesHeader(
                         }
                     }
                 }
-                Text("Сайты и файлы всегда находятся в конце. Название значка можно увидеть удержанием.",
+                Text("Удерживайте значок, чтобы увидеть название источника.",
                     color = HubPalette.Muted, fontSize = 12.sp, lineHeight = 17.sp)
                 Spacer(Modifier.height(8.dp))
             }
