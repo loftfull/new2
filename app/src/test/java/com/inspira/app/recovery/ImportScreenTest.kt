@@ -56,6 +56,57 @@ class ImportScreenTest {
         compose.onRoot().captureRoboImage(File(directory, "$name.png").absolutePath)
     }
 
+    @Test fun manualDestinationWinsOverACollectionSuggestion() {
+        LibraryStore(context).use { store ->
+            store.createCollection("Travel inspiration")
+            val share = Intent(Intent.ACTION_SEND).apply { putExtra(Intent.EXTRA_TEXT, sample) }
+            open(store, share, previewForUrl = {
+                ImportPreview("example.invalid", "Статья", description = "Travel inspiration from the Andes")
+            })
+            compose.waitUntil(12_000) {
+                compose.onAllNodesWithText("Подходит к коллекции «Travel inspiration»").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("capture-destination-Collections").assertIsSelected()
+            compose.onNodeWithTag("capture-destination-Library").performScrollTo().performClick()
+            compose.onNodeWithTag("capture-destination-Library").assertIsSelected()
+            compose.onNodeWithText("Сохранить").performClick()
+            compose.waitUntil(12_000) { saved.isNotEmpty() }
+            val id = saved.single()
+            assertTrue(store.collectionsFor(id).isEmpty())
+            assertTrue(!requireNotNull(store.find(id)).captureOutsideLibrary)
+        }
+    }
+
+    @Test fun automaticCollectionSavesToTheMatchedCollection() {
+        LibraryStore(context).use { store ->
+            val collection = store.createCollection("Travel inspiration")
+            val share = Intent(Intent.ACTION_SEND).apply { putExtra(Intent.EXTRA_TEXT, sample) }
+            open(store, share, previewForUrl = {
+                ImportPreview("example.invalid", "Статья", description = "Travel inspiration from the Andes")
+            })
+            compose.waitUntil(12_000) {
+                compose.onAllNodesWithText("Подходит к коллекции «Travel inspiration»").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Сохранить").performClick()
+            compose.waitUntil(12_000) { saved.isNotEmpty() }
+            assertEquals(setOf(collection), store.collectionsFor(saved.single()))
+            assertTrue(requireNotNull(store.find(saved.single())).captureOutsideLibrary)
+        }
+    }
+
+    @Test fun explicitPersonalIntentCreatesALinkedNote() {
+        LibraryStore(context).use { store ->
+            val share = Intent(Intent.ACTION_SEND).apply { putExtra(Intent.EXTRA_TEXT, sample) }
+            open(store, share)
+            compose.onNodeWithTag("import-note").performScrollTo().performTextInput("Заметка для себя: проверить факты")
+            compose.onNodeWithTag("capture-destination-Notes").assertIsSelected()
+            compose.onNodeWithText("Сохранить").performClick()
+            compose.waitUntil(12_000) { saved.isNotEmpty() }
+            val linked = store.entries.value.single { saved.single() in it.noteMaterialIds }
+            assertTrue(linked.savedInNotes)
+        }
+    }
+
     @Test fun chooserAndQuickSaveHaveSingleEntryAndAnIndependentPreview() {
         LibraryStore(context).use { store ->
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("URL", sample))

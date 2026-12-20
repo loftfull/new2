@@ -81,6 +81,28 @@ class ImportQueueRegressionTest {
         }
     }
 
+    @Test fun slowMetadataLeavesAnIndependentBoundedWindowForCarouselMedia() {
+        var now = 0L
+        val window = InstagramNetworkWindow { now }
+        now = java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
+        assertTrue(window.mediaDeadline(20) - now >= java.util.concurrent.TimeUnit.SECONDS.toNanos(180))
+        val end = window.mediaDeadline(20)
+        now += java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
+        assertEquals(end, window.mediaDeadline(20))
+        assertTrue(window.metadataDeadline < now)
+    }
+
+    @Test fun carouselFallbackRequiresOneProvenSlideOfTheSameMediaKind() {
+        val first = "https://scontent.cdninstagram.com/files/image.jpg?old"
+        val mirror = InstagramAsset("IMAGE", "https://scontent-2.cdninstagram.com/files/image.jpg?new")
+        val other = InstagramAsset("IMAGE", "https://scontent-2.cdninstagram.com/files/second.jpg")
+        val carousel = InstagramPublicMedia("", "", "CAROUSEL", 2, listOf(mirror, other))
+        assertEquals(mirror, matchingInstagramCarouselAsset(carousel, 2, "IMAGE", listOf(first)))
+        assertNull(matchingInstagramCarouselAsset(carousel, 3, "IMAGE", listOf(first)))
+        assertNull(matchingInstagramCarouselAsset(carousel, 2, "VIDEO", listOf(first)))
+        assertNull(matchingInstagramCarouselAsset(carousel.copy(assets = listOf(mirror, mirror)), 2, "IMAGE", listOf(first)))
+    }
+
     @Test fun ownTagCatalogIsProfileSpecificAndHidesWithoutEditingMaterials() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val project = UUID.randomUUID().toString()

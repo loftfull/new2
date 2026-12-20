@@ -28,18 +28,26 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class InstagramLiveImportDeviceTest {
     @Test fun importThirtyPublicPublicationsAndPlaySavedVideos() {
+        val args = InstrumentationRegistry.getArguments()
         val argument = InstrumentationRegistry.getArguments().getString("instagram_urls")
         assumeTrue("Set instagram_urls to a file in the target app cache", argument != null)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val urls = File(context.cacheDir, requireNotNull(argument)).readLines().map(String::trim).filter(String::isNotEmpty)
         val identities = urls.map { requireNotNull(instagramPostIdentity(it)).second }
-        assertEquals(30, identities.size)
-        assertEquals(30, identities.toSet().size)
+        val repair = args.getString("instagram_retry_partial") == "true"
+        val expected = if (repair) 3 else 30
+        assertEquals(expected, identities.size)
+        assertEquals(expected, identities.toSet().size)
         val placementAudit = InstrumentationRegistry.getArguments().getString("instagram_capture_routes") == "true"
         val existingProject = InstrumentationRegistry.getArguments().getString("instagram_project")
-        require(existingProject == null || (placementAudit && validLibraryProjectId(existingProject)))
-        val folderName = if (existingProject == null) "instagram-live-audit" else "instagram-placement-recheck"
+        require(existingProject == null || ((placementAudit || repair) && validLibraryProjectId(existingProject)))
+        require(!repair || existingProject != null && !placementAudit)
+        val folderName = when {
+            repair -> "instagram-repair-audit"
+            existingProject == null -> "instagram-live-audit"
+            else -> "instagram-placement-recheck"
+        }
         val folder = context.cacheDir.resolve(folderName).apply { mkdirs() }
         folder.resolve("result.json").delete()
         val projectId = existingProject ?: UUID.randomUUID().toString()
@@ -71,7 +79,7 @@ class InstagramLiveImportDeviceTest {
                 if (existingProject == null) store.createCollection(name)
                 else store.collections.value.single { it.name == name }.id
             }
-        val reference = if (existingProject != null) store.entries.value.single {
+        val reference = if (placementAudit && existingProject != null) store.entries.value.single {
             it.noteFolder == "Проверка Instagram" && it.notePinned
         }.id else if (placementAudit) {
             store.createNoteFolder("Проверка Instagram")
@@ -91,6 +99,11 @@ class InstagramLiveImportDeviceTest {
                 importEdits = ImportEdits(capturePlacement = CapturePlacement(sections,
                     destination == CaptureDestination.Notes, existingNote.takeIf { destination == CaptureDestination.Notes }))).single()
         }
+        val beforeRepair = if (repair) ids.associateWith { id ->
+            checkNotNull(store.find(id)).let { it.topic to (store.collectionsFor(id) to
+                store.entries.value.filter { note -> id in note.noteMaterialIds }.map(LibraryEntry::id)) }
+        } else emptyMap()
+        if (repair) ids.forEach { id -> check(store.requestImportRetry(id)) }
         assertEquals(urls.size, ids.toSet().size)
         val pending = urls.withIndex().zip(ids).toMutableList()
         fun checkPlacement(row: JSONObject, index: Int, entry: LibraryEntry) {
@@ -203,7 +216,11 @@ class InstagramLiveImportDeviceTest {
                         .put("originalVideos", entry.content.count { it.text("mimeType").startsWith("video/") })
                         .put("elapsedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started))
                     val previousBody = entry.readerBody
-                    if (placementAudit) store.edit(id, requirePresent = true) {
+                    if (repair) {
+                        assertEquals(beforeRepair[id], entry.topic to (store.collectionsFor(id) to
+                            store.entries.value.filter { note -> id in note.noteMaterialIds }.map(LibraryEntry::id)))
+                    }
+                    if (placementAudit || repair) store.edit(id, requirePresent = true) {
                         it.put("title", "Audit material ${indexed.index + 1}").put("recoveryTitleOrigin", "user")
                     } else store.updateMaterialMetadata(id, "Audit material ${indexed.index + 1}", null)
                     store.setReaderBody(id, "Audit caption")
@@ -231,7 +248,7 @@ class InstagramLiveImportDeviceTest {
                 }
             }
         }
-        assertEquals(30, reports.size)
+        assertEquals(expected, reports.size)
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 

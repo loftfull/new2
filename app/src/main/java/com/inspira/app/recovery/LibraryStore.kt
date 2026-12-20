@@ -1303,7 +1303,10 @@ internal class LibraryStore(
             val targets = collectionIds + listOfNotNull(target)
             val ids = links.map { url ->
                 matches[url]?.first ?: saveLink(url, topic, cleanTags(tags), caption, importEdits).also { id ->
-                    if (topicSection != null) edit(id) { applyTopicSection(it, topic, topicSection) }
+                    if (topicSection != null) edit(id) {
+                        val inferred = LibraryEntry(it).topic.takeIf { name -> importEdits.sourcePreview != null && name != "Без темы" }
+                        applyTopicSection(it, topic ?: inferred, topicSection, manual = topic != null)
+                    }
                 }
             }.distinct()
             ids.forEach { id -> targets.forEach { setMembership(it, id, true) } }
@@ -1417,11 +1420,15 @@ internal class LibraryStore(
         importEdits.apply(j)
         if (!importEdits.capturePlacement.inLibrary) j.put(CaptureOutsideLibraryKey, true)
         val entry = LibraryEntry(j)
-        val organization = organizeLink(raw.trim(), sharedCaption = entry.sharedCaption)
+        val preview = importEdits.sourcePreview
+        val previewCaption = preview?.originalCaption.orEmpty().ifBlank { preview?.description.orEmpty() }
+        val organization = organizeLink(raw.trim(), title = preview?.title.orEmpty(), description = previewCaption,
+            sharedCaption = entry.sharedCaption)
         if (entry.source == "Instagram") {
             j.applyAutomaticOrganization(organization.copy(topic = null, confidence = 0))
             if (instagramPostIdentity(entry.url) != null) j.applyInstagramTopic(
-                InstagramTopicEvidence.match(listOf(entry.sharedCaption), emptyList(), instagramTopics()), false)
+                InstagramTopicEvidence.match(listOf(entry.sharedCaption, previewCaption), emptyList(),
+                    importEdits.knownTopics ?: instagramTopics()), false)
         } else j.applyAutomaticOrganization(organization)
         upsert(LibraryEntry(j)); return id
     }

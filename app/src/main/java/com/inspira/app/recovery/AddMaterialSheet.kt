@@ -99,6 +99,7 @@ internal fun AddMaterialSheet(
     var collectionIds by rememberSaveable(share, initialCollection, policy.defaultCollection) {
         mutableStateOf(listOfNotNull(initialCollection ?: policy.defaultCollection))
     }
+    var collectionsEdited by rememberSaveable { mutableStateOf(false) }
     val defaultTopic = policy.defaultTopic?.takeIf { it == "Без темы" || it in availableTopics }
     var topic by rememberSaveable(share, initialTopic, defaultTopic) {
         mutableStateOf(initialTopic ?: defaultTopic)
@@ -118,9 +119,11 @@ internal fun AddMaterialSheet(
     var alsoNotes by rememberSaveable(share) { mutableStateOf(false) }
     var rememberDestination by rememberSaveable(share) { mutableStateOf(false) }
     var noteId by rememberSaveable(share) { mutableStateOf<String?>(null) }
+    var noteTargetEdited by rememberSaveable { mutableStateOf(false) }
     var pickerNoteId by rememberSaveable(share) { mutableStateOf<String?>(null) }
     var section by rememberSaveable(share, initialTopic, initialSection) { mutableStateOf(initialSection) }
     var sectionTopic by rememberSaveable(share, initialTopic) { mutableStateOf(initialTopic) }
+    var sectionEdited by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var creating by rememberSaveable { mutableStateOf<ImportPanel?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -170,7 +173,7 @@ internal fun AddMaterialSheet(
     val topicCounts = remember(entries) { entries.groupingBy { it.topic }.eachCount() }
     val destinations = remember(collections) { collections.filter { it.settings.rule == null } }
     val topicCatalog = remember(availableTopics) { availableTopics.filterNot { it == "Без темы" || it == "Входящие" }.distinct() }
-    val activeCollections = collectionIds.intersect(destinations.mapTo(hashSetOf(), LibraryCollection::id))
+    val chosenCollections = collectionIds.intersect(destinations.mapTo(hashSetOf(), LibraryCollection::id))
     val config = aiSettings.config()
     val credentialReady = config.error == null && (config.provider == RecoveryAiProvider.Custom || aiSettings.hasCredential(config))
     val sharedCaption = remember(shareText, links) {
@@ -218,7 +221,8 @@ internal fun AddMaterialSheet(
     val localTopic = remember(singleLink, preview, sharedCaption, topicCatalog) {
         if (!policy.classifyLocally) return@remember null
         if (singleLink != null && sourceName(singleLink) == "Instagram") {
-            InstagramTopicEvidence.match(listOf(preview?.description.orEmpty(), sharedCaption), emptyList(), topicCatalog.toSet())?.topic
+            InstagramTopicEvidence.match(listOf(preview?.originalCaption.orEmpty().ifBlank { preview?.description.orEmpty() }, sharedCaption),
+                emptyList(), topicCatalog.toSet())?.topic
         } else {
             organizeLink(singleLink.orEmpty(), preview?.title.orEmpty(), preview?.description.orEmpty(),
                 sharedCaption = sharedCaption).importTopic(topicCatalog)
@@ -226,18 +230,31 @@ internal fun AddMaterialSheet(
     }
     val selectedTopic = topic ?: suggestion?.topic?.takeIf { useSuggestedTopic && it in topicCatalog } ?: "Без темы".takeUnless { policy.classifyLocally }
     val displayedTopic = selectedTopic ?: localTopic
-    val placementSuggestion = remember(evidence, files, policy.classifyLocally) {
-        if (policy.classifyLocally) suggestCaptureDestination(evidence, files.orEmpty()) else null
+    val suggestedSections = remember(entries, displayedTopic) {
+        displayedTopic?.let { topicSections(entries, it).map(TopicSection::name) }.orEmpty()
+    }
+    val placementSuggestion = remember(evidence, files, sharedBody, note, links, displayedTopic,
+        suggestedSections, destinations, noteChoices, policy.classifyLocally) {
+        if (!policy.classifyLocally || links.size > 1) null else suggestCaptureDestination(
+            evidence, files.orEmpty(), listOf(sharedBody.orEmpty(), note).filter(String::isNotBlank).joinToString("\n"),
+            topic = displayedTopic, sections = suggestedSections, collections = destinations, notes = noteChoices,
+        )
     }
     val ruleKey = captureRuleKey(links, uris.isNotEmpty(), sharedBody)
-    val hasTopicContext = initialTopic != null || defaultTopic != null
+    val hasTopicContext = initialTopic != null || defaultTopic != null || topic != null
     val ruleDestination = ruleKey?.let(captureRules::get)?.takeUnless { hasTopicContext || initialCollection != null }
     val aiDestination = suggestion?.destination.takeIf { placementSuggestion == null && manualDestination == null && ruleDestination == null }
     val destination = manualDestination ?: CaptureDestination.Library.takeIf { hasTopicContext }
         ?: ruleDestination ?: placementSuggestion?.destination ?: aiDestination ?: CaptureDestination.Library
+    val activeCollections = chosenCollections.ifEmpty {
+        if (!collectionsEdited && destination == CaptureDestination.Collections)
+            setOfNotNull(placementSuggestion?.collectionId)
+        else emptySet()
+    }
+    val selectedNoteId = if (noteTargetEdited) noteId else placementSuggestion?.noteId
     val inNotes = destination == CaptureDestination.Notes || alsoNotes
     val placement = CapturePlacement(destination == CaptureDestination.Library || alsoLibrary,
-        inNotes, noteId.takeIf { inNotes })
+        inNotes, selectedNoteId.takeIf { inNotes })
     val rejected = if (panel == ImportPanel.Tags) pickerRejectedHashtags else rejectedHashtags
     val rejectedKeys = remember(rejected, tagAliases) {
         rejected.mapTo(hashSetOf()) { tagKey(tagAliases.canonical(it)) } + rejected
@@ -246,7 +263,8 @@ internal fun AddMaterialSheet(
         .filterNot { tagKey(it) in rejectedKeys }.take(5)
     val selectedTags = alphabeticalTags(tagAliases.display(tags))
     val originalHashtags = (preview?.hashtags.orEmpty() + importSourceHashtags(sharedCaption)).distinctBy(::tagKey)
-    val effectiveSection = section.takeIf { sectionTopic != null && sectionTopic == displayedTopic }
+    val effectiveSection = if (sectionEdited || initialSection != null) section.takeIf { sectionTopic == displayedTopic }
+        else placementSuggestion?.takeIf { it.topic == displayedTopic }?.section
     val contextualTags = remember(entries, displayedTopic, effectiveSection, tagAliases, existingTags) {
         val knownKeys = existingTags.mapTo(hashSetOf(), ::tagKey)
         val sectionKey = effectiveSection?.let(::topicSectionKey)
@@ -306,7 +324,7 @@ internal fun AddMaterialSheet(
             pickerTags = selectedTags
             pickerRejectedHashtags = rejectedHashtags
         }
-        if (next == ImportPanel.Notes) pickerNoteId = noteId
+        if (next == ImportPanel.Notes) pickerNoteId = selectedNoteId
         query = ""
         creating = null
         panel = next
@@ -347,7 +365,7 @@ internal fun AddMaterialSheet(
                     backgroundAi = backgroundApproval.takeIf { singleLink != null && uris.isEmpty() && !manuallyEdited && placement.inLibrary },
                     capturePlacement = placement,
                 )
-                val savedTopic = if (!placement.inLibrary) "Без темы" else if (effectiveSection != null) displayedTopic else selectedTopic
+                val savedTopic = if (!placement.inLibrary) "Без темы" else selectedTopic
                 val savedSection = effectiveSection.takeIf { placement.inLibrary }
                 val generalCollection = destination == CaptureDestination.Collections && activeCollections.isEmpty()
                 if (share == null && links.isEmpty() && uris.isNotEmpty()) {
@@ -443,7 +461,8 @@ internal fun AddMaterialSheet(
             scope.launch {
                 try {
                     val id = withContext(Dispatchers.IO) { store.createCollection(name) }
-                    collectionIds = collectionIds + id
+                    collectionIds = (activeCollections + id).toList()
+                    collectionsEdited = true
                     manuallyEdited = true
                     query = ""
                 } catch (e: CancellationException) { throw e }
@@ -545,6 +564,7 @@ internal fun AddMaterialSheet(
                                 Text("Выбрано: ${activeCollections.size}", Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Muted)
                                 if (activeCollections.isNotEmpty()) TextButton(onClick = {
                                     collectionIds = emptyList()
+                                    collectionsEdited = true
                                     manuallyEdited = true
                                 }, enabled = !busy) { Text("Снять все") }
                             }
@@ -554,7 +574,9 @@ internal fun AddMaterialSheet(
                                 matching.forEach { item ->
                                     HubCollectionRow(item, collectionPath(item, byId), entriesById, store,
                                         item.id in activeCollections, onClick = {
-                                            collectionIds = if (item.id in activeCollections) collectionIds - item.id else collectionIds + item.id
+                                            collectionIds = if (item.id in activeCollections) (activeCollections - item.id).toList()
+                                                else (activeCollections + item.id).toList()
+                                            collectionsEdited = true
                                             manuallyEdited = true
                                         }, enabled = !busy)
                                 }
@@ -568,6 +590,7 @@ internal fun AddMaterialSheet(
                                     topic = name
                                     sectionTopic = name
                                     section = choice
+                                    sectionEdited = true
                                     manuallyEdited = true
                                 }
                             }
@@ -779,7 +802,7 @@ internal fun AddMaterialSheet(
                                         }
                                     }
                                     if (destination == CaptureDestination.Notes) {
-                                        ImportParameterRow("edit", "Запись", entriesById[noteId]?.title ?: "Новая заметка") {
+                                        ImportParameterRow("edit", "Запись", entriesById[selectedNoteId]?.title ?: "Новая заметка") {
                                             changePanel(ImportPanel.Notes)
                                         }
                                     }
@@ -804,7 +827,7 @@ internal fun AddMaterialSheet(
                                         if (destination != CaptureDestination.Notes) HubSelectionRow("В заметки", alsoNotes,
                                             onClick = { alsoNotes = !alsoNotes; manuallyEdited = true }, enabled = !busy)
                                         if (destination != CaptureDestination.Notes && alsoNotes) {
-                                            ImportParameterRow("edit", "Запись", entriesById[noteId]?.title ?: "Новая заметка") {
+                                            ImportParameterRow("edit", "Запись", entriesById[selectedNoteId]?.title ?: "Новая заметка") {
                                                 changePanel(ImportPanel.Notes)
                                             }
                                         }
@@ -840,7 +863,8 @@ internal fun AddMaterialSheet(
                                 }
                                 val recommend = aiCollections.filter { it.id in suggestion?.collections.orEmpty() && it.id !in activeCollections }
                                 if (recommend.isNotEmpty()) TextButton(enabled = !busy, onClick = {
-                                    collectionIds = collectionIds + recommend.map(LibraryCollection::id)
+                                    collectionIds = (activeCollections + recommend.map(LibraryCollection::id)).toList()
+                                    collectionsEdited = true
                                     manuallyEdited = true
                                 }) { Text("Добавить в коллекции: ${recommend.joinToString { it.name }}") }
                             }
@@ -866,6 +890,7 @@ internal fun AddMaterialSheet(
                                 return@HubPrimaryButton
                             }
                             noteId = pickerNoteId
+                            noteTargetEdited = true
                             manuallyEdited = true
                         }
                         if (panel == ImportPanel.Tags) {

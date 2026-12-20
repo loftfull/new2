@@ -26,6 +26,27 @@ class CapturePlacementTest {
         assertNull(suggestCaptureDestination("", listOf(scan.copy(name = "Пособие.pdf"))))
     }
 
+    @Test fun localCaptureRanksOnlyUnambiguousTargetsAndKeepsPublicCaptionsOutOfPersonalNotes() {
+        val trips = LibraryCollection("trips", "Travel Inspiration", 0)
+        val astronomy = suggestCaptureDestination("How to photograph the night sky with a telescope", emptyList(),
+            topic = "Наука", sections = listOf("Night Sky", "Stars"), collections = listOf(trips))
+        assertEquals(CaptureDestination.Library, astronomy?.destination)
+        assertEquals("Night Sky", astronomy?.section)
+        assertEquals("trips", suggestCaptureDestination("New travel inspiration from Peru", emptyList(),
+            collections = listOf(trips))?.collectionId)
+        assertNull(suggestCaptureDestination("New travel inspiration from Peru", emptyList(),
+            collections = listOf(trips, trips.copy(id = "other")))?.collectionId)
+        assertNull(suggestCaptureDestination("Personal note: save this", emptyList()))
+        assertNull(suggestCaptureDestination("GIVEAWAY: win our recipe box", emptyList()))
+        LibraryStore(context).use { store ->
+            val id = store.saveSharedContent("Поездка в Перу", JSONArray(), saveInNotes = true)
+            val recommendation = suggestCaptureDestination("Travel inspiration", emptyList(),
+                userText = "Заметка для себя: Поездка в Перу", notes = store.entries.value)
+            assertEquals(CaptureDestination.Notes, recommendation?.destination)
+            assertEquals(id, recommendation?.noteId)
+        }
+    }
+
     @Test fun aMaterialAndItsAttachmentsRemainSingleAcrossDestinations() = LibraryStore(context).use { store ->
         val gallery = store.createCollection("Сборник")
         val reference = store.saveSharedContent("Существующая заметка", JSONArray(), saveInNotes = true)

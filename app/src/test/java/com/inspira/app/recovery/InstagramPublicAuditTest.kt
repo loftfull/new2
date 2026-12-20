@@ -195,14 +195,21 @@ class InstagramPublicAuditTest {
                     val original = saved.readerBody
                     val poster = saved.localCover(store)
                     val gallery = galleryAssets(saved, null)
+                    val preview = buildImportPreview(url, extracted, captioned ?: plain)
+                    val caption = preview?.originalCaption.orEmpty().ifBlank { preview?.description.orEmpty() }
+                    val predictedTopic = InstagramTopicEvidence.match(listOf(caption), emptyList(), store.instagramTopics())?.topic
+                    val evidence = listOf(preview?.title.orEmpty(), caption).filter(String::isNotBlank).distinct().joinToString("\n")
+                    val predicted = if (placementAudit) suggestCaptureDestination(evidence, emptyList(),
+                        topic = predictedTopic, collections = store.collections.value) else null
+                    val personalized = if (assignment?.text("note").orEmpty().isNotBlank()) suggestCaptureDestination(
+                        evidence, emptyList(), userText = "Заметка для себя: ${assignment?.text("note")}", topic = predictedTopic
+                    ) else null
                     result.put("outcome", saved.state).put("format", saved.format)
                         .put("topic", saved.topic)
-                        .put("suggestedDestination", if (placementAudit) suggestCaptureDestination(
-                            listOf(saved.readerTitle, saved.description, saved.readerBody).joinToString(" "), emptyList()
-                        )?.destination?.label ?: "Без предложения" else null)
-                        .put("suggestedTopic", if (placementAudit) InstagramTopicEvidence.match(
-                            listOf(saved.description, saved.readerBody), emptyList(), store.instagramTopics()
-                        )?.topic else null)
+                        .put("suggestedDestination", if (placementAudit) predicted?.destination?.label ?: "Без предложения" else null)
+                        .put("suggestedCollection", store.collections.value.firstOrNull { it.id == predicted?.collectionId }?.name)
+                        .put("suggestedTopic", predictedTopic)
+                        .put("suggestedWithNoteIntent", personalized?.destination?.label)
                         .put("images", saved.content.count { it.text("mimeType").startsWith("image/") })
                         .put("videos", saved.content.count { it.text("mimeType").startsWith("video/") })
                         .put("poster", poster != null).put("posterWidth", poster?.optInt("width"))
