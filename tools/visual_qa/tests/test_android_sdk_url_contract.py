@@ -95,6 +95,18 @@ def test_the_workflow_reads_the_list_itself() -> None:
     assert "android-actions/setup-android" not in workflow
 
 
+def test_the_workflow_does_not_use_the_runner_context_too_early() -> None:
+    """The context of the runner is not known before the job starts.
+
+    GitHub refuses a workflow that asks for it in the environment of the
+    job, and the whole run dies before the first step - which is how the
+    build was lost once already.
+    """
+    workflow = (REPO_ROOT / ".github/workflows/recovery-android.yml").read_text(encoding="utf-8")
+    job_environment = workflow.split("    env:")[1].split("    steps:")[0]
+    assert "runner." not in job_environment
+
+
 def test_the_apk_travels_home_from_the_build() -> None:
     """The distributable is what the build is for; it has to be kept."""
     workflow = (REPO_ROOT / ".github/workflows/recovery-android.yml").read_text(encoding="utf-8")

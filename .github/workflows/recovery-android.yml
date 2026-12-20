@@ -39,9 +39,11 @@ jobs:
     timeout-minutes: 30
     env:
       # The SDK is installed into the runner's own directory, so the build
-      # does not depend on what the image happens to carry.
-      ANDROID_HOME: ${{ runner.temp }}/android-sdk
-      ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+      # does not depend on what the image happens to carry. The context of
+      # the runner is not known before the job starts, so the path is
+      # written out.
+      ANDROID_HOME: /tmp/android-sdk
+      ANDROID_SDK_ROOT: /tmp/android-sdk
     steps:
       - uses: actions/checkout@v5
 
