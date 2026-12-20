@@ -39,7 +39,7 @@ internal fun archiveSourceIdentity(url: String): String = instagramPostIdentity(
 } ?: canonicalUrl(url)
 
 /** Compare content/protected metadata; storage paths, IDs and operational timestamps are not authored edits. */
-private fun portableRecord(entry:LibraryEntry):JSONObject {
+private fun portableRecord(entry:LibraryEntry, noteMaterialIds: List<String> = entry.noteMaterialIds):JSONObject {
     val candidates=entry.attachments.groupBy { it.text("id") }.filterValues { it.size==1 }.mapValues { (_,assets)->
         val asset=assets.single()
         "media:${asset.text("sha256").lowercase()}:${asset.text("role").ifBlank { "CONTENT" }}:${asset.optLong("sourceTimeMs",-1)}"
@@ -91,6 +91,7 @@ private fun portableRecord(entry:LibraryEntry):JSONObject {
     }
     val record=JSONObject(entry.json.toString())
     stripImportAiApproval(record)
+    if (noteMaterialIds.isEmpty()) record.remove(NoteMaterialsKey) else record.putNoteMaterials(noteMaterialIds)
     if(!record.has("favorite"))record.put("favorite",false)
     if(!record.has("readLater"))record.put("readLater",false)
     if(!record.has("note"))record.put("note","")
@@ -109,6 +110,8 @@ internal fun portableArchiveConflicts(
     materialMap:Map<String,String>,isEmptyLink:(LibraryEntry)->Boolean,
 ):List<ArchiveMergeConflict>{
     val conflicts=mutableListOf<ArchiveMergeConflict>()
+    fun localExists(id: String): Boolean = db.rawQuery("SELECT 1 FROM materials WHERE id=?", arrayOf(id))
+        .use { it.moveToFirst() }
     for(aliases in records.filter { it.url.isNotBlank() }.groupBy { archiveSourceIdentity(it.url) }.values){
         if(aliases.size<2)continue
         val first=aliases.first();val baseline=portableRecord(first)
@@ -128,7 +131,8 @@ internal fun portableArchiveConflicts(
         }?:continue
         val fields=mutableListOf<String>()
         if(local.second!=(incoming.id in deletedIds))fields+="deleted"
-        val before=portableRecord(local.first);val archived=portableRecord(incoming)
+        val before=portableRecord(local.first)
+        val archived=portableRecord(incoming, archivedNoteMaterialIds(incoming, materialMap, ::localExists))
         val keys=before.keys().asSequence().toSet()+archived.keys().asSequence().toSet()
         val allowedContent=if(!local.second&&incoming.id !in deletedIds&&isEmptyLink(local.first)&&canEnrichFromArchive(incoming))setOf(
             "attachments","webPublication","publication","externalPublication","originalText","recoverySnapshotAttachmentId",

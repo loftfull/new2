@@ -84,7 +84,9 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
                             searchExcerpt = (entry.note.ifBlank { entry.readerBody }).takeIf(String::isNotBlank)
                                 ?.let { androidx.compose.ui.text.AnnotatedString(it.take(280)) },
                             onOpenSlide = { attachment -> onOpen(entry.id, attachment) },
-                            editLabel = "Редактировать заметку", onEdit = { editingId = entry.id }) { onOpen(entry.id, null) }
+                            editLabel = "Редактировать заметку", onEdit = { editingId = entry.id }) {
+                            if (entry.noteMaterialIds.isNotEmpty()) editingId = entry.id else onOpen(entry.id, null)
+                        }
                     }
                 }
             }
@@ -92,7 +94,10 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
     }
     if (newNote) NewNoteSheet(store) { newNote = false }
     notes.firstOrNull { it.id == editingId }?.let { entry ->
-        key(entry.id) { NewNoteSheet(store, entry) { editingId = null } }
+        key(entry.id) { NewNoteSheet(store, entry, onOpenMaterial = { id ->
+            editingId = null
+            onOpen(id, null)
+        }) { editingId = null } }
     }
 }
 
@@ -121,10 +126,19 @@ private fun SavedLinkRow(entry: LibraryEntry, onOpen: () -> Unit) {
 }
 
 @Composable
-internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, onClose: () -> Unit) {
+internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null,
+    onOpenMaterial: ((String) -> Unit)? = null, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authored = entry == null || entry.savedInNotes && entry.json.optBoolean("recoverySharedContent")
+    val library by store.entries.collectAsState()
+    val linkedMaterials = remember(entry, library) {
+        val ids = entry?.noteMaterialIds.orEmpty()
+        if (ids.isEmpty()) emptyList() else library.filter { it.id in ids }.let { found ->
+            val byId = found.associateBy(LibraryEntry::id)
+            ids.mapNotNull(byId::get)
+        }
+    }
     val editsBody = authored || entry?.json?.text("recoveryPartKind") in setOf("Текст", "Скан")
     var title by rememberSaveable { mutableStateOf(entry?.title.orEmpty()) }
     var body by rememberSaveable { mutableStateOf(if (editsBody) entry?.readerBody.orEmpty() else entry?.note.orEmpty()) }
@@ -133,6 +147,9 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, onCl
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val draftId = rememberSaveable { UUID.randomUUID().toString() }
     val draftRoot = remember(draftId) { File(context.cacheDir, "note-images-$draftId") }
+    val canOpenLinked = !busy && title == entry?.title &&
+        body == (if (editsBody) entry?.readerBody.orEmpty() else entry?.note.orEmpty()) &&
+        files == entry?.attachments.orEmpty().map(JSONObject::toString)
     fun close() {
         busy = true
         scope.launch {
@@ -176,6 +193,17 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, onCl
                 OutlinedTextField(body, { body = it.take(bodyLimit) }, Modifier.fillMaxWidth().testTag("notes-body-field"), label = { Text("Текст заметки") },
                     minLines = 3, maxLines = 8, enabled = !busy)
                 MaterialNoteActions(body, { body = it.take(bodyLimit) }, enabled = !busy)
+                if (onOpenMaterial != null && entry?.noteMaterialIds?.isNotEmpty() == true) {
+                    Text("Прикреплённые материалы", style = HubType.CardTitle)
+                    for (material in linkedMaterials) {
+                        ImportActionRow("link", catalogTitle(material).ifBlank { material.catalogSourceName() },
+                            modifier = Modifier.testTag("note-material-${material.id}"), enabled = canOpenLinked) { onOpenMaterial(material.id) }
+                    }
+                    if (!canOpenLinked && !busy) Text("Сохраните заметку, чтобы открыть прикреплённый материал", style = HubType.Metadata)
+                    if (linkedMaterials.size < entry.noteMaterialIds.size) {
+                        Text("Некоторые материалы недоступны", style = HubType.Metadata, color = HubPalette.Muted)
+                    }
+                }
                 if (authored) TextButton({
                     runCatching { pick.launch(arrayOf("image/*")) }.onFailure { error = "Не удалось открыть выбор изображений" }
                 }, enabled = !busy, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {

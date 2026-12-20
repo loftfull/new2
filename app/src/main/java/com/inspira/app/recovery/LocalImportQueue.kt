@@ -30,10 +30,13 @@ internal data class ImportFileDraft(
     val tags: List<String>,
     val collections: Set<String>,
     val edits: ImportEdits,
+    val generalCollection: Boolean = false,
 ) {
     fun encode() = JSONObject().put("uris", JSONArray(uris)).put("grants", JSONArray(ownedGrants))
         .put("name", name).put("text", text).put("topic", topic).put("section", section)
         .put("tags", JSONArray(tags)).put("collections", JSONArray(collections))
+        .put("placement", edits.capturePlacement.encode())
+        .put("generalCollection", generalCollection)
         .put("edits", JSONObject().apply { edits.apply(this) })
 
     companion object {
@@ -50,7 +53,8 @@ internal data class ImportFileDraft(
                     modelTitle = edits.text("recoveryTitleOrigin") == "import-ai",
                     titleEdited = edits.text("recoveryTitleOrigin") == "user",
                     knownTopics = edits.optJSONArray("recoveryImportTopicCatalog")?.strings()?.toSet(),
-                ))
+                    capturePlacement = CapturePlacement.decode(value.optJSONObject("placement")),
+                ), value.optBoolean("generalCollection"))
         }
     }
 }

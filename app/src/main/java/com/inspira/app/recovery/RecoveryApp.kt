@@ -251,8 +251,8 @@ private fun RecoveryLibrary(
             reasons to complete
         }
     }
-    val catalogEntries = remember(all, projectReasons) {
-        all.filterNot { it.collectionOnly || it.savedInNotes || it.id in projectReasons }
+    val catalogEntries = remember(all, projectReasons, collections) {
+        catalogCaptureEntries(all, collections, projectReasons.keys)
     }
     val availableTopics = remember(catalogEntries, savedTopics) {
         (catalogEntries.map { it.topic } + savedTopics).filter { it.isNotBlank() && it != "Без темы" }.distinct().sorted()
@@ -1388,7 +1388,8 @@ private fun RecoveryLibrary(
                 if (showingSharedDraft) onShareHandled()
                 showingSharedDraft = false
                 restoreCatalogBeforeSearch()
-                if (destination == SaveDestination.Collections) openCollection(collectionId)
+                if (destination == CaptureDestination.Collections) openCollection(collectionId)
+                else if (destination == CaptureDestination.Notes) nav = "Заметки"
                 else {
                     if (catalogLayout == CatalogLayout.Project) {
                         selectCatalogLayout(regularLayout.columns, regularLayout == CatalogLayout.Feed)
@@ -1408,7 +1409,11 @@ private fun RecoveryLibrary(
                 initialFullscreenPlayback = null
                 scope.launch {
                     snackbar.currentSnackbarData?.dismiss()
-                    val location = if (destination == SaveDestination.Collections) "В коллекциях" else "Сохранено"
+                    val location = when (destination) {
+                        CaptureDestination.Collections -> "В коллекциях"
+                        CaptureDestination.Notes -> "В заметках"
+                        CaptureDestination.Library -> "Сохранено"
+                    }
                     val confirmation = "$location · ${materialCount(ids.size)}"
                     val result = snackbar.showSnackbar(attachmentError ?: confirmation, actionLabel = "Открыть",
                         duration = SnackbarDuration.Long)

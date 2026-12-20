@@ -1250,13 +1250,17 @@ internal class LibraryStore(
                 }
             }.distinct()
             ids.forEach { id -> targets.forEach { setMembership(it, id, true) } }
+            if (importEdits.capturePlacement.inNotes) {
+                saveCaptureNote(ids, importEdits.capturePlacement.noteId)
+            }
             if (retryIncomplete) ids.forEach { markImportRetry(it, includeReady = false) }
             db.setTransactionSuccessful()
             ids
         } finally {
             db.endTransaction()
         }
-        if (newCollectionName != null || (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
+        if (importEdits.capturePlacement.inNotes || newCollectionName != null ||
+            (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
         else refreshMaterials(ids, membershipMayHaveChanged = collectionId != null || collectionIds.isNotEmpty())
         enqueuePendingImports(ids)
         return ids
@@ -1354,6 +1358,7 @@ internal class LibraryStore(
             .put("tags",JSONArray(tags)).put("attachments",JSONArray()).put("savedAt",System.currentTimeMillis()).put("state","QUEUED")
         if (sharedText.isNotBlank()) j.put("recoveryShareText", sharedText)
         importEdits.apply(j)
+        if (!importEdits.capturePlacement.inLibrary) j.put(CaptureOutsideLibraryKey, true)
         val entry = LibraryEntry(j)
         val organization = organizeLink(raw.trim(), sharedCaption = entry.sharedCaption)
         if (entry.source == "Instagram") {
@@ -1460,6 +1465,7 @@ internal class LibraryStore(
             .put("recoveryTopicEdited", topic != null).put("tags", JSONArray(cleanTags(tags)))
             .put("savedAt", System.currentTimeMillis()).put("attachments", attachments).put("state", "READY")
         importEdits.apply(record)
+        if (!importEdits.capturePlacement.inLibrary) record.put(CaptureOutsideLibraryKey, true)
         if (saveInNotes) record.put("recoverySavedInNotes", true).put("recoveryTopicEdited", true)
         else record.applyAutomaticOrganization(organizeLink("", sharedCaption = body))
         if (topicSection != null) applyTopicSection(record, topic, topicSection)
@@ -1471,15 +1477,52 @@ internal class LibraryStore(
                 ?: if (generalCollection && collectionIds.isEmpty()) generalCollectionId() else null
             upsert(LibraryEntry(record))
             (collectionIds + listOfNotNull(target)).forEach { setMembership(it, id, true) }
+            if (importEdits.capturePlacement.inNotes) saveCaptureNote(listOf(id), importEdits.capturePlacement.noteId)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         if (!nested) {
-            if (newCollectionName != null || (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
+            if (importEdits.capturePlacement.inNotes || newCollectionName != null ||
+                (generalCollection && collectionId == null && collectionIds.isEmpty())) refresh()
             else refreshMaterials(listOf(id), membershipMayHaveChanged = collectionIds.isNotEmpty())
         }
         return id
+    }
+
+    private fun saveCaptureNote(ids: List<String>, noteId: String? = null): String {
+        check(writableDatabase.inTransaction())
+        val materials = ids.distinct().map { checkNotNull(find(it)) }
+        require(materials.isNotEmpty())
+        if (noteId != null) {
+            val existing = checkNotNull(find(noteId)) { "Выбранная заметка недоступна" }
+            require(existing.savedInNotes && existing.json.optBoolean("recoverySharedContent") && noteId !in ids) {
+                "Выберите самостоятельную заметку"
+            }
+            edit(noteId, requirePresent = true) { it.putNoteMaterials(existing.noteMaterialIds + ids) }
+            return noteId
+        }
+        val title = materials.singleOrNull()?.title?.takeIf(String::isNotBlank) ?: "Сохранённые материалы"
+        val id = UUID.randomUUID().toString()
+        val record = JSONObject().put("id", id).put("title", title).put("state", "READY")
+            .put("savedAt", System.currentTimeMillis()).put("recoverySavedInNotes", true)
+            .put("recoverySharedContent", true).put("recoveryTopicEdited", true)
+            .put("attachments", JSONArray())
+        record.putNoteMaterials(ids)
+        upsert(LibraryEntry(record))
+        return id
+    }
+
+    @Synchronized fun addImportNote(id: String, noteId: String? = null) = addImportNote(listOf(id), noteId)
+
+    @Synchronized fun addImportNote(ids: List<String>, noteId: String? = null) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            saveCaptureNote(ids, noteId)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        refresh()
     }
 
     private fun activeFileImport(hashes: List<String>): LibraryEntry? {
@@ -1492,7 +1535,7 @@ internal class LibraryStore(
                 val entry = LibraryEntry(JSONObject(cursor.getString(0)))
                 val assets = entry.json.optJSONArray("attachments")?.objects().orEmpty()
                     .filter { it.text("role") in setOf("", "CONTENT") }
-                if (!entry.collectionOnly && entry.url.isBlank() && entry.json.optBoolean("recoverySharedContent") &&
+                if (!entry.collectionOnly && !entry.savedInNotes && entry.url.isBlank() && entry.json.optBoolean("recoverySharedContent") &&
                     entry.json.text("originalText").isBlank() &&
                     assets.map { it.text("sha256") }.sorted() == hashes) return@use entry
             }
@@ -1626,20 +1669,28 @@ internal class LibraryStore(
         val db = writableDatabase
         db.beginTransaction()
         val completed = try {
+            val valid = collectionRecords().filter { it.settings.rule == null }.mapTo(hashSetOf(), LibraryCollection::id)
+            val targets = draft.collections.intersect(valid)
+            val placement = draft.edits.capturePlacement
+            val general = draft.generalCollection || !placement.inLibrary && !placement.inNotes && targets.isEmpty()
             val result = try {
-                val valid = collectionRecords().filter { it.settings.rule == null }.mapTo(hashSetOf(), LibraryCollection::id)
                 val material = saveSharedContent(draft.text, assets, draft.topic, draft.tags,
-                    collectionIds = draft.collections.intersect(valid), topicSection = draft.section,
-                    importEdits = draft.edits, preventDuplicateFiles = true)
+                    collectionIds = targets, topicSection = draft.section,
+                    importEdits = draft.edits, preventDuplicateFiles = true,
+                    generalCollection = general)
                 job.copy(state = ImportFileState.READY, materialId = material)
             } catch (duplicate: DuplicateImportException) {
+                if (targets.isNotEmpty()) targets.forEach { setMembership(it, duplicate.materialId, true) }
+                else if (general) setMembership(generalCollectionId(), duplicate.materialId, true)
+                if (placement.inNotes) saveCaptureNote(listOf(duplicate.materialId), placement.noteId)
                 job.copy(state = ImportFileState.DUPLICATE, materialId = duplicate.materialId)
             }
             updateFileJob(result)
             db.setTransactionSuccessful()
             result
         } finally { db.endTransaction() }
-        completed.materialId?.let { refreshMaterials(listOf(it), membershipMayHaveChanged = true) }
+        if (draft.edits.capturePlacement != CapturePlacement() || draft.generalCollection) refresh()
+        else completed.materialId?.let { refreshMaterials(listOf(it), membershipMayHaveChanged = true) }
         refreshFileJobs()
         return completed
     }
@@ -1911,6 +1962,14 @@ internal class LibraryStore(
                 }
                 for (fragment in records) {
                     if (fragment.id !in inserted) continue // Never rewrite an existing user's fragment.
+                    if (fragment.noteMaterialIds.isNotEmpty()) {
+                        val ids = archivedNoteMaterialIds(fragment, materialMap) { stored(it) != null }
+                        if (ids != fragment.noteMaterialIds) {
+                            fragment.json.putNoteMaterials(ids)
+                            check(db.update("materials", ContentValues().apply { put("payload", fragment.json.toString()) },
+                                "id=?", arrayOf(fragment.id)) == 1)
+                        }
+                    }
                     if (remapCarouselPhotoOrigins(fragment, archivedById, materialMap) { stored(it)?.first }) {
                         check(db.update("materials", ContentValues().apply { put("payload", fragment.json.toString()) },
                             "id=?", arrayOf(fragment.id)) == 1)

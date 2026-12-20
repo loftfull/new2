@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -51,7 +52,7 @@ class ImportLayoutMatrixTest(private val width: Int, private val scale: Float) {
             compose.onNodeWithTag("import-url").performTextReplacement(longLink)
             compose.onNodeWithTag("import-url").assertTextContains(longLink)
             compose.onNodeWithText("Вставить").assertDoesNotExist()
-            compose.onNodeWithText("Копировать").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("Копировать").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Сохранить").assertIsDisplayed()
         }
     }
@@ -59,7 +60,7 @@ class ImportLayoutMatrixTest(private val width: Int, private val scale: Float) {
     companion object {
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0} dp / {1}×")
-        fun combinations(): List<Array<Any>> = listOf(320, 360, 393, 412).flatMap { width ->
+        fun combinations(): List<Array<Any>> = listOf(320, 360, 393, 412, 480).flatMap { width ->
             listOf(1f, 1.3f, 1.5f, 2f).map { scale -> arrayOf(width, scale) }
         }
     }
