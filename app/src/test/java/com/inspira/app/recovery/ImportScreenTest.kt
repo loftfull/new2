@@ -247,6 +247,7 @@ class ImportScreenTest {
                 compose.onNodeWithText("Полное описание").performScrollTo().performClick()
                 compose.onNodeWithText(full).assertExists()
                 capture("ADD-preview-expanded")
+                compose.onNodeWithText("К материалу").performClick()
                 compose.onNodeWithTag("import-tags-action").performScrollTo().performClick()
                 compose.onNodeWithText("#наблюдения").performScrollTo().assertExists()
                 capture("ADD-tags-source-hashtags")
