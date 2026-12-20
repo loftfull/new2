@@ -132,16 +132,40 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed \
             > build/android-sdk-installed.txt 2>&1 || true
       - name: Test Recovery and capture current UI
-        run: ./gradlew --no-daemon :app:recordRoborazziHarness --tests 'com.inspira.app.recovery.*'
+        run: |
+          set -o pipefail
+          mkdir -p build/visual-qa
+          ./gradlew --no-daemon :app:recordRoborazziHarness \
+            --tests 'com.inspira.app.recovery.*' 2>&1 \
+            | tee build/visual-qa/roborazzi-harness.txt || {
+              python3 tools/ci/annotate_gradle_failure.py \
+                build/visual-qa/roborazzi-harness.txt
+              exit 1
+            }
       - name: Capture protected Phase-1 visual evidence
-        run: >
-          ./gradlew --no-daemon :app:recordRoborazziHarness
-          -Proborazzi.dumpUiTree=true
-          --tests 'com.inspira.app.CanonicalHomeActualCaptureTest'
-          --tests 'com.inspira.app.CanonicalSavedActualCaptureTest'
-          --tests 'com.inspira.app.CanonicalPhase1RemainingScreensCaptureTest'
+        run: |
+          set -o pipefail
+          mkdir -p build/visual-qa
+          ./gradlew --no-daemon :app:recordRoborazziHarness \
+            -Proborazzi.dumpUiTree=true \
+            --tests 'com.inspira.app.CanonicalHomeActualCaptureTest' \
+            --tests 'com.inspira.app.CanonicalSavedActualCaptureTest' \
+            --tests 'com.inspira.app.CanonicalPhase1RemainingScreensCaptureTest' 2>&1 \
+            | tee build/visual-qa/roborazzi-phase1.txt || {
+              python3 tools/ci/annotate_gradle_failure.py \
+                build/visual-qa/roborazzi-phase1.txt
+              exit 1
+            }
       - name: Build and lint
-        run: ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
+        run: |
+          set -o pipefail
+          mkdir -p build/visual-qa
+          ./gradlew --no-daemon :app:assembleDebug :app:lintDebug 2>&1 \
+            | tee build/visual-qa/assemble-debug.txt || {
+              python3 tools/ci/annotate_gradle_failure.py \
+                build/visual-qa/assemble-debug.txt
+              exit 1
+            }
       - name: Check distributable APK contents
         run: python3 tools/verify_recovery_apk.py app/build/outputs/apk/debug/app-debug.apk
       - name: Save test and layout evidence
@@ -167,3 +191,6 @@ jobs:
             build/visual-qa/resource-classification.json
             build/visual-qa/kt-symbols.json
             build/visual-qa/pytest-output.txt
+            build/visual-qa/roborazzi-harness.txt
+            build/visual-qa/roborazzi-phase1.txt
+            build/visual-qa/assemble-debug.txt
