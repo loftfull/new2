@@ -82,6 +82,7 @@ class NotesRuntimeTest {
         compose.onNodeWithContentDescription("Заметки").performClick()
         compose.onNodeWithTag("notes-screen").assertIsDisplayed()
         compose.onNodeWithContentDescription("Новая заметка").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction() and hasText("Название")).performTextInput("План поездки")
         compose.onNodeWithTag("notes-body-field").performTextInput("Билеты и маршрут")
         compose.onNodeWithText("Сохранить заметку").performClick()
@@ -89,16 +90,64 @@ class NotesRuntimeTest {
         val id = store.entries.value.single { it.savedInNotes && it.title == "План поездки" }.id
         compose.onNodeWithTag("material-edit-$id", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Редактировать заметку").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("notes-body-field").performTextReplacement("Маршрут обновлён")
         compose.onNodeWithText("Сохранить заметку").performClick()
         compose.waitUntil(15_000) { store.entries.value.any { it.id == id && "Маршрут обновлён" in it.readerBody } }
-        compose.onNodeWithContentDescription("Поиск в библиотеке").performClick()
+        compose.onNodeWithContentDescription("Поиск в заметках").performClick()
+        compose.onNodeWithTag("notes-query").performTextInput("Маршрут")
+        compose.onNodeWithTag("material-$id").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Закрыть поиск заметок").performClick()
+        compose.onNodeWithContentDescription("Действия с заметками").performClick()
+        compose.onNodeWithText("Поиск в библиотеке").performClick()
         compose.onNodeWithTag("library-search").assertIsDisplayed()
         compose.onNodeWithContentDescription("Закрыть поиск").performClick()
         compose.onNodeWithTag("notes-screen").assertIsDisplayed()
         compose.onRoot().captureRoboImage("notes-tab.png")
         compose.onNodeWithContentDescription("Библиотека").performClick()
         compose.onNodeWithTag("material-$id").assertDoesNotExist()
+    }
+
+    @Test fun editorKeepsDraftAndBuildsMarkdownChecklistAndMaterialLinks() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val reference = store.saveSharedContent("Руководство к выпуску", JSONArray())
+        val note = store.saveSharedContent("Черновик редактора", JSONArray(), saveInNotes = true, configureNote = {
+            it.applyNoteOrganization("Работа", false, NoteView.Instructions)
+            it.put(NoteMarkdownKey, true)
+        })
+        compose.setContent { RecoveryApp() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Заметки").performClick()
+        fun editNote() {
+            compose.onNodeWithTag("material-edit-$note", useUnmergedTree = true).performClick()
+            compose.onNodeWithText("Редактировать заметку").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
+        }
+        editNote()
+        compose.onNodeWithTag("notes-body-field").performTextReplacement("- [ ] Проверить документы")
+        compose.onNodeWithContentDescription("Закрыть заметку").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag("material-edit-$note", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Закрепить").performClick()
+        compose.waitUntil(10_000) { store.find(note)?.notePinned == true }
+        editNote()
+        compose.onNodeWithTag("notes-body-field").assertTextContains("- [ ] Проверить документы")
+        compose.onNodeWithText("Папка и оформление").performScrollTo().performClick()
+        compose.onNodeWithText("Предпросмотр").performScrollTo().performClick()
+        compose.onNodeWithText("Проверить документы").performScrollTo().performClick()
+        compose.onNodeWithTag("note-markdown-preview").performScrollTo()
+        compose.onRoot().captureRoboImage("workspace-note-editor.png")
+        compose.onNodeWithText("Прикрепить материал библиотеки").performScrollTo().performClick()
+        compose.onNodeWithText("Руководство к выпуску").performClick()
+        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Сохранить заметку").performClick()
+        compose.waitUntil(15_000) { store.find(note)?.noteMaterialIds == listOf(reference) }
+        assertEquals("- [x] Проверить документы", store.find(note)?.readerBody)
+        assertTrue(store.find(note)?.notePinned == true)
+        assertEquals("Работа", store.find(note)?.noteFolder)
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("note-markdown-preview").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Закреплённые").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("workspace-notes.png")
     }
 
     @Test fun maxAndVkReferencesHaveTheirOwnTabAndKeepOriginalRecords() {
@@ -144,6 +193,7 @@ class NotesRuntimeTest {
         compose.onNodeWithTag("project-material-$emptyNote").assertExists()
         compose.onNodeWithTag("project-material-$broken").assertExists()
         compose.onNodeWithContentDescription("Редактировать заметку").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("notes-body-field").performTextInput("Заметка восстановлена")
         compose.onNodeWithText("Сохранить заметку").performClick()
         compose.waitUntil(5_000) { store.find(emptyNote)?.sourceReaderBody == "Заметка восстановлена" }
@@ -153,7 +203,7 @@ class NotesRuntimeTest {
         compose.onNodeWithContentDescription("Заметки").performClick()
         compose.onNodeWithTag("notes-link-$maxId").assertDoesNotExist()
         compose.onNodeWithTag("material-$emptyNote").assertExists()
-        compose.onNodeWithTag("notes-links-tab").performClick().assertIsSelected()
+        compose.onNodeWithTag("notes-links-tab").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithTag("notes-link-$maxId").assertIsDisplayed()
         compose.onNodeWithTag("notes-link-$vkId").assertIsDisplayed()
         compose.onNodeWithTag("notes-link-$real").assertDoesNotExist()

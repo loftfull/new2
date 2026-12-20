@@ -72,11 +72,12 @@ internal fun foundMaterials(n:Int):String=(if(n%10==1&&n%100!=11)"Найден "
 @Composable internal fun HubIcon(
     kind: String, label: String, onClick: () -> Unit, selected: Boolean = false, glyphSize: Dp = 20.dp,
     accessibilityState: String? = null, color: Color = HubPalette.Ink, enabled: Boolean = true, badgeCount: Int = 0,
+    modifier: Modifier = Modifier,
 ) {
     val tint by animateColorAsState(if (!enabled) HubPalette.Muted else if (selected) HubPalette.Accent else color, tween(SelectionMotionMs), label = "Icon")
     val fill by animateColorAsState(if (selected) HubPalette.Soft else Color.Transparent, tween(SelectionMotionMs), label = "Selection")
     Box(
-        Modifier.size(HubDimensions.TouchTarget).clip(RoundedCornerShape(HubDimensions.FieldRadius))
+        modifier.size(HubDimensions.TouchTarget).clip(RoundedCornerShape(HubDimensions.FieldRadius))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = label
@@ -100,14 +101,15 @@ internal fun foundMaterials(n:Int):String=(if(n%10==1&&n%100!=11)"Найден "
 }
 
 @Composable internal fun CompactChip(
-    text: String, selected: Boolean = false, icon: String? = null, dense: Boolean = false, onClick: () -> Unit,
+    text: String, selected: Boolean = false, icon: String? = null, dense: Boolean = false,
+    modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     val border by animateColorAsState(if (selected) HubPalette.Accent else HubPalette.Border, tween(SelectionMotionMs), label = "Chip border")
     val fill by animateColorAsState(if (selected) HubPalette.Soft else HubPalette.Surface, tween(SelectionMotionMs), label = "Chip fill")
     val textColor = if (selected) HubPalette.Accent else HubPalette.Ink
     val shape = RoundedCornerShape(18.dp)
     Box(
-        Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(shape).clickable(role = Role.Button, onClick = onClick)
+        modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(shape).clickable(role = Role.Button, onClick = onClick)
             .semantics { if (selected) this.selected = true },
         contentAlignment = Alignment.Center,
     ) {

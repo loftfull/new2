@@ -123,6 +123,7 @@ private fun RecoveryLibrary(
     var trashReload by remember { mutableIntStateOf(0) }
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
     var initialFullscreenPlayback by rememberSaveable { mutableStateOf<VideoPlayback?>(null) }
+    var collectionVideoSequence by rememberSaveable { mutableStateOf(false) }
     val reelsFullscreenPlayback = rememberVideoPlaybackHistory()
     var selectedSource by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedSources = listOfNotNull(selectedSource)
@@ -149,6 +150,7 @@ private fun RecoveryLibrary(
     val projectView = catalogLayout == CatalogLayout.Project
     var query by rememberSaveable { mutableStateOf("") }
     var openCollectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var notesSelectionReset by rememberSaveable { mutableIntStateOf(0) }
     var collectionAnalysis by rememberSaveable { mutableStateOf<String?>(null) }
     var analysisIncludesChildren by rememberSaveable { mutableStateOf(true) }
     var searchOpen by rememberSaveable{mutableStateOf(false)};var addOpen by rememberSaveable{mutableStateOf(false)}
@@ -380,12 +382,14 @@ private fun RecoveryLibrary(
     }
     fun readerKey(id: String, token: String?) = "detail:${token ?: id}"
     fun clearReaderHistory() {
+        collectionVideoSequence = false
         selected?.let { stateHolder.removeState(readerKey(it, readerToken)) }
         readerHistory.forEach { stateHolder.removeState(readerKey(it.initialId, it.token)) }
         readerHistory = arrayListOf()
         readerToken = null
     }
     fun closeDetail() {
+        collectionVideoSequence = false
         selected?.let { stateHolder.removeState(readerKey(it, readerToken)) }
         initialFullscreenPosition = null
         initialFullscreenPlayback = null
@@ -419,6 +423,7 @@ private fun RecoveryLibrary(
             return
         }
         if (id !in materialById) return
+        collectionVideoSequence = false
         val previous = selected
         if (previous != null) {
             if (readerHistory.size == 12) {
@@ -728,6 +733,7 @@ private fun RecoveryLibrary(
                 foreground = foreground, playbackAllowed = playbackAllowed,
                 fromCollection = collection != null && !returnToSearch && readerHistory.isEmpty(),
                 initialFullscreenPosition = initialFullscreenPosition,
+                collectionVideoSequence = collectionVideoSequence,
                 initialFullscreenPlayback = initialFullscreenPlayback,
                 onReturnFullscreenPlayback = if (reelsOpen && initialFullscreenPlayback != null) {
                     { entry, asset, playback -> reelsFullscreenPlayback.storePlayback(videoPlaybackKey(entry.id, asset), playback) }
@@ -1143,7 +1149,14 @@ private fun RecoveryLibrary(
                                     childCounts = collectionChildCounts,
                                     rule = currentCollection?.settings?.rule, onOpenChild = ::openCollection,
                                     onCreateChild = { startCollection(collection) }, onCollectionActions = { coverActions = it },
-                                    onAnalyze = { analysisIncludesChildren = !collectionFolders; collectionAnalysis = collection }, tagAliases = tagAliases)
+                                    onAnalyze = { analysisIncludesChildren = !collectionFolders; collectionAnalysis = collection }, tagAliases = tagAliases,
+                                    onWatchVideos = { id, attachment, ids ->
+                                        detailIds = ids
+                                        initialCollectionAttachment = attachment
+                                        initialFullscreenPosition = 0
+                                        collectionVideoSequence = true
+                                        selected = id
+                                    })
                             } else when(nav) {
                                 "Коллекции" -> stateHolder.SaveableStateProvider("collection-board") {
                                     CollectionBoard(collectionChildren[null].orEmpty(), all.count { it.favorite }, store,
@@ -1155,7 +1168,7 @@ private fun RecoveryLibrary(
                                         },
                                         onOpen = ::openCollection, onCreate = { startCollection() }, onEdit = { coverActions = it },
                                         materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings,
-                                        onSearch = { openSearch() })
+                                        onSearch = { openSearch() }, searchableCollections = collections)
                                 }
                                 "AI" -> stateHolder.SaveableStateProvider("ai-center") {
                                     RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openReferencedMaterial,
@@ -1165,7 +1178,7 @@ private fun RecoveryLibrary(
                                     RecoveryNotes(all, notesLinks, store, onSearch = { openSearch() }, onOpen = { id, attachment ->
                                         openReferencedMaterial(id)
                                         initialCollectionAttachment = attachment
-                                    })
+                                    }, resetSelection = notesSelectionReset)
                                 }
                                 else -> CatalogScreen()
                             }
@@ -1389,7 +1402,10 @@ private fun RecoveryLibrary(
                 showingSharedDraft = false
                 restoreCatalogBeforeSearch()
                 if (destination == CaptureDestination.Collections) openCollection(collectionId)
-                else if (destination == CaptureDestination.Notes) nav = "Заметки"
+                else if (destination == CaptureDestination.Notes) {
+                    notesSelectionReset++
+                    nav = "Заметки"
+                }
                 else {
                     if (catalogLayout == CatalogLayout.Project) {
                         selectCatalogLayout(regularLayout.columns, regularLayout == CatalogLayout.Feed)

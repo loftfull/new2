@@ -93,6 +93,7 @@ internal fun displayText(raw: String): String =
     topicDisplayLabels: Map<String, String> = emptyMap(),
     fullscreenSnackbar: SnackbarHostState? = null,
     onFullscreenWindow: ((Boolean) -> Unit)? = null,
+    collectionVideoSequence: Boolean = false,
 ) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val pager=rememberPagerState(initialPage=entries.indexOfFirst{it.id==initialId}.coerceAtLeast(0),pageCount={entries.size})
@@ -370,13 +371,16 @@ internal fun displayText(raw: String): String =
         return generateSequence(index + direction) { it + direction }.takeWhile { it in candidates.indices }
             .map(candidates::get).firstOrNull { candidate -> mediaAvailability.getOrPut(candidate.id) {
                 galleryAssets(candidate, null).any {
-                    store.playableLocalMedia(it) != null &&
+                    if (collectionVideoSequence) store.usableVideoFile(it) != null
+                    else store.playableLocalMedia(it) != null &&
                         (!candidate.isReel() || it.text("role") !in setOf("POSTER", "COVER"))
                 }
             } }
     }
     fun switchFullMedia(next: LibraryEntry) {
-        mediaAttachment = null
+        mediaAttachment = if (collectionVideoSequence) {
+            galleryAssets(next, null).firstOrNull { store.usableVideoFile(it) != null }?.text("id")
+        } else null
         playbackStart = 0
         playbackStartState = null
         showMedia = next.id

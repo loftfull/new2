@@ -71,7 +71,9 @@ internal fun AddMaterialSheet(
     val scope = rememberCoroutineScope()
     val aiSettings = remember(context) { RecoveryAiSettings(context) }
     val aiClient = remember(context) { RecoveryAiClient(context) }
-    val policy = remember(context, store) { ImportPreferences(context, store.projectId).read() }
+    val importPreferences = remember(context, store) { ImportPreferences(context, store.projectId) }
+    val policy = remember(importPreferences) { importPreferences.read() }
+    val captureRules = remember(importPreferences) { importPreferences.captureRules() }
     val shareText = remember(share) { sharedPayloadText(share) }
     val sharedLinks = remember(shareText) { linksFromText(shareText) }
     val sharedBody = shareText.takeIf { it.isNotBlank() && sharedLinks.isEmpty() }
@@ -91,8 +93,9 @@ internal fun AddMaterialSheet(
     var collectionIds by rememberSaveable(share, initialCollection, policy.defaultCollection) {
         mutableStateOf(listOfNotNull(initialCollection ?: policy.defaultCollection))
     }
-    var topic by rememberSaveable(share, initialTopic, policy.defaultTopic) {
-        mutableStateOf(initialTopic ?: policy.defaultTopic?.takeIf { it == "Без темы" || it in availableTopics })
+    val defaultTopic = policy.defaultTopic?.takeIf { it == "Без темы" || it in availableTopics }
+    var topic by rememberSaveable(share, initialTopic, defaultTopic) {
+        mutableStateOf(initialTopic ?: defaultTopic)
     }
     var useSuggestedTopic by rememberSaveable(share, initialTopic) { mutableStateOf(initialTopic == null && topic == null) }
     var tags by rememberSaveable(share) { mutableStateOf(emptyList<String>()) }
@@ -107,6 +110,7 @@ internal fun AddMaterialSheet(
     }
     var alsoLibrary by rememberSaveable(share, initialCollection) { mutableStateOf(initialCollection != null) }
     var alsoNotes by rememberSaveable(share) { mutableStateOf(false) }
+    var rememberDestination by rememberSaveable(share) { mutableStateOf(false) }
     var noteId by rememberSaveable(share) { mutableStateOf<String?>(null) }
     var pickerNoteId by rememberSaveable(share) { mutableStateOf<String?>(null) }
     var section by rememberSaveable(share, initialTopic, initialSection) { mutableStateOf(initialSection) }
@@ -219,8 +223,12 @@ internal fun AddMaterialSheet(
     val placementSuggestion = remember(evidence, files, policy.classifyLocally) {
         if (policy.classifyLocally) suggestCaptureDestination(evidence, files.orEmpty()) else null
     }
-    val aiDestination = suggestion?.destination.takeIf { placementSuggestion == null && manualDestination == null }
-    val destination = manualDestination ?: placementSuggestion?.destination ?: aiDestination ?: CaptureDestination.Library
+    val ruleKey = captureRuleKey(links, uris.isNotEmpty(), sharedBody)
+    val hasTopicContext = initialTopic != null || defaultTopic != null
+    val ruleDestination = ruleKey?.let(captureRules::get)?.takeUnless { hasTopicContext || initialCollection != null }
+    val aiDestination = suggestion?.destination.takeIf { placementSuggestion == null && manualDestination == null && ruleDestination == null }
+    val destination = manualDestination ?: CaptureDestination.Library.takeIf { hasTopicContext }
+        ?: ruleDestination ?: placementSuggestion?.destination ?: aiDestination ?: CaptureDestination.Library
     val inNotes = destination == CaptureDestination.Notes || alsoNotes
     val placement = CapturePlacement(destination == CaptureDestination.Library || alsoLibrary,
         inNotes, noteId.takeIf { inNotes })
@@ -269,6 +277,7 @@ internal fun AddMaterialSheet(
     fun changeLink(next: String) {
         if (next != urlText) {
             val nextIdentity = importLinksFromText(next).map(::canonicalUrl)
+            if (nextIdentity != lastLinkIdentity) rememberDestination = false
             if (nextIdentity.isNotEmpty()) {
                 if (lastLinkIdentity.isNotEmpty() && nextIdentity != lastLinkIdentity) {
                     title = ""
@@ -305,6 +314,11 @@ internal fun AddMaterialSheet(
         }
         scope.launch {
             try {
+                fun retainRule() {
+                    if (rememberDestination && manualDestination != null && ruleKey != null) {
+                        importPreferences.saveCaptureRule(ruleKey, destination)
+                    }
+                }
                 val overrides = ImportEdits(
                     title = if (links.size <= 1) (if (titleEdited) title else proposedTitle) else "",
                     note = note, tagsEdited = true,
@@ -340,6 +354,7 @@ internal fun AddMaterialSheet(
                         owned
                     }
                     if (transferred != null) {
+                        retainRule()
                         onFilesQueued(transferred)
                         return@launch
                     }
@@ -391,6 +406,7 @@ internal fun AddMaterialSheet(
                 val navigateCollection = activeCollections.singleOrNull() ?: if (generalCollection) {
                     generalCollectionTarget(store.collections.value).second?.id
                 } else null
+                if (result.second == null) retainRule()
                 onSaved(result.first, result.second ?: "Сохранено · Коллекций: ${activeCollections.size}".takeIf { activeCollections.size > 1 },
                     destination, navigateCollection)
             } catch (e: CancellationException) {
@@ -734,7 +750,9 @@ internal fun AddMaterialSheet(
                                     manualDestination = it
                                     manuallyEdited = true
                                 }
-                                if (manualDestination == null) placementSuggestion?.let {
+                                if (manualDestination == null && ruleDestination != null) {
+                                    Text("По правилу для ${catalogSourceLabel(checkNotNull(ruleKey))}", style = HubType.Metadata, color = HubPalette.Muted)
+                                } else if (manualDestination == null && !hasTopicContext) placementSuggestion?.let {
                                     Text(it.reason, style = HubType.Metadata, color = HubPalette.Muted)
                                 }
                                 if (aiDestination != null) Text("Направление предложено AI", style = HubType.Metadata, color = HubPalette.Muted)
@@ -760,6 +778,10 @@ internal fun AddMaterialSheet(
                                     Text(if (showingAlso) "Закрыть дополнительные направления" else "Также добавить…")
                                 }
                                 if (showingAlso) {
+                                    if (manualDestination != null && ruleKey != null) {
+                                        HubSelectionRow("Запомнить для ${catalogSourceLabel(ruleKey)}", rememberDestination,
+                                            { rememberDestination = !rememberDestination }, multiple = true, enabled = !busy)
+                                    }
                                     if (destination != CaptureDestination.Library) HubSelectionRow("В библиотеку", alsoLibrary,
                                         onClick = { alsoLibrary = !alsoLibrary; manuallyEdited = true }, enabled = !busy)
                                     if (destination != CaptureDestination.Collections && activeCollections.isEmpty()) {

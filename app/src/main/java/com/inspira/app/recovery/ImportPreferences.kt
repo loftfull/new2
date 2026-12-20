@@ -7,6 +7,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +36,28 @@ internal class ImportPreferences(context: Context, projectId: String) {
             .putBoolean("auto_tags", policy.autoTags).putString("topic", policy.defaultTopic)
             .putString("collection", policy.defaultCollection).putBoolean("unmetered", policy.unmeteredOnly).apply()
     }
+
+    @Synchronized fun captureRules(): Map<String, CaptureDestination> = prefs.all.mapNotNull { (key, value) ->
+        if (!key.startsWith(CaptureRulePrefix)) return@mapNotNull null
+        CaptureDestination.entries.firstOrNull { it.name == value }?.let { key.removePrefix(CaptureRulePrefix) to it }
+    }.toMap()
+
+    fun saveCaptureRule(key: String, destination: CaptureDestination?) {
+        val setting = CaptureRulePrefix + key
+        prefs.edit().apply {
+            if (destination == null) remove(setting) else putString(setting, destination.name)
+        }.apply()
+    }
+}
+
+private const val CaptureRulePrefix = "capture_rule:"
+
+internal fun captureRuleKey(links: List<String>, hasFiles: Boolean, sharedBody: String?): String? = when {
+    links.size == 1 && !hasFiles -> catalogSourceKey(links.single())
+    links.isNotEmpty() -> null
+    hasFiles -> "Файлы"
+    sharedBody != null -> "Текст"
+    else -> null
 }
 
 @Composable
@@ -42,6 +65,7 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
     val context = LocalContext.current
     val preferences = remember(context, projectId) { ImportPreferences(context, projectId) }
     var policy by remember(preferences) { mutableStateOf(preferences.read()) }
+    var rules by remember(preferences) { mutableStateOf(preferences.captureRules()) }
     var destination by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val manualCollections = remember(collections) { collections.filter { it.settings.rule == null } }
@@ -57,6 +81,7 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
             RecoverySheetHeader(when (page) {
                 "topic" -> "Тема по умолчанию"
                 "collection" -> "Коллекция по умолчанию"
+                "rules" -> "Правила сохранения"
                 "vk" -> "Импорт из VK"
                 "max" -> "Импорт из MAX"
                 else -> "Импорт материалов"
@@ -65,6 +90,23 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
             Column(Modifier.weight(1f, fill = false).verticalScroll(pageScroll).padding(vertical = HubDimensions.ItemGap),
                 verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
                 when (page) {
+                    "rules" -> {
+                        if (rules.isEmpty()) HubScreenState("tune", "Правил пока нет",
+                            detail = "Выберите направление при добавлении материала и сохраните правило для его источника.")
+                        rules.entries.sortedBy { catalogSourceLabel(it.key) }.forEach { (source, target) ->
+                            Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(catalogSourceLabel(source), style = HubType.CardTitle)
+                                    Text(target.label, style = HubType.Metadata, color = HubPalette.Muted)
+                                }
+                                TextButton(onClick = {
+                                    preferences.saveCaptureRule(source, null)
+                                    rules = preferences.captureRules()
+                                }) { Text("Удалить") }
+                            }
+                        }
+                    }
                     "vk", "max" -> SocialImportConnectionSettings(projectId,
                         if (page == "vk") SocialImportProvider.VK else SocialImportProvider.MAX)
                     "topic" -> {
@@ -116,6 +158,8 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
                         val collectionLabel = manualCollections.firstOrNull { it.id == policy.defaultCollection }
                             ?.let { collectionPath(it, collectionsById) } ?: "Не выбрана"
                         ImportActionRow("stack", "Коллекция по умолчанию", collectionLabel) { changeDestination("collection") }
+                        ImportActionRow("tune", "Правила сохранения",
+                            if (rules.isEmpty()) "Не настроены" else "Действующих правил: ${rules.size}") { changeDestination("rules") }
                         ImportPreference("Загрузка через нетарифицируемые сети", "Получать медиа из интернета через Wi-Fi или другую сеть без учёта трафика.",
                             policy.unmeteredOnly) { update(policy.copy(unmeteredOnly = it)) }
                         ImportActionRow("link", "Импорт из VK", "Подключить VK API") { changeDestination("vk") }

@@ -284,6 +284,7 @@ internal class LibraryStore(
 
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
+        if (!db.isReadOnly) db.execSQL("CREATE TABLE IF NOT EXISTS note_folders(name_key TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)")
         // Additive metadata lets older APKs keep opening the same schema-7 database.
         if (!db.isReadOnly) db.execSQL("CREATE TABLE IF NOT EXISTS pending_topic_restore(id INTEGER PRIMARY KEY CHECK(id=1), appearance TEXT NOT NULL)")
         if (!db.isReadOnly) db.execSQL("""
@@ -293,6 +294,61 @@ internal class LibraryStore(
             )
         """.trimIndent())
         mutableTagAliases.value = readTagPolicy(db) ?: TagAliases()
+    }
+
+    private val mutableNoteFolders = MutableStateFlow<List<String>>(emptyList())
+    val noteFolders = mutableNoteFolders.asStateFlow()
+
+    private fun readNoteFolders(db: SQLiteDatabase): List<String> =
+        db.rawQuery("SELECT name FROM note_folders ORDER BY name_key", null).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+
+    private fun insertNoteFolder(db: SQLiteDatabase, value: String) {
+        val name = cleanNoteFolder(value)
+        require(name.isNotEmpty()) { "Введите название папки" }
+        db.insertWithOnConflict("note_folders", null, ContentValues().apply {
+            put("name_key", noteFolderKey(name))
+            put("name", name)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    @Synchronized fun createNoteFolder(name: String) {
+        val db = writableDatabase
+        insertNoteFolder(db, name)
+        mutableNoteFolders.value = readNoteFolders(db)
+    }
+
+    @Synchronized fun changeNoteFolder(current: String, replacement: String?) {
+        val db = writableDatabase
+        val key = noteFolderKey(current)
+        val next = replacement?.let(::cleanNoteFolder)
+        require(next == null || next.isNotBlank()) { "Введите название папки" }
+        db.beginTransaction()
+        try {
+            val nextKey = next?.let(::noteFolderKey)
+            if (nextKey != null && nextKey != key) {
+                val knownNames = readNoteFolders(db).asSequence() + entries.value.asSequence().map(LibraryEntry::noteFolder)
+                require(knownNames.none { noteFolderKey(it) == nextKey }) { "Папка с таким названием уже существует" }
+            }
+            db.delete("note_folders", "name_key=?", arrayOf(key))
+            if (next != null) insertNoteFolder(db, next)
+            val entries = db.rawQuery("SELECT id,payload FROM materials WHERE payload LIKE ?", arrayOf("%\"$NoteFolderKey\"%")).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val record = JSONObject(cursor.getString(1))
+                        if (noteFolderKey(record.text(NoteFolderKey)) == key) add(cursor.getString(0) to record)
+                    }
+                }
+            }
+            entries.forEach { (id, record) ->
+                if (next == null) record.remove(NoteFolderKey) else record.put(NoteFolderKey, next)
+                record.put("recoveryEditedAt", System.currentTimeMillis())
+                db.update("materials", ContentValues().apply { put("payload", record.toString()) }, "id=?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        refresh()
     }
 
     private fun pendingTopicAppearance(db: SQLiteDatabase): String? =
@@ -352,6 +408,7 @@ internal class LibraryStore(
 
     @Synchronized fun refresh() {
         val db = readableDatabase
+        mutableNoteFolders.value = readNoteFolders(db)
         if (!db.inTransaction()) replayTopicAppearance(db)
         val rows = db.rawQuery("SELECT rowid,payload FROM materials WHERE deleted=0", null).use { cursor ->
             buildList {
@@ -1448,9 +1505,12 @@ internal class LibraryStore(
     @Synchronized fun saveSharedContent(text: String, attachments: JSONArray, topic: String? = null,
         tags: List<String> = emptyList(), collectionId: String? = null, newCollectionName: String? = null,
         collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null,
-        importEdits: ImportEdits = ImportEdits(), preventDuplicateFiles: Boolean = false, saveInNotes: Boolean = false): String {
+        importEdits: ImportEdits = ImportEdits(), preventDuplicateFiles: Boolean = false, saveInNotes: Boolean = false,
+        configureNote: ((JSONObject) -> Unit)? = null): String {
         val body = text.take(32_000).trim()
-        require(body.isNotBlank() || attachments.length() != 0) { "Добавьте текст или файл" }
+        require(body.isNotBlank() || attachments.length() != 0 || saveInNotes && configureNote != null) {
+            "Добавьте текст или файл"
+        }
         if (preventDuplicateFiles && body.isBlank() && attachments.length() > 0) {
             val wanted = attachments.objects().map { it.text("sha256") }.sorted()
             val existing = activeFileImport(wanted)
@@ -1468,6 +1528,11 @@ internal class LibraryStore(
         if (!importEdits.capturePlacement.inLibrary) record.put(CaptureOutsideLibraryKey, true)
         if (saveInNotes) record.put("recoverySavedInNotes", true).put("recoveryTopicEdited", true)
         else record.applyAutomaticOrganization(organizeLink("", sharedCaption = body))
+        if (saveInNotes) configureNote?.invoke(record)
+        if (body.isBlank() && attachments.length() == 0) {
+            require(LibraryEntry(record).noteMaterialIds.isNotEmpty()) { "Добавьте текст, файл или материал" }
+            if (importEdits.title.isBlank()) record.put("title", "Заметка")
+        }
         if (topicSection != null) applyTopicSection(record, topic, topicSection)
         val db = writableDatabase
         val nested = db.inTransaction()
@@ -1791,6 +1856,17 @@ internal class LibraryStore(
             val root = JSONObject(manifest.readText())
             require(root.text("format")=="inspira-library" && root.optInt("schemaVersion") in 1..6) { "Нужен поддерживаемый архив материалов Inspira (схема 1–6)" }
             val archivedTags = if (root.has("recoveryTagAliases")) TagAliases.fromJson(root.opt("recoveryTagAliases")) else null
+            val archivedNoteFolders = if (root.has("recoveryNoteFolders")) {
+                val raw = root.getJSONArray("recoveryNoteFolders")
+                require(raw.length() <= 10000)
+                List(raw.length()) { index ->
+                    val name = raw.get(index)
+                    require(name is String && name.length <= 80 && cleanNoteFolder(name) == name && name.isNotEmpty()) {
+                        "Некорректная папка заметок"
+                    }
+                    name
+                }.distinctBy(::noteFolderKey)
+            } else emptyList()
             val archivedTopics = if (root.has(TOPIC_APPEARANCE_ARCHIVE_KEY)) {
                 ArchivedTopicAppearance.decode(root.opt(TOPIC_APPEARANCE_ARCHIVE_KEY)).takeUnless { it.isEmpty }
             } else null
@@ -2099,6 +2175,7 @@ internal class LibraryStore(
                     }
                 }
                 root.optJSONArray("recoveryReceipts")?.strings()?.filter{it in setOf("requested-library.zip","requested-library-2026-11-23.zip")}?.forEach { name->db.insertWithOnConflict("receipts",null,ContentValues().apply{put("name",name)},SQLiteDatabase.CONFLICT_IGNORE) }
+                archivedNoteFolders.forEach { insertNoteFolder(db, it) }
                 if (topicPlan != null && !repeatedTopicPlan) {
                     db.insertOrThrow("pending_topic_restore", null, ContentValues().apply {
                         put("id", 1)
@@ -2158,9 +2235,12 @@ internal class LibraryStore(
         val members = mutableListOf<JSONObject>()
         val receipts = mutableListOf<String>()
         val exportedTagPolicy: JSONObject?
+        val exportedNoteFolders: List<String>
         db.beginTransaction()
         try {
             exportedTagPolicy = readTagPolicy(db)?.toJson()
+            exportedNoteFolders = readNoteFolders(db)
+            require(exportedNoteFolders.size <= 10_000) { "В профиле слишком много папок для архива" }
             exportedTagPolicy?.let { budget(it.toString()) }
             db.rawQuery("SELECT id,payload,deleted FROM materials",null).use { cursor ->
                 while (cursor.moveToNext()) {
@@ -2254,6 +2334,7 @@ internal class LibraryStore(
             .put("recoveryDeletedEntries",JSONArray(deleted)).put("recoveryCollections",JSONArray(savedCollections))
             .put("recoveryMembers",JSONArray(members)).put("recoveryReceipts",JSONArray(receipts))
         exportedTagPolicy?.let { doc.put("recoveryTagAliases", it) }
+        if (exportedNoteFolders.isNotEmpty()) doc.put("recoveryNoteFolders", JSONArray(exportedNoteFolders))
         if (!topics.isEmpty) doc.put(TOPIC_APPEARANCE_ARCHIVE_KEY, topics.encode())
         val bytes = doc.toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= 16 * 1024 * 1024 && files.values.sumOf { it.bytes } + bytes.size <= LIBRARY_ARCHIVE_LIMIT) {

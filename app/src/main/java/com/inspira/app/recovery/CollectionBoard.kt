@@ -3,6 +3,7 @@
 package com.inspira.app.recovery
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -45,38 +46,59 @@ import kotlinx.coroutines.withContext
     materialById: Map<String, LibraryEntry> = emptyMap(), childCounts: Map<String, Int> = emptyMap(),
     onSettings: (() -> Unit)? = null,
     onSearch: (() -> Unit)? = null,
+    searchableCollections: List<LibraryCollection> = collections,
 ) {
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
+    val byId = remember(searchableCollections) { searchableCollections.associateBy(LibraryCollection::id) }
+    val results = remember(collections, searchableCollections, query, searching, byId) {
+        if (!searching) collections else searchableCollections.filter {
+            collectionPath(it, byId).contains(query.trim(), ignoreCase = true)
+        }
+    }
+    fun closeSearch() { searching = false; query = "" }
+    BackHandler(searching) { closeSearch() }
     Column(Modifier.fillMaxSize().testTag("collection-board")) {
-        HubPageHeader("Мои коллекции", Modifier.padding(start = HubDimensions.PagePadding, end = 12.dp),
-            leading = onSettings?.let { open -> { HubIcon("menu", "Настройки и архивы", open) } }) {
-            onSearch?.let { HubIcon("search", "Поиск в библиотеке", it) }
-            if (LocalDensity.current.fontScale >= 1.5f) HubIcon("add", "Создать коллекцию", onCreate)
-            else FilledTonalButton(onClick = onCreate, modifier = Modifier.heightIn(min = 48.dp)
-                .semantics { contentDescription = "Создать коллекцию" }, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                Glyph("add", MaterialTheme.colorScheme.onSecondaryContainer, 18.dp)
-                Spacer(Modifier.width(5.dp))
-                Text("Создать")
+        HubPageHeader("Коллекции", Modifier.padding(horizontal = HubDimensions.PagePadding)) {
+            HubIcon(if (searching) "close" else "search", if (searching) "Закрыть поиск коллекций" else "Поиск коллекций",
+                { if (searching) closeSearch() else searching = true })
+            HubIcon("add", "Создать коллекцию", onCreate)
+            if (onSettings != null || onSearch != null) Box {
+                HubIcon("more", "Действия с коллекциями", { menu = true })
+                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    onSearch?.let { open -> DropdownMenuItem(text = { Text("Поиск в библиотеке") },
+                        onClick = { menu = false; open() }) }
+                    onSettings?.let { open -> DropdownMenuItem(text = { Text("Настройки и архивы") },
+                        onClick = { menu = false; open() }) }
+                }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onFavorite)
-            .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        if (searching) HubSearchField(query, { query = it.take(120) }, "Поиск коллекций",
+            Modifier.padding(horizontal = 12.dp).fillMaxWidth().testTag("collection-board-query"))
+        else Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp)).background(HubPalette.Selected)
+            .clickable(role = Role.Button, onClick = onFavorite)
+            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Glyph("favorite", HubPalette.Accent, 18.dp)
             Text("Избранное", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
             Text(materialCount(favoriteCount), color = HubPalette.Muted, fontSize = 12.sp)
+            Glyph("next", HubPalette.Accent, 16.dp)
         }
-        if (collections.isEmpty()) HubScreenState("folder", "У вас пока нет коллекций",
+        if (results.isEmpty()) HubScreenState(if (searching) "search" else "folder",
+            if (searching) "Коллекции не найдены" else "У вас пока нет коллекций",
             Modifier.padding(horizontal = HubDimensions.PagePadding, vertical = HubDimensions.ItemGap),
-            detail = "Создайте коллекцию, чтобы собрать связанные материалы.")
+            action = "Создать коллекцию".takeUnless { searching }, onAction = onCreate.takeUnless { searching })
         else LazyVerticalGrid(
-            if (LocalDensity.current.fontScale >= 1.5f) GridCells.Fixed(1) else GridCells.Adaptive(152.dp),
+            if (LocalDensity.current.fontScale >= 1.5f) GridCells.Fixed(1) else GridCells.Adaptive(142.dp),
             contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize(),
         ) {
-            items(collections, key = { it.id }) { item ->
+            items(results, key = { it.id }) { item ->
                 CollectionTile(item, store, item.visibleMembers.mapNotNull(materialById::get),
-                    childCounts[item.id] ?: 0, onOpen, onEdit)
+                    childCounts[item.id] ?: 0, onOpen, onEdit,
+                    path = if (searching && item.settings.parentId != null) collectionPath(item, byId).substringBeforeLast(" / ") else null)
             }
         }
     }
@@ -84,7 +106,7 @@ import kotlinx.coroutines.withContext
 
 @Composable internal fun CollectionTile(
     item: LibraryCollection, store: LibraryStore, entries: List<LibraryEntry>, childCount: Int,
-    onOpen: (String) -> Unit, onEdit: (String) -> Unit,
+    onOpen: (String) -> Unit, onEdit: (String) -> Unit, path: String? = null,
 ) {
     val shape = RoundedCornerShape(18.dp)
     Box(Modifier.fillMaxWidth().clip(shape).background(HubPalette.Surface).border(1.dp, HubPalette.Border, shape)) {
@@ -101,6 +123,8 @@ import kotlinx.coroutines.withContext
                     Text(materialCount(item.count), color = HubPalette.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (childCount > 0) Text("Вложенные · $childCount", color = HubPalette.Muted, fontSize = 12.sp)
+                if (path != null) Text(path, color = HubPalette.Muted, style = HubType.Metadata,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (item.settings.pinned) Box(Modifier.align(Alignment.TopStart).padding(8.dp)

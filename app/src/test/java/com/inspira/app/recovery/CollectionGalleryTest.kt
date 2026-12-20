@@ -55,6 +55,34 @@ class CollectionGalleryTest {
         LibraryEntry(JSONObject().put("id", id).put("title", title).put("savedAt", timestamp)
             .put("attachments", JSONArray(assets.toList())))
 
+    @Test @Config(qualifiers = "w320dp-h740dp-xhdpi")
+    fun boardSearchFindsNestedCollectionsAndKeepsFavoritesSeparate() {
+        val parent = store.createCollection("Работа")
+        val child = store.createCollection("Исследования", parentId = parent)
+        val other = store.createCollection("Путешествия")
+        val collections = store.collections.value
+        var opened: String? = null
+        var favoritesOpened = false
+        compose.setContent { RecoveryTheme {
+            CollectionBoard(collections.filter { it.settings.parentId == null }, 2, store,
+                onFavorite = { favoritesOpened = true }, onOpen = { opened = it }, onCreate = {}, onEdit = {},
+                searchableCollections = collections)
+        } }
+        compose.onNodeWithTag("collection-card-$child").assertDoesNotExist()
+        compose.onNodeWithText("Избранное").performClick()
+        compose.runOnIdle { assertTrue(favoritesOpened) }
+        compose.onRoot().captureRoboImage("workspace-collections-320.png")
+        compose.onNodeWithContentDescription("Поиск коллекций").performClick()
+        compose.onNodeWithTag("collection-board-query").performTextInput("исследования")
+        compose.onNodeWithTag("collection-card-$other").assertDoesNotExist()
+        compose.onNodeWithText("Работа").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("workspace-collections-search-320.png")
+        compose.onNodeWithTag("collection-card-$child").performClick()
+        compose.runOnIdle { assertEquals(child, opened) }
+        compose.onNodeWithContentDescription("Закрыть поиск коллекций").performClick()
+        compose.onNodeWithTag("collection-card-$other").assertIsDisplayed()
+    }
+
     @Test fun flatGalleryIncludesNestedMembersOnceAndUsesCurrentCarouselAssets() {
         val first = photo("gallery-first", 0xFF476E76.toInt())
         val second = photo("gallery-second", 0xFFA47165.toInt())
@@ -116,7 +144,13 @@ class CollectionGalleryTest {
         filter("Фото").performClick()
         compose.onNodeWithTag("material-${article.id}").assertDoesNotExist()
         compose.onNodeWithContentDescription("Вид и сортировка коллекции").performClick()
-        compose.onNodeWithText("Список").performClick()
+        compose.onNodeWithText("3 в ряд").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Вид и сортировка коллекции").assert(
+            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "3 в ряд")
+        )
+        compose.onNodeWithTag("material-${original.id}").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Вид и сортировка коллекции").performClick()
+        compose.onNodeWithText("Список").performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("material-${other.id}").fetchSemanticsNodes().isNotEmpty() }
         filter("Фото").assertIsSelected()
         compose.onNodeWithTag("material-${other.id}").performClick()
@@ -237,6 +271,7 @@ class CollectionGalleryTest {
         var folders by mutableStateOf(false)
         var opened: Pair<String, String?>? = null
         var scope = emptyList<String>()
+        var videoSequence: Triple<String, String, List<String>>? = null
         val entries = listOf(carousel, clip, note)
         val media = { id: String -> compose.onNodeWithTag("collection-tile-$id", useUnmergedTree = true) }
         fun waitForTile(id: String) {
@@ -247,7 +282,8 @@ class CollectionGalleryTest {
         compose.setContent {
             RecoveryTheme {
                 CollectionGallery("Медиатека", entries, store, false, null, filter, folders, { filter = it },
-                    { folders = it }, {}, { id, attachment, ids -> opened = id to attachment; scope = ids })
+                    { folders = it }, {}, { id, attachment, ids -> opened = id to attachment; scope = ids },
+                    onWatchVideos = { id, attachment, ids -> videoSequence = Triple(id, attachment, ids) })
             }
         }
 
@@ -273,6 +309,9 @@ class CollectionGalleryTest {
 
         compose.onNodeWithText("Видео").performClick()
         media("gallery-ui-video").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Вид и сортировка коллекции").performClick()
+        compose.onNodeWithText("Видео на весь экран").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(Triple(clip.id, "gallery-ui-video", listOf(clip.id)), videoSequence) }
         compose.onNodeWithTag("material-cover-kind-collection-gallery-ui-video", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
         media("gallery-ui-first").assertDoesNotExist()

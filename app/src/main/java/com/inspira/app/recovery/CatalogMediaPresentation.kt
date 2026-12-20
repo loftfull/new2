@@ -94,7 +94,8 @@ internal fun LibraryEntry.catalogProjectReason(): String? {
     if (collectionOnly) return null
     if (savedInNotes) {
         val hasTitle = json.text("title").isNotBlank()
-        return "Пустая заметка".takeIf { !hasTitle && sourceReaderBody.isBlank() && note.isBlank() && attachments.isEmpty() }
+        return "Пустая заметка".takeIf { !hasTitle && sourceReaderBody.isBlank() && note.isBlank() &&
+            attachments.isEmpty() && noteMaterialIds.isEmpty() }
     }
     if (isNotesLink()) return "Только ссылка"
     if (needsImport) return if (state == "QUEUED") "Ожидает загрузки" else "Получаем содержимое"

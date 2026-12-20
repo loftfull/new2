@@ -48,7 +48,7 @@ internal enum class CollectionMediaFilter(val label: String, val icon: String) {
 }
 
 internal enum class CollectionView(val label: String, val icon: String) {
-    Wall("Мозаика", "grid2"), Cards("Карточки", "stack"), List("Список", "list"),
+    Wall("Мозаика", "grid2"), Cards("Карточки", "stack"), ThreeColumns("3 в ряд", "grid3"), List("Список", "list"),
 }
 
 internal fun collectionMaterials(entries: List<LibraryEntry>, content: CollectionGalleryContent,
@@ -184,6 +184,7 @@ internal fun CollectionGallery(
     onCollectionActions: (String) -> Unit = {},
     onAnalyze: (() -> Unit)? = null,
     tagAliases: TagAliases = TagAliases(),
+    onWatchVideos: ((String, String, List<String>) -> Unit)? = null,
 ) {
     var view by rememberSaveable { mutableStateOf(CollectionView.Wall) }
     var showOptions by rememberSaveable { mutableStateOf(false) }
@@ -229,6 +230,9 @@ internal fun CollectionGallery(
         // In the unfiltered flat wall, one visual can stand for multiple linked copies.
         // Explicit filters show each matching material before any cross-material deduplication.
         if (!folders && !filtered) tiles.distinctBy(CollectionMediaTile::file) else tiles
+    }
+    val playableVideos = remember(shownMedia) {
+        shownMedia.filter { it.asset.text("mimeType").startsWith("video/") }.distinctBy { it.entry.id }
     }
     val shownText = remember(current, shownMaterials, filter, shownMedia) {
         when {
@@ -383,7 +387,11 @@ internal fun CollectionGallery(
                     showTypeLabel = wideText) { onOpen(entry.id, null, ids) }
             }
         } else {
-            val columns = if (singleColumn || view == CollectionView.List) 1 else 2
+            val columns = when {
+                singleColumn || view == CollectionView.List -> 1
+                view == CollectionView.ThreeColumns -> 3
+                else -> 2
+            }
             val materialIds = remember(shownMaterials) { shownMaterials.map(LibraryEntry::id) }
             LazyVerticalGrid(GridCells.Fixed(columns), state = cardsState, modifier = Modifier.fillMaxSize()
                 .testTag(if (view == CollectionView.List) "collection-list" else "collection-cards"),
@@ -418,6 +426,13 @@ internal fun CollectionGallery(
                     CollectionView.entries.forEach { option ->
                         HubSelectionRow(option.label, option == view, onClick = { view = option; showOptions = false },
                             leading = { Glyph(option.icon, HubPalette.Accent, 20.dp) })
+                    }
+                }
+                if (onWatchVideos != null && playableVideos.isNotEmpty()) {
+                    ImportActionRow("play", "Видео на весь экран") {
+                        val first = playableVideos.first()
+                        showOptions = false
+                        onWatchVideos(first.entry.id, first.asset.text("id"), playableVideos.map { it.entry.id })
                     }
                 }
                 Text("Сортировка", Modifier.padding(top = HubDimensions.ItemGap), style = HubType.CardTitle)
