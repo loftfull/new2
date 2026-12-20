@@ -27,6 +27,12 @@ class InstagramPublicAuditTest {
         val root = checkNotNull(input)
         val requestRows = JSONArray(root.resolve("requests.json").readText()).objects()
         assertEquals(30, requestRows.size)
+        val placementAudit = System.getenv("KH_INSTAGRAM_PLACEMENT_AUDIT") == "1"
+        if (placementAudit) {
+            assertEquals(30, requestRows.map { requireNotNull(instagramPostIdentity(it.getString("url"))).second }.toSet().size)
+        }
+        val plan = if (placementAudit) JSONArray(root.resolve("../placement-plan.json").readText()).objects() else emptyList()
+        if (placementAudit) assertEquals(requestRows.map { it.getString("url") }, plan.map { it.getString("url") })
         val context = ApplicationProvider.getApplicationContext<Context>()
         if (System.getenv("KH_INSTAGRAM_TOPIC_AUDIT") == "1") {
             topicCatalogPreferences(context, "").edit().putStringSet("named-topics",
@@ -35,6 +41,15 @@ class InstagramPublicAuditTest {
         val reports = JSONArray()
         val failures = mutableListOf<String>()
         LibraryStore(context).use { store ->
+            val collections = plan.mapNotNull { it.text("collection").takeIf(String::isNotBlank) }.distinct()
+                .associateWith { store.createCollection(it) }
+            val existingNote = if (placementAudit) {
+                store.createNoteFolder("Проверка Instagram")
+                store.saveSharedContent("Тест ссылок Instagram", JSONArray(), saveInNotes = true, configureNote = {
+                    it.applyNoteOrganization("Проверка Instagram", pinned = true, kind = NoteView.Instructions)
+                })
+            } else null
+            val expectedIds = mutableListOf<String>()
             for (row in requestRows) {
                 val index = row.getInt("index")
                 val url = row.getString("url")
@@ -45,9 +60,55 @@ class InstagramPublicAuditTest {
                 val rejected = linkedMapOf<String, String>()
                 val result = JSONObject().put("index", index).put("url", url.substringBefore('?'))
                 try {
-                    val id = store.saveUrl(url)
+                    val assignment = plan.getOrNull(index - 1)
+                    val destination = assignment?.let { CaptureDestination.valueOf(it.getString("destination")) }
+                    val topic = assignment?.text("topic")?.takeIf(String::isNotBlank)
+                    val section = assignment?.text("section")?.takeIf(String::isNotBlank)
+                    val noteId = existingNote.takeIf { assignment?.optBoolean("existing") == true }
+                    val collectionName = assignment?.text("collection").orEmpty()
+                    val collectionId = collections[collectionName]
+                    val id = if (destination == null) store.saveUrl(url) else store.saveLinks(
+                        listOf(url), topic = topic, topicSection = section, collectionId = collectionId,
+                        importEdits = ImportEdits(capturePlacement = CapturePlacement(topic != null,
+                            destination == CaptureDestination.Notes, noteId))
+                    ).single()
+                    expectedIds += id
+                    if (destination != null) result.put("destination", destination.label)
+                    fun verifyPlacement(entry: LibraryEntry) {
+                        if (destination == null) return
+                        val members = store.collectionsFor(id)
+                        val noteLinks = store.entries.value.filter { id in it.noteMaterialIds }
+                        val visible = catalogCaptureEntries(store.entries.value, store.collections.value, emptySet()).any { it.id == id }
+                        assertEquals(topic != null, visible)
+                        assertEquals(topic == null, entry.captureOutsideLibrary)
+                        when (destination) {
+                            CaptureDestination.Library -> {
+                                assertEquals(topic, entry.topic)
+                                assertEquals(section, entry.topicSection)
+                                assertTrue(members.isEmpty() && noteLinks.isEmpty())
+                                result.put("location", "$topic / $section")
+                            }
+                            CaptureDestination.Collections -> {
+                                assertEquals(setOf(collectionId), members)
+                                assertTrue(noteLinks.isEmpty())
+                                result.put("location", collectionName)
+                            }
+                            CaptureDestination.Notes -> {
+                                val linkedNote = noteLinks.single()
+                                assertTrue(linkedNote.savedInNotes && linkedNote.attachments.isEmpty() && members.isEmpty())
+                                if (noteId != null) {
+                                    assertEquals(noteId, linkedNote.id)
+                                    assertTrue(linkedNote.notePinned && linkedNote.noteFolder == "Проверка Instagram")
+                                } else assertEquals(listOf(id), linkedNote.noteMaterialIds)
+                                result.put("noteIntent", assignment?.text("note").orEmpty())
+                                result.put("location", if (noteId == null) "Новая заметка" else "Проверка Instagram / существующая")
+                            }
+                        }
+                        result.put("placement", "PASS")
+                    }
                     val identity = instagramPostIdentity(url)
                     val savedBefore = checkNotNull(store.find(id))
+                    verifyPlacement(savedBefore)
                     if (identity == null) {
                         assertTrue(saveUnsupportedInstagramLink(store, savedBefore))
                         assertFalse(canAssociateSharedMedia(url))
@@ -136,6 +197,12 @@ class InstagramPublicAuditTest {
                     val gallery = galleryAssets(saved, null)
                     result.put("outcome", saved.state).put("format", saved.format)
                         .put("topic", saved.topic)
+                        .put("suggestedDestination", if (placementAudit) suggestCaptureDestination(
+                            listOf(saved.readerTitle, saved.description, saved.readerBody).joinToString(" "), emptyList()
+                        )?.destination?.label ?: "Без предложения" else null)
+                        .put("suggestedTopic", if (placementAudit) InstagramTopicEvidence.match(
+                            listOf(saved.description, saved.readerBody), emptyList(), store.instagramTopics()
+                        )?.topic else null)
                         .put("images", saved.content.count { it.text("mimeType").startsWith("image/") })
                         .put("videos", saved.content.count { it.text("mimeType").startsWith("video/") })
                         .put("poster", poster != null).put("posterWidth", poster?.optInt("width"))
@@ -158,13 +225,17 @@ class InstagramPublicAuditTest {
                         assertEquals(source.assets.map { if (it.kind == "VIDEO") "video" else "image" },
                             gallery.map { it.text("mimeType").substringBefore('/') })
                     }
-                    store.updateMaterialMetadata(id, "Проверка заголовка $index", null)
+                    verifyPlacement(saved)
+                    if (placementAudit) store.edit(id, requirePresent = true) {
+                        it.put("title", "Проверка заголовка $index").put("recoveryTitleOrigin", "user")
+                    } else store.updateMaterialMetadata(id, "Проверка заголовка $index", null)
                     store.setReaderBody(id, "Редакция $index\n\nВторой абзац")
                     assertEquals("Проверка заголовка $index", store.find(id)?.readerTitle)
                     assertEquals("Редакция $index\n\nВторой абзац", store.find(id)?.readerBody)
                     store.setReaderBody(id, null)
                     assertEquals(original, store.find(id)?.readerBody)
                     assertEquals(id, store.saveUrl(canonical))
+                    verifyPlacement(checkNotNull(store.find(id)))
                     result.put("verified", true)
                 } catch (failure: Exception) {
                     failures.add("$index: ${failure.javaClass.simpleName}")
@@ -177,6 +248,13 @@ class InstagramPublicAuditTest {
                     reports.put(result)
                     root.resolve("result.json").writeText(reports.toString(2))
                 }
+            }
+            if (placementAudit) {
+                assertEquals(30, expectedIds.toSet().size)
+                assertEquals(30, store.entries.value.count { instagramPostIdentity(it.url) != null })
+                assertEquals(10, collections.values.sumOf { store.memberIds(it).size })
+                assertEquals(5, store.find(checkNotNull(existingNote))?.noteMaterialIds?.size)
+                assertEquals(6, store.entries.value.count { it.savedInNotes })
             }
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
