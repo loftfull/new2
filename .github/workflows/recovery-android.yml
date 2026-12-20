@@ -44,6 +44,11 @@ jobs:
       # written out.
       ANDROID_HOME: /tmp/android-sdk
       ANDROID_SDK_ROOT: /tmp/android-sdk
+      # The Kotlin compiler of the trial is the official package of npm and
+      # not the launcher of the runner image: the image carries a version
+      # that changes with the image, and the launcher is a script rather
+      # than the compiler itself.
+      KOTLIN_COMPILER_JAR: /tmp/kotlin/node_modules/kotlin-compiler/lib/kotlin-compiler.jar
     steps:
       - uses: actions/checkout@v5
 
@@ -60,6 +65,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Install the Kotlin compiler of the link trial
+        run: npm install --no-save --prefix /tmp/kotlin kotlin-compiler
       - name: Install visual QA dependencies
         run: python -m pip install -r tools/visual_qa/requirements.txt
       - name: Visual QA and production-reachability tests
@@ -96,12 +103,8 @@ jobs:
           --repo-root .
           --evidence build/visual-qa/kt-symbols.json
 
-      - name: Install the Kotlin compiler of the link trial
-        run: npm install --no-save --prefix "$RUNNER_TEMP/kotlin" kotlin-compiler
       - name: Trial the routing of thirty live links
-        run: >
-          KOTLIN_COMPILER_JAR="$RUNNER_TEMP/kotlin/node_modules/kotlin-compiler/lib/kotlin-compiler.jar"
-          python3 tools/trials/run_trials.py
+        run: python3 tools/trials/run_trials.py
       - name: Install the Android SDK
         run: |
           set -euo pipefail

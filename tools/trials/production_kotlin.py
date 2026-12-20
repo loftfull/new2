@@ -239,13 +239,35 @@ class Toolchain:
         return self.java.is_file() and self.compiler.is_file()
 
 
+def compiler_jar(launcher: Path) -> Path | None:
+    """The compiler jar that belongs to a ``kotlinc`` launcher.
+
+    A ``kotlinc`` on the path is a shell script, not the compiler itself: the
+    harness starts the compiler with ``java -cp <jar>``, so a launcher cannot
+    be used. The distribution of Kotlin keeps the jar next to the launcher,
+    in ``lib/kotlin-compiler.jar``.
+
+    The runner image of GitHub ships such a launcher, so a machine that only
+    has the launcher would otherwise look like a machine that has a compiler.
+    """
+    if launcher.suffix == ".jar" and launcher.is_file():
+        return launcher
+    roots = [launcher.parent.parent, launcher.parent]
+    for root in roots:
+        jar = root / "lib" / "kotlin-compiler.jar"
+        if jar.is_file():
+            return jar
+    return None
+
+
 def find_toolchain() -> Toolchain | None:
     """The Kotlin compiler and the Java runtime, if this machine has them.
 
     The compiler arrives as the official ``kotlin-compiler`` package of npm
     and the runtime as the ``jdk4py`` package of PyPI; both are installed
-    outside the repository, and a machine with a normal JDK and
-    ``kotlinc`` on the path is used just as well.
+    outside the repository. A machine that only has the ``kotlinc`` launcher
+    of a Kotlin distribution is used just as well, as long as the compiler
+    jar of that distribution can be found.
     """
     java_home = None
     compiler = None
@@ -282,7 +304,11 @@ def find_toolchain() -> Toolchain | None:
             break
     if compiler is None and shutil.which("kotlinc"):
         found = shutil.which("kotlinc")
-        compiler = Path(found) if found else None
+        compiler = compiler_jar(Path(found)) if found else None
+        if compiler is not None:
+            candidate = compiler.parent / "kotlin-stdlib.jar"
+            if candidate.is_file():
+                stdlib = candidate
 
     if java_home is None or compiler is None:
         return None

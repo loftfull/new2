@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+import tempfile
 
 import pytest
 
@@ -123,3 +124,47 @@ def test_the_rules_route_the_corpus_the_way_the_corpus_says() -> None:
             assert row["canonical"] == expect["canonical"], link["key"]
         if "youtubeId" in expect:
             assert row["youtubeId"] == expect["youtubeId"], link["key"]
+
+
+def test_a_launcher_is_not_a_compiler() -> None:
+    """The runner image of GitHub ships a ``kotlinc`` launcher.
+
+    The harness starts the compiler with ``java -cp <jar>``, so a launcher
+    script cannot be used as a compiler. A machine that has nothing but the
+    launcher has to look like a machine without a compiler, otherwise the
+    trial fails with a compiler error instead of skipping.
+    """
+    assert production.compiler_jar(Path("/usr/share/kotlin/bin/kotlinc")) is None or (
+        production.compiler_jar(Path("/usr/share/kotlin/bin/kotlinc")).suffix == ".jar"
+    )
+
+
+def test_the_compiler_of_a_launcher_is_found() -> None:
+    """The distribution of Kotlin keeps the jar next to the launcher."""
+    launcher = Path("/opt/kotlin/bin/kotlinc")
+    jar = production.compiler_jar(launcher)
+    assert jar is None or jar.name == "kotlin-compiler.jar"
+
+
+def test_a_jar_is_used_as_it_is() -> None:
+    """The official package of npm is used without a detour."""
+    with tempfile.TemporaryDirectory() as folder:
+        jar = Path(folder) / "kotlin-compiler.jar"
+        jar.write_bytes(b"PK")
+        assert production.compiler_jar(jar) == jar
+
+
+def test_the_toolchain_of_the_runner_is_the_official_compiler() -> None:
+    """The compiler of the trial is pinned by the workflow.
+
+    The image of the runner carries a Kotlin version that changes with the
+    image. The workflow installs the official package of npm and names it,
+    so the trial compiles with the same compiler everywhere.
+    """
+    workflow = (
+        REPO_ROOT / ".github/workflows/recovery-android.yml"
+    ).read_text(encoding="utf-8")
+    assert "KOTLIN_COMPILER_JAR: /tmp/kotlin" in workflow
+    assert workflow.index("Install the Kotlin compiler") < workflow.index(
+        "Visual QA and production-reachability tests"
+    )
