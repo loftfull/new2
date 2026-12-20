@@ -37,6 +37,11 @@ jobs:
   recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # The SDK is installed into the runner's own directory, so the build
+      # does not depend on what the image happens to carry.
+      ANDROID_HOME: ${{ runner.temp }}/android-sdk
+      ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
     steps:
       - uses: actions/checkout@v5
 
@@ -82,9 +87,32 @@ jobs:
         run: >
           KOTLIN_COMPILER_JAR="$RUNNER_TEMP/kotlin/node_modules/kotlin-compiler/lib/kotlin-compiler.jar"
           python3 tools/trials/run_trials.py
-      - uses: android-actions/setup-android@v3
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+      - name: Install the Android SDK
+        run: |
+          set -euo pipefail
+          # The command-line tools are taken from Google's own repository
+          # index, so the build does not depend on a version number that
+          # somebody has to remember to raise, nor on a third-party action.
+          curl -fsSL -o "$RUNNER_TEMP/android-repository.xml" \
+            "https://dl.google.com/android/repository/repository2-3.xml"
+          python3 tools/ci/android_sdk_url.py "$RUNNER_TEMP/android-repository.xml" \
+            > "$RUNNER_TEMP/cmdline-tools-url"
+          curl -fsSL -o "$RUNNER_TEMP/cmdline-tools.zip" \
+            "https://dl.google.com/android/repository/$(cat "$RUNNER_TEMP/cmdline-tools-url")"
+          rm -rf "$RUNNER_TEMP/cmdline-tools"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-tools"
+          mv "$RUNNER_TEMP/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+          sdkmanager --list_installed
+      - name: Save the Android SDK report
+        if: always()
+        run: |
+          mkdir -p build
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed \
+            > build/android-sdk-installed.txt 2>&1 || true
       - name: Test Recovery and capture current UI
         run: ./gradlew --no-daemon :app:recordRoborazziHarness --tests 'com.inspira.app.recovery.*'
       - name: Capture protected Phase-1 visual evidence
@@ -104,6 +132,8 @@ jobs:
         with:
           name: recovery-android-${{ github.sha }}
           path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            build/android-sdk-installed.txt
             app/build/outputs/roborazzi/actual/recovery-*.png
             app/build/outputs/roborazzi/actual/topics-home-actual.png
             app/build/outputs/roborazzi/actual/saved-grid-actual.png
