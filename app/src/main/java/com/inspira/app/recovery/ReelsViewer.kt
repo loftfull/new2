@@ -92,11 +92,11 @@ internal fun LibraryEntry.localReelVideo(store: LibraryStore): JSONObject? = con
                             framing = poster?.let(entry::imageFraming), preferVideoFrame = clip != null)
                     }
                     if (clip == null && active) {
-                        val pending = entry.state in setOf("QUEUED", "PROCESSING")
-                        val status = when (entry.state) {
-                            "QUEUED" -> "Видео в очереди на загрузку"
-                            "PROCESSING" -> "Видео загружается"
-                            "CANCELLED" -> "Загрузка отменена"
+                        val pending = entry.importState in setOf(ImportState.Queued, ImportState.Processing)
+                        val status = when (entry.importState) {
+                            ImportState.Queued -> "Видео в очереди на загрузку"
+                            ImportState.Processing -> "Видео загружается"
+                            ImportState.Cancelled -> "Загрузка отменена"
                             else -> "Видео не загружено"
                         }
                         Surface(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 340.dp),
@@ -111,7 +111,7 @@ internal fun LibraryEntry.localReelVideo(store: LibraryStore): JSONObject? = con
                                 }
                                 if (entry.url.isNotBlank() && (onRetry != null || onOpenSource != null)) {
                                     FlowRow(horizontalArrangement = Arrangement.Center) {
-                                        if (onRetry != null && (pending || entry.state in setOf("PARTIAL", "FAILED", "ERROR", "READY", "CANCELLED"))) {
+                                        if (onRetry != null && (pending || entry.importState in setOf(ImportState.Partial, ImportState.Failed, ImportState.Error, ImportState.Ready, ImportState.Cancelled))) {
                                             TextButton(onClick = { onRetry(entry.id) }, enabled = !pending) { Text("Повторить") }
                                         }
                                         if (onOpenSource != null) TextButton(onClick = { onOpenSource(entry.url) }) { Text("Открыть источник") }

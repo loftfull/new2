@@ -8,8 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 MEASUREMENT = ROOT / "design/reference/measurement"
 AUDIT_PATH = MEASUREMENT / "ui-tree-provenance-audit.json"
-PRIMARY_SOURCE = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraApp.kt"
-SECONDARY_SOURCE = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
+PRIMARY_SOURCE = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraApp.kt"
+SECONDARY_SOURCE = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
 EXPECTATION_FILES = (
     "topics-home-ui-tree.json",
     "saved-ui-tree.json",

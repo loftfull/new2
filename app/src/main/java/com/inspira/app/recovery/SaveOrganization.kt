@@ -18,6 +18,31 @@ import androidx.compose.ui.unit.sp
 
 internal enum class SaveDestination(val label: String) { Topics("Темы"), Collections("Коллекции") }
 
+/**
+ * The sections of the organization rail of the sheet of saving.
+ *
+ * The rail held a string as well: "topic", "collection", "tags". A typo
+ * opened the wrong section, and the compiler had nothing to say about it.
+ * The sections are typed now, and the state of the rail is stored as the
+ * route of the section it belongs to.
+ */
+internal enum class OrganizationSection(val route: String) {
+    Topic("topic"),
+    Collection("collection"),
+    Tags("tags");
+
+    companion object {
+        /**
+         * The section of a stored route.
+         *
+         * The state of the rail outlives the process, so it is stored as a
+         * route. A route that no section owns resolves to nothing, and the
+         * rail stays closed.
+         */
+        fun ofRoute(route: String?): OrganizationSection? = entries.firstOrNull { it.route == route }
+    }
+}
+
 internal fun generalCollectionTarget(collections: List<LibraryCollection>): Pair<String, LibraryCollection?> {
     val byName = collections.associateBy(LibraryCollection::name)
     for (index in 1..(collections.size + 1)) {

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / ".github/workflows/android-foundation.yml"
@@ -149,8 +151,8 @@ def test_android_unit_test_failure_cannot_suppress_visual_lint_or_apk_evidence_a
     assert "continue-on-error: true" in unit_block
     assert '${{ steps.android-unit-tests.outcome }}' in enforce_block
     assert "exit 2" in enforce_block
-    assert "app/build/test-results/testDebugUnitTest/**" in upload_block
-    assert "app/build/reports/tests/testDebugUnitTest/**" in upload_block
+    assert "app/build/test-results/testHarnessUnitTest/**" in upload_block
+    assert "app/build/reports/tests/testHarnessUnitTest/**" in upload_block
 
 
 def test_lint_failure_cannot_suppress_apk_evidence_and_still_fails_closed():
@@ -200,3 +202,14 @@ def test_android_workflow_keeps_roborazzi_ui_tree_dump_enabled():
     workflow = WORKFLOW.read_text(encoding="utf-8")
 
     assert "-Proborazzi.dumpUiTree=true" in workflow
+
+
+def test_every_workflow_is_valid_yaml() -> None:
+    """A broken workflow would silently stop the whole verification."""
+    directory = ROOT / ".github/workflows"
+    workflows = sorted(directory.glob("*.yml")) + sorted(directory.glob("*.yaml"))
+    assert workflows, "no workflow found"
+    for workflow in workflows:
+        payload = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+        assert isinstance(payload, dict), workflow.name
+        assert "jobs" in payload, workflow.name

@@ -10,10 +10,10 @@ import subprocess
 from PIL import Image
 
 from tools.visual_qa.canonical_identity import PROTECTED_REFERENCE_SCREEN_IDS
+from tools.visual_qa.media_resources import resolve_media_path
 
 
 REFERENCE_PREFIX = PurePosixPath("design/reference/derived")
-MEDIA_PREFIX = PurePosixPath("app/src/main/res/drawable-nodpi")
 MANIFEST_PATH = PurePosixPath("design/reference/derived/materialization-manifest.json")
 MEDIA_INTEGRITY_PATH = PurePosixPath("design/reference/measurement/media-binary-integrity.json")
 MEASUREMENT_DIR = PurePosixPath("design/reference/measurement")
@@ -110,7 +110,7 @@ def _expected_media(repo_root: Path) -> dict[PurePosixPath, dict]:
         if not resource_name:
             raise CanonicalCheckoutError("media binary integrity entry has no resourceName")
         file_name = item.get("fileName") or f"{resource_name}.png"
-        path = MEDIA_PREFIX / str(file_name)
+        path = resolve_media_path(repo_root, str(file_name))
         if path in result:
             raise CanonicalCheckoutError(f"duplicate media integrity entry for {path}")
         for field in ("byteLength", "sha256", "gitBlobSha1"):

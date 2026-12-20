@@ -69,12 +69,12 @@ jobs:
       - name: Android unit tests
         id: android-unit-tests
         continue-on-error: true
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        run: ./gradlew --no-daemon :app:testHarnessUnitTest
 
       - name: Capture deterministic ACTUAL + UI trees
         id: roborazzi-record
         continue-on-error: true
-        run: ./gradlew --no-daemon :app:recordRoborazziDebug -Proborazzi.dumpUiTree=true
+        run: ./gradlew --no-daemon :app:recordRoborazziHarness -Proborazzi.dumpUiTree=true
 
       - name: Require and gate all protected Phase-1 visual evidence
         id: phase1-visual-gate
@@ -244,9 +244,10 @@ jobs:
             app/build/outputs/roborazzi/**
             app/build/reports/roborazzi/**
             app/build/test-results/roborazzi/**
-            app/build/test-results/testDebugUnitTest/**
-            app/build/reports/tests/testDebugUnitTest/**
+            app/build/test-results/testHarnessUnitTest/**
+            app/build/reports/tests/testHarnessUnitTest/**
             app/build/reports/lint-results-debug.*
+            app/build/outputs/apk/debug/**
             build/visual-qa/**
 
       - name: Upload verified debug APK

@@ -2,9 +2,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-APP = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraApp.kt"
-PHASE1 = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
-MEDIA_FRAME = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalMediaFrame.kt"
+APP = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraApp.kt"
+PHASE1 = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
+MEDIA_FRAME = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalMediaFrame.kt"
 
 
 def _source() -> str:
@@ -154,7 +154,7 @@ def test_glyph_pass_did_not_change_protected_copy_or_navigation_surface():
     # the styling would quietly drop the copy guard, so follow the string to
     # where it now lives instead of ceasing to protect it.
     sort_labels = (
-        ROOT / "app/src/main/java/com/inspira/app/data/SavedLibraryFilter.kt"
+        ROOT / "app/src/test/java/com/inspira/app/data/SavedLibraryFilter.kt"
     ).read_text(encoding="utf-8")
     assert 'NEWEST_FIRST("Сначала новое")' in sort_labels, "result-sort copy"
 

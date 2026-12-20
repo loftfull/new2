@@ -138,7 +138,7 @@ internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: Strin
     val title = "AI · ${result.task.label} · ${result.sources.first().title}".take(140)
     val entry = JSONObject().put("id", id).put("title", title).put("sourceUrl", "")
         .put("topic", "AI").put("originalText", body).put("attachments", JSONArray())
-        .put("state", "READY").put("savedAt", System.currentTimeMillis()).put("recoverySharedContent", true)
+        .put("state", ImportState.Ready.value).put("savedAt", System.currentTimeMillis()).put("recoverySharedContent", true)
         .put("recoveryTopicEdited", true).put("recoveryAiTask", result.task.name).put("recoveryAiEngine", result.engine)
         .put(AiCenterRefsKey, JSONArray(result.sources.map(AiCenterSource::reference)))
     upsert(LibraryEntry(entry))

@@ -2,9 +2,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SEARCH = ROOT / "app/src/main/java/com/inspira/app/ui/ProductSearchScreenContent.kt"
-CHROME = ROOT / "app/src/main/java/com/inspira/app/ui/SearchPostCanonicalChrome.kt"
-CANONICAL = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
+SEARCH = ROOT / "app/src/test/java/com/inspira/app/ui/ProductSearchScreenContent.kt"
+CHROME = ROOT / "app/src/test/java/com/inspira/app/ui/SearchPostCanonicalChrome.kt"
+CANONICAL = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
 
 
 def _function(source: str, marker: str) -> str:

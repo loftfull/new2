@@ -73,7 +73,8 @@ internal fun instagramPostIdentity(url: String): Pair<String, String>? {
 internal fun sourceName(url: String): String {
     val h = runCatching { URI(url).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
     fun domain(d: String) = h == d || h.endsWith(".$d")
-    return when { domain("instagram.com") -> "Instagram"; domain("youtube.com") || domain("youtu.be") -> "YouTube"
+    return when { domain("instagram.com") -> "Instagram"; domain("youtube.com") || domain("youtu.be") ||
+        domain("youtube-nocookie.com") -> "YouTube"
         domain("t.me") || domain("telegram.me") || domain("telegram.org") -> "Telegram"
         xHost(h) -> "X"; domain("vc.ru") -> "VC"; h.isBlank() -> "Файлы"; else -> "Internet" }
 }
@@ -106,8 +107,10 @@ internal data class LibraryEntry(val json: JSONObject) {
     val web get() = json.optJSONObject("webPublication")
     val description get() = if (hasReaderBodyOverride) readerBody else web?.text("description").orEmpty().ifBlank { web?.text("readableText").orEmpty() }.ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }.ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
     val state get() = json.text("state")
+    /** The state of the import pipeline, typed. */
+    val importState get() = ImportState.of(state)
     val importRevision get() = json.optLong("recoveryImportRevision")
-    val needsImport get() = url.isNotBlank() && state in setOf("QUEUED", "PROCESSING")
+    val needsImport get() = url.isNotBlank() && importState in setOf(ImportState.Queued, ImportState.Processing)
     val error get() = json.text("error")
     val favorite get() = json.optBoolean("favorite")
     val savedAt get() = json.optLong("savedAt")
@@ -804,7 +807,7 @@ internal class LibraryStore(
                 val record = JSONObject(cursor.getString(0)).put("recoveryEditedAt", System.currentTimeMillis())
                 val entry = LibraryEntry(record)
                 if (cursor.getLong(1) != 0L && entry.needsImport) {
-                    record.put("recoveryImportRevision", entry.importRevision + 1).put("state", "QUEUED")
+                    record.put("recoveryImportRevision", entry.importRevision + 1).put("state", ImportState.Queued.value)
                 }
                 values.put("payload", record.toString())
             }
@@ -853,7 +856,7 @@ internal class LibraryStore(
     @Synchronized fun cancelPendingImport(id: String): Boolean {
         val entry = find(id)?.takeIf(LibraryEntry::needsImport) ?: return false
         edit(id) {
-            it.put("recoveryImportRevision", entry.importRevision + 1).put("state", "CANCELLED").remove("error")
+            it.put("recoveryImportRevision", entry.importRevision + 1).put("state", ImportState.Cancelled.value).remove("error")
             recordDownloadOutcome(entry, it, this)
         }
         cancelImport(id, entry.importRevision)
@@ -872,7 +875,7 @@ internal class LibraryStore(
         try {
             revisions.forEach { (id, revision) ->
                 val entry = find(id) ?: return@forEach
-                if (entry.importRevision == revision && entry.state != "CANCELLED" && entry.hiddenMedia.isEmpty() &&
+                if (entry.importRevision == revision && entry.importState != ImportState.Cancelled && entry.hiddenMedia.isEmpty() &&
                     markImportRetry(entry.id, includeReady = true)) queued += id
             }
             db.setTransactionSuccessful()
@@ -884,10 +887,10 @@ internal class LibraryStore(
 
     private fun markImportRetry(id: String, includeReady: Boolean): Boolean {
         val entry = find(id) ?: return false
-        val retryable = entry.state in setOf("PARTIAL", "FAILED", "ERROR") ||
-            includeReady && entry.state in setOf("READY", "CANCELLED")
+        val retryable = entry.importState in setOf(ImportState.Partial, ImportState.Failed, ImportState.Error) ||
+            includeReady && entry.importState in setOf(ImportState.Ready, ImportState.Cancelled)
         if (entry.url.isBlank() || !retryable) return false
-        edit(id) { it.put("recoveryImportRevision", entry.importRevision + 1).put("state", "QUEUED").remove("error") }
+        edit(id) { it.put("recoveryImportRevision", entry.importRevision + 1).put("state", ImportState.Queued.value).remove("error") }
         return true
     }
 
@@ -907,14 +910,14 @@ internal class LibraryStore(
     }
 
     @Synchronized fun claimImport(id: String, revision: Long): LibraryEntry? {
-        val claimed = editImport(id, revision) { it.put("state", "PROCESSING").remove("error") }
+        val claimed = editImport(id, revision) { it.put("state", ImportState.Processing.value).remove("error") }
         return if (claimed) find(id) else null
     }
 
     @Synchronized fun requeueImport(id: String, revision: Long): Boolean {
         val entry = find(id) ?: return false
-        if (entry.importRevision != revision || entry.state != "PARTIAL") return false
-        edit(id) { it.put("state", "QUEUED") }
+        if (entry.importRevision != revision || entry.importState != ImportState.Partial) return false
+        edit(id) { it.put("state", ImportState.Queued.value) }
         return true
     }
     @Synchronized fun search(query: String): Set<String> {
@@ -1067,7 +1070,7 @@ internal class LibraryStore(
             else -> URI(raw.trim()).host
         }).put("originalText",raw.trim()).put("recoveryTitleOrigin","fallback").put("note","")
             .put("topic",topic ?: "Без темы").put("recoveryTopicEdited",topic != null)
-            .put("tags",JSONArray(tags)).put("attachments",JSONArray()).put("savedAt",System.currentTimeMillis()).put("state","QUEUED")
+            .put("tags",JSONArray(tags)).put("attachments",JSONArray()).put("savedAt",System.currentTimeMillis()).put("state", ImportState.Queued.value)
         if (sharedText.isNotBlank()) j.put("recoveryShareText", sharedText)
         j.applyAutomaticOrganization(organizeLink(raw.trim(), sharedCaption = LibraryEntry(j).sharedCaption))
         upsert(LibraryEntry(j)); return id
@@ -1137,7 +1140,7 @@ internal class LibraryStore(
         val record = JSONObject().put("id", id).put("sourceUrl", "").put("title", title).put("recoverySharedContent", true)
             .put("note", "").put("originalText", body).put("topic", topic ?: "Без темы")
             .put("recoveryTopicEdited", topic != null).put("tags", JSONArray(cleanTags(tags)))
-            .put("savedAt", System.currentTimeMillis()).put("attachments", attachments).put("state", "READY")
+            .put("savedAt", System.currentTimeMillis()).put("attachments", attachments).put("state", ImportState.Ready.value)
         record.applyAutomaticOrganization(organizeLink("", sharedCaption = body))
         if (topicSection != null) applyTopicSection(record, topic, topicSection)
         val db = writableDatabase
@@ -1315,7 +1318,7 @@ internal class LibraryStore(
                 }
                 fun isEmptyLink(entry: LibraryEntry): Boolean {
                     val original = entry.json.text("originalText").trim()
-                    return entry.state != "CANCELLED" && !entry.collectionOnly && entry.attachments.isEmpty() && entry.web == null &&
+                    return entry.importState != ImportState.Cancelled && !entry.collectionOnly && entry.attachments.isEmpty() && entry.web == null &&
                         entry.json.optJSONObject("publication") == null && entry.json.optJSONObject("externalPublication") == null &&
                         !entry.hasReaderBodyOverride && !entry.json.has("recoveryVideoTranscripts") && entry.sharedCaption.isBlank() &&
                         (original.isBlank() || original == entry.url.trim())
@@ -1356,7 +1359,7 @@ internal class LibraryStore(
                             if (oldText != record.text("originalText") && !record.has("recoveryStubOriginalText")) {
                                 record.put("recoveryStubOriginalText", oldText)
                             }
-                            if (!entry.json.has("error") && entry.state == "READY") record.remove("error")
+                            if (!entry.json.has("error") && entry.importState == ImportState.Ready) record.remove("error")
                             val filled = LibraryEntry(record)
                             check(db.update("materials", ContentValues().apply { put("payload", record.toString()) }, "id=?", arrayOf(targetId)) == 1)
                             index(db, filled)
@@ -1705,7 +1708,7 @@ internal class LibraryStore(
             val origin = JSONObject().put("materialId", sourceId)
                 .put("url", source.url.ifBlank { source.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() })
             val record = JSONObject().put("id", id).put("recoveryPartKind", part.label)
-                .put("state", "READY").put("savedAt", System.currentTimeMillis())
+                .put("state", ImportState.Ready.value).put("savedAt", System.currentTimeMillis())
                 .put("attachments", JSONArray()).put("recoveryPartOrigin", origin)
             val sourceAsset = when (part) {
                 is PostPart.Media -> part.prepared?.asset?.let { item ->

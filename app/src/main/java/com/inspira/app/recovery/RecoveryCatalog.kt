@@ -420,6 +420,9 @@ internal fun LibraryCatalog(
     onTopicSettings: () -> Unit = {},
     topicLabels: Map<String, String> = emptyMap(),
     onChooseTopicLabel: (String, String) -> Unit = { _, _ -> },
+    onClearContext: (() -> Unit)? = null,
+    pendingImports: Int = 0,
+    onOpenImports: (() -> Unit)? = null,
 ) {
     val topicGroups = remember(all, savedTopics) { catalogTopicGroups(all, savedTopics) }
     fun topicTitle(name: String): String = topicLabels[name] ?: when (name) {
@@ -538,7 +541,41 @@ internal fun LibraryCatalog(
                         Text(label, Modifier.testTag("catalog-count"),
                             fontSize = 10.sp, lineHeight = 13.sp, color = HubPalette.Muted)
                     }
+                    // A special context, such as "Избранное", has to be visible and leaveable.
+                    collectionName?.let { name ->
+                        Row(
+                            Modifier.padding(end = 6.dp)
+                                .background(HubPalette.Accent.copy(alpha = .14f), RoundedCornerShape(9.dp))
+                                .padding(start = 8.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(name, color = HubPalette.Accent, fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (onClearContext != null) {
+                                Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button) { onClearContext() }
+                                    .semantics { contentDescription = "Выйти из «$name»" },
+                                    contentAlignment = Alignment.Center) {
+                                    Glyph("close", HubPalette.Accent, 13.dp)
+                                }
+                            }
+                        }
+                    }
                     CatalogLayoutBar(columns, feedView, onLayoutSelect)
+                    // The background pipeline is visible where the user works.
+                    if (pendingImports > 0) {
+                        Box {
+                            CatalogBareIcon("clock", "Очередь импорта: $pendingImports",
+                                width = 40.dp, height = 40.dp,
+                                onClick = { onOpenImports?.invoke() })
+                            Text(pendingImports.toString(),
+                                Modifier.align(Alignment.TopEnd).padding(top = 3.dp)
+                                    .testTag("pending-import-count")
+                                    .background(HubPalette.Accent, androidx.compose.foundation.shape.CircleShape)
+                                    .padding(horizontal = 4.dp).clearAndSetSemantics {},
+                                color = Color.White, fontSize = 8.sp, lineHeight = 10.sp)
+                        }
+                    }
                     Box {
                         CatalogBareIcon("tune", "Фильтры", active = activeFilterCount > 0,
                             width = 40.dp, height = 40.dp, onClick = onFilters)
@@ -1031,18 +1068,18 @@ internal fun MaterialTile(
     val unavailableReelStatus = if (hiddenReel) "Видео скрыто" else "Видео не загружено"
     val instagramPosterOnly = entry.source == "Instagram" && cover?.text("role") == "POSTER" &&
         file != null && entry.content.isEmpty()
-    val status = when (entry.state) {
-        "QUEUED" -> "В очереди"
-        "PROCESSING" -> "Обрабатывается"
-        "CANCELLED" -> "Загрузка отменена"
-        "PARTIAL" -> when {
+    val status = when (entry.importState) {
+        ImportState.Queued -> "В очереди"
+        ImportState.Processing -> "Обрабатывается"
+        ImportState.Cancelled -> "Загрузка отменена"
+        ImportState.Partial -> when {
             missingReel -> unavailableReelStatus
             reel -> "Видео офлайн"
             instagramPosterOnly -> "Сохранена только обложка"
             entry.web == null && file == null -> "Только ссылка"
             else -> "Частично офлайн"
         }
-        "ERROR", "FAILED" -> "Ошибка загрузки"
+        ImportState.Error, ImportState.Failed -> "Ошибка загрузки"
         else -> unavailableReelStatus.takeIf { missingReel }
     }
     val hasPreview = file != null || videoFile != null
@@ -1256,10 +1293,9 @@ internal fun MediaCornerBadge(
 }
 
 @Composable
-internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
+internal fun RecoveryBottomBar(current: RecoveryDestination, onSelect: (RecoveryDestination) -> Unit) {
     val largeText = LocalDensity.current.fontScale > 1.3f
-    val destinations = listOf("Библиотека" to "home", "Коллекции" to "folder",
-        "Добавить" to "add", "Поиск" to "search", "AI" to "star")
+    val destinations = RecoveryDestination.entries
     Column(Modifier.fillMaxWidth().background(catalogFrost).navigationBarsPadding().testTag("bottom-navigation")
         .padding(horizontal = 5.dp, vertical = 4.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth().catalogGlass(26.dp, 5.dp)) {
@@ -1269,9 +1305,10 @@ internal fun RecoveryBottomBar(current: String, onSelect: (String) -> Unit) {
                 rows.forEach { row ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (split && row.size == 2) Spacer(Modifier.weight(.5f))
-                        row.forEach { (destination, icon) ->
-                            val label = destination
-                            val primary = icon == "add"
+                        row.forEach { destination ->
+                            val label = destination.label
+                            val icon = destination.glyph
+                            val primary = destination == RecoveryDestination.Add
                             val active = current == destination
                             val tint by animateColorAsState(
                                 if (primary) Color.White else if (active) HubPalette.Accent else HubPalette.Muted,

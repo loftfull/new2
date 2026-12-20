@@ -70,6 +70,8 @@ internal fun LibrarySettingsDrawer(
     onSources: () -> Unit,
     onTopicDesign: () -> Unit,
     onAi: () -> Unit,
+    onProcessing: () -> Unit,
+    onRecognition: () -> Unit,
     onHistory: () -> Unit,
     onBackup: () -> Unit,
     onTrash: () -> Unit,
@@ -129,6 +131,10 @@ internal fun LibrarySettingsDrawer(
                 }
                 SettingsGroup("Подключения") {
                     SettingsRow("star", "Подключение ИИ", onClick = onAi)
+                }
+                SettingsGroup("Обработка") {
+                    SettingsRow("stack", "Фоновая обработка", onClick = onProcessing)
+                    SettingsRow("scan", "Распознавание текста", onClick = onRecognition)
                 }
                 SettingsGroup("Данные профиля") {
                     SettingsRow("clock", "История загрузок", onClick = onHistory)

@@ -3,8 +3,8 @@ import json
 
 
 ROOT = Path(__file__).resolve().parents[3]
-APP = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraApp.kt"
-TOKENS = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraDesignTokens.kt"
+APP = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraApp.kt"
+TOKENS = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraDesignTokens.kt"
 MEASUREMENT = ROOT / "design/reference/measurement"
 
 

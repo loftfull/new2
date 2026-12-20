@@ -7,10 +7,11 @@ import json
 import pytest
 from PIL import Image
 
+from tools.visual_qa.media_resources import find_drawable
+
 
 ROOT = Path(__file__).resolve().parents[3]
 MEASUREMENT = ROOT / "design/reference/measurement"
-DRAWABLES = ROOT / "app/src/main/res/drawable-nodpi"
 COVERAGE_DOC = ROOT / "docs/MEDIA_ASSET_COVERAGE.md"
 
 SCREENS_WITH_MEDIA = {
@@ -48,8 +49,8 @@ def test_every_declared_slice_has_a_present_drawable_of_the_right_size(
     assert slices, f"{contract} declares no slices"
 
     for item in slices:
-        drawable = DRAWABLES / f"{item['resourceName']}.png"
-        assert drawable.is_file(), f"{screen}: missing drawable {drawable.name}"
+        drawable = find_drawable(ROOT, f"{item['resourceName']}.png")
+        assert drawable is not None, f"{screen}: missing drawable {item['resourceName']}.png"
         with Image.open(drawable) as image:
             size = image.size
         assert size == (item["widthPx"], item["heightPx"]), (
@@ -81,7 +82,9 @@ def test_locked_integrity_manifest_covers_every_declared_slice():
         for item in json.loads((MEASUREMENT / contract).read_text(encoding="utf-8"))["slices"]:
             name = item["resourceName"]
             assert name in by_name, f"{name} has no locked integrity entry"
-            data = (DRAWABLES / f"{name}.png").read_bytes()
+            drawable = find_drawable(ROOT, f"{name}.png")
+            assert drawable is not None, f"{name}.png is missing"
+            data = drawable.read_bytes()
             entry = by_name[name]
             assert len(data) == entry["byteLength"], f"{name} byteLength drifted"
             assert hashlib.sha256(data).hexdigest() == entry["sha256"], f"{name} sha256 drifted"

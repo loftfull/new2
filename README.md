@@ -11,8 +11,31 @@
 ```sh
 ./gradlew :app:assembleDebug :app:lintDebug
 python3 tools/verify_recovery_apk.py app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:testDebugUnitTest --tests 'com.inspira.app.recovery.*'
+./gradlew :app:testHarnessUnitTest --tests 'com.inspira.app.recovery.*'
 ```
+
+Проверка APK сверяет и содержимое: OCR-модели на месте, приватные архивы
+передачи не попали в сборку, а эталонные срезы харнесса (17 файлов,
+1,6 МБ) в дистрибутив не уехали — сверяются байты, а не имена, потому что
+оптимизированный APK переименовывает ресурсы.
+
+Проверки, которые не требуют Android SDK:
+
+```sh
+python3 -m pip install -r tools/visual_qa/requirements.txt
+python3 -m pytest tools/visual_qa/tests -q
+python3 -m tools.visual_qa.production_reachability --repo-root . \
+    --evidence build/visual-qa/production-reachability.json
+```
+
+`tools/visual_qa/production_reachability.py` считает достижимость производственного
+кода от `MainActivity` и падает на любом недостижимом файле или фикстуре в
+`app/src/main`. Эталонная оснастка (`ui`, `data`, `domain`) живёт в
+`app/src/test/java` и в APK не попадает — см. [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Предпросмотр текущего экрана приложения без эмулятора —
+в [tools/render/README.md](tools/render/README.md). Это средство проектирования,
+а не визуальное доказательство: эталонными остаются снимки Roborazzi.
 
 Debug можно собрать с обычной отладочной подписью. Для установки поверх рабочего Recovery APK нужна подпись тем же ключом. Порядок сборки и проверки релиза описан в [документе передачи](docs/RECOVERY_HANDOFF.md).
 

@@ -28,13 +28,118 @@ Forbidden without explicit user approval:
 - approving a screen by visual opinion alone.
 
 ## Navigation contract
-Primary bottom navigation is exactly the original accepted reference:
-- **Темы**
-- **Сохранённое**
-- **Теги**
+The shipped Recovery application (`com.inspira.app.recovery`) uses the
+owner-approved five-destination bottom navigation:
+- **Библиотека**
+- **Коллекции**
+- **Добавить**
 - **Поиск**
+- **AI**
 
-`Создать` is an action/flow launched from the relevant content context, not a permanent replacement for `Теги` unless the user explicitly changes the reference architecture.
+`Добавить` is a primary action rendered as an accent button inside the bar.
+
+The four-tab layout `Темы · Сохранённое · Теги · Поиск` is the **historical
+Phase-1 fidelity harness**. It is not the production navigation and it must not
+be reintroduced into the shipped application. The harness lives in
+`app/src/test/java/com/inspira/app/ui` and never ships; see "Production source
+set" below.
+
+## Production source set
+The shipped application is exactly `app/src/main/java/com/inspira/app`:
+- `MainActivity.kt` — the only entry point, routing to `RecoveryApp`;
+- `recovery/` — the product.
+
+Everything else that used to sit in `app/src/main` (`ui/`, `data/`, `domain/`)
+is the historical fidelity harness and now lives in `app/src/test/java`. It
+stays compilable and testable, but it is no longer part of the APK.
+
+Two invariants are enforced by `tools/visual_qa/tests/test_production_reachability.py`:
+1. every file in `app/src/main` must be reachable from `MainActivity`;
+2. `app/src/main` must not contain mock or fixture declarations.
+
+`AGENTS.md` already required "no fixtures in runtime". That rule is now a
+build-time contract, not an intention.
+
+## Capability audit contract
+Reachability proves that code exists; it does not prove that a section, a
+setting or a pipeline stage is actually wired. `tools/audit/app_audit.py`
+closes that gap with an inventory of the shipped application and checks it in
+both directions:
+
+1. every declared capability must be implemented in the source;
+2. every settings row and every bottom-navigation destination must be declared;
+3. every production file of the `recovery` package must belong to a capability.
+
+```
+python -m tools.audit.app_audit --repo-root . \
+    --evidence build/visual-qa/app-capability-audit.json
+```
+
+Adding a feature therefore means adding it to the inventory as well, and the
+same run is wired into `.github/workflows/recovery-android.yml`.
+
+## Navigation contract
+`RecoveryDestination` is the single source of the five items of the bottom
+bar: three destinations and two actions, each with its label and its glyph.
+The screens compare typed values, and no navigation file spells a label out
+on its own - `tools/visual_qa/tests/test_recovery_navigation_contract.py`
+pins both. The rail of the sheet of saving follows the same rule:
+`OrganizationSection` names its three sections.
+
+## Link trial contract
+Thirty real links from Instagram and YouTube are the corpus of the link
+trial. The rules of the routing are lifted out of the production sources,
+compiled and executed - they are never mirrored - and the same corpus is
+written into a test of the production module.
+`tools/visual_qa/tests/test_link_trial_contract.py` keeps the corpus,
+the live observations and the two halves of the trial together.
+
+## Import state contract
+`ImportState` names the seven states of the import pipeline. The stored
+values did not change, so an archive of any age keeps its state; a
+misspelled comparison is now impossible, because a state is a type.
+`tools/visual_qa/tests/test_import_state_contract.py` pins that no
+production file spells a state out on its own.
+
+## APK contract
+`tools/verify_recovery_apk.py` guards the artefact the user receives: the
+OCR models are in it, the private delivery archives are not, and the media
+of the historical fidelity harness did not ride along. The harness media is
+recognised by its bytes, because an optimized APK renames its resource
+files. The check runs in CI after `:app:assembleDebug` and is the last
+stage of the local runner.
+
+## Static symbol contract
+`tools/audit/kt_symbols.py` checks that every package-local name the
+sources use really exists - the production sources and the test sources,
+because a test lives in the package of the production code it verifies - and
+that every Kotlin file of the repository has matching brackets. The repository is verified without an
+Android toolchain, so this check is what stands between a renamed helper and
+a broken build. A name that starts with a known project symbol and ends in a
+short suffix is treated as a typo and fails the check, and a file whose
+brackets do not match fails with it.
+
+## Shipped resource contract
+`tools/audit/resource_audit.py` classifies every image resource of every
+Android source set by the party that requests it: the shipped application,
+the historical harness, the visual-QA tooling, or nobody. A resource that
+nobody requests fails the build, the harness media have a fixed budget that
+may only shrink, and harness media that sits in `app/src/main/res` fails the
+build too. The rule "no fixtures in runtime" covers resources as well as
+code.
+
+The media of the historical harness live in `app/src/harness/res`, the source
+set of the `harness` build type. The harness measures that variant
+(`:app:testHarnessUnitTest`, `:app:recordRoborazziHarness`); no
+distributable APK contains it. A unit test takes the resources of the tested
+variant, so a source set of its own is the only wiring that keeps the media
+out of the APK.
+
+## Visual evidence and the fidelity harness
+The protected reference set in `design/reference/derived` was captured from the
+historical harness. It measures that harness, not the shipped Recovery screen.
+Until the owner approves a new baseline, treat it as a harness baseline only.
+Never regenerate a baseline from an implementation to make CI green.
 
 ## Rendering implementation rule
 - Android + Jetpack Compose is the implementation technology, not the visual authority.

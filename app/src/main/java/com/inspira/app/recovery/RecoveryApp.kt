@@ -3,7 +3,10 @@ package com.inspira.app.recovery
 
 import android.content.Intent
 import android.content.ClipboardManager
+import android.app.NotificationManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,18 +93,24 @@ private fun RecoveryLibrary(
     val store = remember(context, project.id) { LibraryStore.get(context, project.id) }
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
     val tagAliases by store.tagAliases.collectAsState()
+    // Materials that are still waiting for the background pipeline.
+    val pendingImports = remember(all) { all.count { !it.collectionOnly && it.needsImport } }
     val prefs = remember(context, project.id) {
         context.getSharedPreferences(if (project.id.isEmpty()) "catalog" else "catalog-${project.id}", 0)
     }
-    val aiChatSession = rememberRecoveryAiChatSession()
+    val aiChatSession = rememberRecoveryAiChatSession(project.id)
     var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
-    var nav by rememberSaveable{mutableStateOf("Библиотека")};var selected by rememberSaveable{mutableStateOf<String?>(null)}
+    var navLabel by rememberSaveable{mutableStateOf(RecoveryDestination.Library.label)};var selected by rememberSaveable{mutableStateOf<String?>(null)}
+    // The navigation state outlives the process, so it is stored as its
+    // label; the screen itself works with the typed destination.
+    val nav = remember(navLabel) { RecoveryDestination.ofLabel(navLabel) ?: RecoveryDestination.Library }
     var detailIds by rememberSaveable{mutableStateOf(listOf<String>())}
     var aiBackStack by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var aiOriginalScope by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var initialCollectionAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
+    var openImportQueue by rememberSaveable { mutableStateOf(false) }
     var trashReload by remember { mutableIntStateOf(0) }
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
     var initialFullscreenPlaying by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -129,6 +138,17 @@ private fun RecoveryLibrary(
     var sourceIconShape by remember(sourcePreferences) { mutableStateOf(sourcePreferences.shape) }
     var sourceAppearanceOpen by rememberSaveable { mutableStateOf(false) }
     var aiConnectionsOpen by rememberSaveable { mutableStateOf(false) }
+    var processingOpen by rememberSaveable { mutableStateOf(false) }
+    var recognitionOpen by rememberSaveable { mutableStateOf(false) }
+    val processing = remember(context, project.id) { RecoveryProcessingSettings(context, project.id) }
+    var notifyOnImport by remember(processing) { mutableStateOf(processing.notifyOnImport) }
+    var unmeteredOnly by remember(processing) { mutableStateOf(processing.unmeteredOnly) }
+    var ocrMode by remember(processing) { mutableStateOf(processing.ocrMode) }
+    val notificationManager = remember(context) { context.getSystemService(NotificationManager::class.java) }
+    var notificationsAllowed by remember { mutableStateOf(notificationManager?.areNotificationsEnabled() == true) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationsAllowed = granted || notificationManager?.areNotificationsEnabled() == true
+    }
     var searchResume by rememberSaveable { mutableStateOf(false) }
     var returnToSearch by rememberSaveable { mutableStateOf(false) }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
@@ -197,8 +217,8 @@ private fun RecoveryLibrary(
     val collectionChildCounts = remember(collectionChildren) {
         collectionChildren.mapNotNull { (parent, children) -> parent?.let { it to children.size } }.toMap()
     }
-    val inCatalog = nav == "Библиотека"
-    val collection = openCollectionId.takeIf { nav == "Коллекции" }
+    val inCatalog = nav == RecoveryDestination.Library
+    val collection = openCollectionId.takeIf { nav == RecoveryDestination.Collections }
     val currentCollection = collectionsById[collection]
     val collectionEntries = remember(currentCollection, materialById) {
         currentCollection?.visibleMembers.orEmpty().mapNotNull(materialById::get)
@@ -238,7 +258,7 @@ private fun RecoveryLibrary(
     fun openCollection(id: String?) {
         collectionAnalysis = null
         openCollectionId = id
-        nav = "Коллекции"
+        navLabel = RecoveryDestination.Collections.label
     }
     fun startCollection(parent: String? = null, material: String? = null,
         draft: List<String> = emptyList(), destinations: List<String> = emptyList()) {
@@ -297,7 +317,7 @@ private fun RecoveryLibrary(
                     store.entries.value.filter { entry ->
                         val oldPin = (pinterestPinId(entry.url) != null || Uri.parse(entry.url).host == "pin.it") &&
                             (entry.web?.optInt("pinterestExpectedAssets") ?: 0) == 0
-                        entry.state != "CANCELLED" && oldPin
+                        entry.importState != ImportState.Cancelled && oldPin
                     }.forEach { store.requestImportRetry(it.id) }
                     prefs.edit().putBoolean("retryMedia039", true).apply()
                 }
@@ -309,7 +329,7 @@ private fun RecoveryLibrary(
                 }
                 if (!prefs.getBoolean("refreshVcCovers064", false)) {
                     store.entries.value.asSequence().filter { entry ->
-                        entry.source == "VC" && entry.state in setOf("READY", "PARTIAL") &&
+                        entry.source == "VC" && entry.importState in setOf(ImportState.Ready, ImportState.Partial) &&
                             entry.hiddenMedia.isEmpty() && entry.attachments.any { isVcSocialCover(it.text("originUrl")) } &&
                             entry.localCover(store) == null
                     }.forEach { store.requestImportRetry(it.id) }
@@ -317,7 +337,7 @@ private fun RecoveryLibrary(
                 }
                 if (!prefs.getBoolean("recoverXPosts068", false)) {
                     val repairs = store.entries.value.asSequence().filter { entry ->
-                        xPostId(entry.url) != null && entry.state in setOf("READY", "PARTIAL", "FAILED", "ERROR") &&
+                        xPostId(entry.url) != null && entry.importState in setOf(ImportState.Ready, ImportState.Partial, ImportState.Failed, ImportState.Error) &&
                             !entry.collectionOnly && entry.hiddenMedia.isEmpty() && entry.web?.optBoolean("xImported") != true
                     }.associate { it.id to it.importRevision }
                     store.retryExistingImports(repairs)
@@ -501,7 +521,7 @@ private fun RecoveryLibrary(
     BackHandler(aiMaterialId == null && selected == null && !reelsOpen && management == null && collection != null && collectionAnalysis == null) {
         openCollection(currentCollection?.settings?.parentId)
     }
-    BackHandler(management != null && selected == null && aiMaterialId == null) { management = null }
+    BackHandler(management != null && selected == null && aiMaterialId == null) { management = null; openImportQueue = false }
     BackHandler(aiMaterialId != null, ::returnFromAi)
     fun openSettings() {
         scope.launch { drawerState.open() }
@@ -509,6 +529,13 @@ private fun RecoveryLibrary(
     fun leaveSettings(action: () -> Unit = {}) {
         if (drawerState.targetValue == DrawerValue.Closed) return
         scope.launch { drawerState.close(); action() }
+    }
+    fun openSystemNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+            .onFailure { message = "Откройте настройки уведомлений вручную" }
     }
     @Composable
     fun DetailScreen(id: String, ids: List<String>, foreground: Boolean) {
@@ -612,6 +639,12 @@ private fun RecoveryLibrary(
                 onNewTopic = { newTopicError = null; newTopicOpen = true },
                 onTopicSettings = { topicDesignOpen = true },
                 topicLabels = topicLabels,
+                onClearContext = if (favoritesOnly) ({ favoritesOnly = false }) else null,
+                pendingImports = pendingImports,
+                onOpenImports = {
+                    openImportQueue = true
+                    management = LibraryManagement.Imports
+                },
                 onChooseTopicLabel = { name, label ->
                     val default = if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name
                     topicLabels = if (label.isBlank() || label == default) topicLabels - name else topicLabels + (name to label)
@@ -646,7 +679,7 @@ private fun RecoveryLibrary(
         moveCollectionParent != null || coverActions != null || coverEditor != null || message != null
     val settingsSwipeEnabled = !drawerVisible && !loading && selected == null && aiMaterialId == null &&
         !reelsOpen && management == null && !overlayOpen &&
-        (inCatalog || (nav == "Коллекции" && collection == null))
+        (inCatalog || (nav == RecoveryDestination.Collections && collection == null))
     RecoveryTheme {
         ModalNavigationDrawer(drawerState = drawerState, gesturesEnabled = drawerState.isOpen, drawerContent = {
             LibrarySettingsDrawer(drawerState, project, profiles, onClose = { leaveSettings() },
@@ -659,7 +692,9 @@ private fun RecoveryLibrary(
                 onSources = { leaveSettings { sourceAppearanceOpen = true } },
                 onTopicDesign = { leaveSettings { topicDesignOpen = true } },
                 onAi = { leaveSettings { aiConnectionsOpen = true } },
-                onHistory = { leaveSettings { management = LibraryManagement.Imports } },
+                onProcessing = { leaveSettings { processingOpen = true } },
+                onRecognition = { leaveSettings { recognitionOpen = true } },
+                onHistory = { leaveSettings { openImportQueue = false; management = LibraryManagement.Imports } },
                 onBackup = { leaveSettings { showBackup = true } },
                 onTrash = { leaveSettings { management = LibraryManagement.Trash } },
             )
@@ -670,11 +705,11 @@ private fun RecoveryLibrary(
                 WindowInsets.systemGestures.getLeft(density, layoutDirection), ::openSettings)),
             contentWindowInsets=WindowInsets(0,0,0,0),containerColor=HubPalette.Background,snackbarHost={SnackbarHost(snackbar)},bottomBar={if(selected==null && !reelsOpen && aiMaterialId == null && management == null) {
             Box(Modifier.onSizeChanged { catalogBottomPadding = with(density) { it.height.toDp() } }) {
-                RecoveryBottomBar(nav) { label ->
-                    when (label) {
-                        "Добавить" -> addOpen = true
-                        "Поиск" -> openSearch()
-                        else -> nav = label
+                RecoveryBottomBar(nav) { destination ->
+                    when (destination) {
+                        RecoveryDestination.Add -> addOpen = true
+                        RecoveryDestination.Search -> openSearch()
+                        else -> navLabel = destination.label
                     }
                 }
             }
@@ -727,7 +762,7 @@ private fun RecoveryLibrary(
                             }
                         } else if (foreground) Box(Modifier.fillMaxSize().screenEntrance(
                             if (loading) "loading" else if (aiMaterialId != null) "ai-material"
-                            else if (selected != null) "detail" else management?.name ?: nav)) {
+                            else if (selected != null) "detail" else management?.name ?: nav.label)) {
                             if(loading)Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator();Spacer(Modifier.height(12.dp));Text("Восстановление локальной библиотеки…",fontSize=14.sp)}
                             else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
                                 RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openAiMaterial)
@@ -767,7 +802,8 @@ private fun RecoveryLibrary(
                                 }
                             } else if (management == LibraryManagement.Imports) {
                                 stateHolder.SaveableStateProvider("import-queue") {
-                                    DownloadHistoryScreen(all, store, onBack = { management = null }, onOpen = { id ->
+                                    DownloadHistoryScreen(all, store, onBack = { management = null; openImportQueue = false },
+                                        openQueueInitially = openImportQueue, onOpen = { id ->
                                         detailIds = listOf(id)
                                         initialCollectionAttachment = null
                                         initialFullscreenPosition = null
@@ -823,13 +859,13 @@ private fun RecoveryLibrary(
                                     onCreateChild = { startCollection(collection) }, onCollectionActions = { coverActions = it },
                                     onAnalyze = { analysisIncludesChildren = !collectionFolders; collectionAnalysis = collection })
                             } else when(nav) {
-                                "Коллекции" -> stateHolder.SaveableStateProvider("collection-board") {
+                                RecoveryDestination.Collections -> stateHolder.SaveableStateProvider("collection-board") {
                                     CollectionBoard(collectionChildren[null].orEmpty(), all.count { it.favorite }, store,
-                                        onFavorite = { resetCatalog(); favoritesOnly = true; nav = "Библиотека" },
+                                        onFavorite = { resetCatalog(); favoritesOnly = true; navLabel = RecoveryDestination.Library.label },
                                         onOpen = ::openCollection, onCreate = { startCollection() }, onEdit = { coverActions = it },
                                         materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings)
                                 }
-                                "AI" -> stateHolder.SaveableStateProvider("ai-center") {
+                                RecoveryDestination.Assistant -> stateHolder.SaveableStateProvider("ai-center") {
                                     RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openAiMaterial)
                                 }
                                 else -> CatalogScreen()
@@ -860,6 +896,48 @@ private fun RecoveryLibrary(
                 sourceDisplayMode = it
             })
         if (aiConnectionsOpen) RecoveryAiSettingsSheet(aiChatSession) { aiConnectionsOpen = false }
+        // The system permission can change while the app is in the background.
+        LaunchedEffect(processingOpen) {
+            if (processingOpen) notificationsAllowed = notificationManager?.areNotificationsEnabled() == true
+        }
+        if (processingOpen) BackgroundProcessingSheet(
+            notifyOnImport = notifyOnImport,
+            unmeteredOnly = unmeteredOnly,
+            notificationsAllowed = notificationsAllowed,
+            pendingImports = pendingImports,
+            onNotifyChange = { enabled ->
+                notifyOnImport = enabled
+                processing.notifyOnImport = enabled
+                if (enabled && !notificationsAllowed) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermission.launch("android.permission.POST_NOTIFICATIONS")
+                    } else {
+                        openSystemNotificationSettings()
+                    }
+                }
+            },
+            onUnmeteredChange = { enabled ->
+                unmeteredOnly = enabled
+                processing.unmeteredOnly = enabled
+            },
+            onRequestNotifications = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermission.launch("android.permission.POST_NOTIFICATIONS")
+                } else {
+                    openSystemNotificationSettings()
+                }
+            },
+            onOpenSystemNotifications = ::openSystemNotificationSettings,
+            onClose = { processingOpen = false },
+        )
+        if (recognitionOpen) RecognitionSettingsSheet(
+            mode = ocrMode,
+            onModeChange = { chosen ->
+                ocrMode = chosen
+                processing.ocrMode = chosen
+            },
+            onClose = { recognitionOpen = false },
+        )
         if (showBackup) PostActionSheet("Резервная копия и перенос", { showBackup = false }) {
             Text("Текущий проект · ${project.name}", color = HubPalette.Muted)
             Text("В ZIP войдут материалы, файлы, коллекции, заметки и корзина этого профиля. Ключи ИИ не включены. Архив без пароля, храните его в защищённом месте.", color = HubPalette.Muted)
@@ -944,7 +1022,7 @@ private fun RecoveryLibrary(
                     materialFilters = materialFilters.copy(sort = savedSort)
                     query = value
                     searchOpen = false
-                    nav = "Библиотека"
+                    navLabel = RecoveryDestination.Library.label
                 },
                 onOpen = { entry, hits ->
                     searchOpen = false
@@ -1023,7 +1101,7 @@ private fun RecoveryLibrary(
                 if (destination == SaveDestination.Collections) openCollection(null)
                 else {
                     resetCatalog()
-                    nav = "Библиотека"
+                    navLabel = RecoveryDestination.Library.label
                     saveRevision++
                 }
                 searchOpen = false
@@ -1118,7 +1196,7 @@ private fun RecoveryLibrary(
                                 val id = withContext(Dispatchers.IO) { store.savePhotoCarousel(photos, title, saveTopic, saveSection) }
                                 buildingCarousel = false
                                 resetCatalog()
-                                nav = "Библиотека"
+                                navLabel = RecoveryDestination.Library.label
                                 topic = saveTopic
                                 materialFilters = materialFilters.copy(section = saveSection)
                                 val ids = store.entries.value.filter { !it.collectionOnly &&
@@ -1320,7 +1398,10 @@ internal fun sharedPayloadText(intent: Intent?): String {
     var collectionIds by rememberSaveable(initialCollection, share) { mutableStateOf(listOfNotNull(initialCollection)) }
     var collectionName by rememberSaveable(share) { mutableStateOf("") }
     var newCollection by rememberSaveable(share) { mutableStateOf(false) }
-    var rail by rememberSaveable(share) { mutableStateOf<String?>(null) }
+    var railRoute by rememberSaveable(share) { mutableStateOf<String?>(null) }
+    // The rail outlives the process, so it is stored as the route of its
+    // section; the sheet itself works with the typed section.
+    val rail = remember(railRoute) { OrganizationSection.ofRoute(railRoute) }
     var topic by rememberSaveable(share, initialTopic) { mutableStateOf(initialTopic) }
     var tags by rememberSaveable(share) { mutableStateOf(emptyList<String>()) }
     var newTag by rememberSaveable(share) { mutableStateOf(false) }
@@ -1401,7 +1482,7 @@ internal fun sharedPayloadText(intent: Intent?): String {
             Text("Сохранить в", fontWeight = FontWeight.SemiBold)
             SaveDestinationSelector(destination, !saving) { choice ->
                 destination = choice
-                if (choice == SaveDestination.Topics && rail == "collection") rail = null
+                if (choice == SaveDestination.Topics && rail == OrganizationSection.Collection) railRoute = null
             }
             val destinations = collections.filter { it.settings.rule == null }
             val byId = collections.associateBy(LibraryCollection::id)
@@ -1415,14 +1496,14 @@ internal fun sharedPayloadText(intent: Intent?): String {
                 else -> "Выбрано коллекций · $targetCount"
             }
             val automatic = draftTopic?.let { "Автоматически · $it" } ?: "Автоматически"
-            fun toggle(section: String) { rail = section.takeUnless { rail == it } }
+            fun toggle(section: OrganizationSection) { railRoute = if (rail == section) null else section.route }
             val inheritedSection = initialSection.takeIf { topic == initialTopic }
             val topicSummary = listOfNotNull(topic, inheritedSection).joinToString(" · ").ifBlank { automatic }
-            OrganizationRail("folder", "Выбрать тему", topicSummary, rail == "topic", !saving, { toggle("topic") }) {
+            OrganizationRail("folder", "Выбрать тему", topicSummary, rail == OrganizationSection.Topic, !saving, { toggle(OrganizationSection.Topic) }) {
                 TopicChoices(availableTopics, topic, !saving) { topic = it }
             }
             if (destination == SaveDestination.Collections) {
-                OrganizationRail("folder", "Выбрать коллекцию", targetLabel, rail == "collection", !saving, { toggle("collection") }) {
+                OrganizationRail("folder", "Выбрать коллекцию", targetLabel, rail == OrganizationSection.Collection, !saving, { toggle(OrganizationSection.Collection) }) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth().testTag("organization-collections")) {
                         item { CompactChip("Новая коллекция", newCollection) { if (!saving) newCollection = !newCollection } }
@@ -1440,7 +1521,7 @@ internal fun sharedPayloadText(intent: Intent?): String {
                         Modifier.fillMaxWidth(), label = { Text("Название коллекции") }, singleLine = true, enabled = !saving)
                 }
             }
-            OrganizationRail("tag", "Выбрать тег", tags.joinToString(", ").ifBlank { "Автоматически" }, rail == "tags", !saving, { toggle("tags") }) {
+            OrganizationRail("tag", "Выбрать тег", tags.joinToString(", ").ifBlank { "Автоматически" }, rail == OrganizationSection.Tags, !saving, { toggle(OrganizationSection.Tags) }) {
                 val options = remember(tags, availableTags) { alphabeticalTags(tags + availableTags) }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxWidth().testTag("organization-tags")) {

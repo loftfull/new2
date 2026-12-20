@@ -15,7 +15,8 @@ promoted in the second media handoff.
 | search | `search-media-slices.json` | 3 |
 | material-detail | `material-detail-media-slices.json` | 3 |
 
-All 21 PNGs are persisted under `app/src/main/res/drawable-nodpi/` and locked in
+All 21 PNGs are persisted under `app/src/main/res/drawable-nodpi/` and
+`app/src/harness/res/drawable-nodpi/` and locked in
 `media-binary-integrity.json` by byte length, SHA-256 and Git blob SHA-1.
 
 ## Measurement rule

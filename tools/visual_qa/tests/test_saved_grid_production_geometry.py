@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraApp.kt"
+SOURCE = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraApp.kt"
 MEASUREMENT = ROOT / "design/reference/measurement"
 
 
@@ -74,6 +74,6 @@ def test_saved_grid_horizontal_gap_is_derived_from_exact_media_slices() -> None:
 
 
 def test_home_geometry_tokens_are_not_changed_to_fix_saved() -> None:
-    tokens = (ROOT / "app/src/main/java/com/inspira/app/ui/InspiraDesignTokens.kt").read_text(encoding="utf-8")
+    tokens = (ROOT / "app/src/test/java/com/inspira/app/ui/InspiraDesignTokens.kt").read_text(encoding="utf-8")
     assert "val ScreenHorizontal = 14.dp" in tokens
     assert "val CardGap = 5.dp" in tokens

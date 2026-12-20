@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@expo-google-fonts/roboto": "^0.4.3",
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}

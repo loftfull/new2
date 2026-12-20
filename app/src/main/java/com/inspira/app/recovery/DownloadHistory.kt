@@ -31,11 +31,11 @@ internal data class DownloadEvent(
 
 internal data class DownloadHistoryRow(val entry: LibraryEntry, val event: DownloadEvent)
 
-private fun downloadOutcome(state: String): DownloadOutcome? = when (state) {
-    "READY" -> DownloadOutcome.Ready
-    "PARTIAL" -> DownloadOutcome.Partial
-    "ERROR", "FAILED" -> DownloadOutcome.Failed
-    "CANCELLED" -> DownloadOutcome.Cancelled
+private fun downloadOutcome(state: ImportState?): DownloadOutcome? = when (state) {
+    ImportState.Ready -> DownloadOutcome.Ready
+    ImportState.Partial -> DownloadOutcome.Partial
+    ImportState.Error, ImportState.Failed -> DownloadOutcome.Failed
+    ImportState.Cancelled -> DownloadOutcome.Cancelled
     else -> null
 }
 
@@ -77,8 +77,8 @@ internal fun mergeDownloadHistory(target: JSONObject, incoming: JSONObject): Boo
 
 internal fun recordDownloadOutcome(previous: LibraryEntry, record: JSONObject, store: LibraryStore) {
     val entry = LibraryEntry(record)
-    val outcome = downloadOutcome(entry.state) ?: return
-    if (entry.url.isBlank() || entry.collectionOnly || (previous.state == entry.state && previous.importRevision == entry.importRevision)) return
+    val outcome = downloadOutcome(entry.importState) ?: return
+    if (entry.url.isBlank() || entry.collectionOnly || (previous.importState == entry.importState && previous.importRevision == entry.importRevision)) return
     val existing = storedDownloadEvents(record)
     val event = DownloadEvent(UUID.randomUUID().toString(), System.currentTimeMillis(), entry.importRevision, outcome,
         entry.downloadContents(store))
@@ -93,7 +93,7 @@ internal fun downloadHistoryRows(entries: List<LibraryEntry>, store: LibraryStor
     .flatMap { entry ->
         val stored = storedDownloadEvents(entry.json)
         if (stored.isNotEmpty()) stored.asSequence().map { DownloadHistoryRow(entry, it) }
-        else downloadOutcome(entry.state)?.let { outcome ->
+        else downloadOutcome(entry.importState)?.let { outcome ->
             val fetched = entry.web?.optLong("fetchedAt") ?: 0
             sequenceOf(DownloadHistoryRow(entry, DownloadEvent("legacy", maxOf(entry.savedAt, fetched),
                 entry.importRevision, outcome, entry.downloadContents(store))))

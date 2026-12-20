@@ -2,9 +2,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SEARCH = ROOT / "app/src/main/java/com/inspira/app/ui/ProductSearchScreenContent.kt"
-CANONICAL = ROOT / "app/src/main/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
-TOKENS = ROOT / "app/src/main/java/com/inspira/app/ui/InspiraDesignTokens.kt"
+SEARCH = ROOT / "app/src/test/java/com/inspira/app/ui/ProductSearchScreenContent.kt"
+CANONICAL = ROOT / "app/src/test/java/com/inspira/app/ui/CanonicalPhase1RemainingScreens.kt"
+TOKENS = ROOT / "app/src/test/java/com/inspira/app/ui/InspiraDesignTokens.kt"
 
 
 def _product_material_result(source: str) -> str:

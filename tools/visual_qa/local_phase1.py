@@ -136,13 +136,21 @@ def build_stage_plan(
                 "build/visual-qa/android-media-resources.json",
             ),
         ),
-        StageSpec("android-unit-tests", (gradle, "--no-daemon", ":app:testDebugUnitTest")),
+        StageSpec("android-unit-tests", (gradle, "--no-daemon", ":app:testHarnessUnitTest")),
         StageSpec(
             "roborazzi-record",
-            (gradle, "--no-daemon", ":app:recordRoborazziDebug", "-Proborazzi.dumpUiTree=true"),
+            (gradle, "--no-daemon", ":app:recordRoborazziHarness", "-Proborazzi.dumpUiTree=true"),
         ),
         StageSpec("lint-debug", (gradle, "--no-daemon", ":app:lintDebug")),
         StageSpec("assemble-debug", (gradle, "--no-daemon", ":app:assembleDebug")),
+        StageSpec(
+            "verify-apk",
+            (
+                py,
+                "tools/verify_recovery_apk.py",
+                "app/build/outputs/apk/debug/app-debug.apk",
+            ),
+        ),
     )
 
 

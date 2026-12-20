@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -46,19 +47,22 @@ class RecoveryDesign042Test {
         }
     }
 
-    @Test fun narrowNavigationKeepsAllFiveVisibleLabelsAt200Percent() {
-        var selected: String? = null
+    @Test fun narrowNavigationKeepsEveryLabelReadableAt200Percent() {
+        var selected: RecoveryDestination? = null
         compose.setContent {
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
                 RecoveryTheme {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                        RecoveryBottomBar("Библиотека") { selected = it }
+                        RecoveryBottomBar(RecoveryDestination.Library) { selected = it }
                     }
                 }
             }
         }
-        listOf("Библиотека", "Коллекции", "Добавить", "Поиск", "AI").forEach { title ->
+        // Four items carry a visible label; the primary button is an icon
+        // and announces itself through its description.
+        RecoveryDestination.entries.filter { it != RecoveryDestination.Add }.forEach { destination ->
+            val title = destination.label
             compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed()
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get ->
                     val results = mutableListOf<TextLayoutResult>()
@@ -70,8 +74,10 @@ class RecoveryDesign042Test {
                     assertEquals(title, title.length, layout.getLineEnd(lastLine, visibleEnd = true))
                 }
         }
-        compose.onNodeWithText("Коллекции").performClick()
-        compose.runOnIdle { assertEquals("Коллекции", selected) }
+        compose.onNodeWithContentDescription(RecoveryDestination.Add.label, useUnmergedTree = true)
+            .assertIsDisplayed()
+        compose.onNodeWithText(RecoveryDestination.Collections.label).performClick()
+        compose.runOnIdle { assertEquals(RecoveryDestination.Collections, selected) }
     }
 
     @Test fun unavailableReelOffersRecoveryAndDisablesRetryDuringImport() {

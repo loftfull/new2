@@ -68,6 +68,7 @@ def test_stage_plan_matches_ci_order_and_never_installs_dependencies() -> None:
         "roborazzi-record",
         "lint-debug",
         "assemble-debug",
+        "verify-apk",
     ]
     assert stages[0].argv == (
         "PY",
@@ -78,15 +79,22 @@ def test_stage_plan_matches_ci_order_and_never_installs_dependencies() -> None:
     )
     assert stages[1].argv[:4] == ("PY", "-m", "tools.visual_qa.verify_canonical_checkout", "--repo-root")
     assert stages[2].argv[:3] == ("PY", "-m", "tools.visual_qa.verify_android_media_resources")
-    assert stages[3].argv == ("gradlew.bat", "--no-daemon", ":app:testDebugUnitTest")
+    assert stages[3].argv == ("gradlew.bat", "--no-daemon", ":app:testHarnessUnitTest")
     assert stages[4].argv == (
         "gradlew.bat",
         "--no-daemon",
-        ":app:recordRoborazziDebug",
+        ":app:recordRoborazziHarness",
         "-Proborazzi.dumpUiTree=true",
     )
     assert stages[5].argv == ("gradlew.bat", "--no-daemon", ":app:lintDebug")
     assert stages[6].argv == ("gradlew.bat", "--no-daemon", ":app:assembleDebug")
+    # The APK is checked the same way as in CI: the product media is in it,
+    # the reference media of the harness is not.
+    assert stages[7].argv == (
+        "PY",
+        "tools/verify_recovery_apk.py",
+        "app/build/outputs/apk/debug/app-debug.apk",
+    )
     rendered = " ".join(token for stage in stages for token in stage.argv)
     assert "pip install" not in rendered
     assert "sdkmanager" not in rendered
@@ -195,7 +203,7 @@ def test_local_runner_continues_after_failed_stage_and_failure_cannot_be_hidden(
         calls.append(list(argv))
         if list(argv[:4]) == ["PY", "-m", "pytest", "tools/visual_qa/tests"]:
             return _completed(1, stderr="unit fail")
-        if ":app:recordRoborazziDebug" in argv:
+        if ":app:recordRoborazziHarness" in argv:
             for spec in protected_screen_specs():
                 for relative in (
                     spec.reference,
