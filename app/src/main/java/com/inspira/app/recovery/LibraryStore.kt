@@ -73,7 +73,8 @@ internal fun instagramPostIdentity(url: String): Pair<String, String>? {
 internal fun sourceName(url: String): String {
     val h = runCatching { URI(url).host.orEmpty().lowercase().removePrefix("www.") }.getOrDefault("")
     fun domain(d: String) = h == d || h.endsWith(".$d")
-    return when { domain("instagram.com") -> "Instagram"; domain("youtube.com") || domain("youtu.be") -> "YouTube"
+    return when { domain("instagram.com") -> "Instagram"; domain("youtube.com") || domain("youtu.be") ||
+        domain("youtube-nocookie.com") -> "YouTube"
         domain("t.me") || domain("telegram.me") || domain("telegram.org") -> "Telegram"
         xHost(h) -> "X"; domain("vc.ru") -> "VC"; h.isBlank() -> "Файлы"; else -> "Internet" }
 }

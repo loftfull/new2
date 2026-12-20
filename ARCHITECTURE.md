@@ -113,6 +113,18 @@ The rail of the sheet of saving is typed the same way: `OrganizationSection`
 names the three sections - theme, collection, tag - and the sheet stores
 the route of the section it has open.
 
+## The routing of a link
+The rules that decide what the application makes of a link - which source
+it is, which publication, which address it will fetch - live in
+`canonicalUrl`, `instagramPostIdentity`, `youtubeVideoId` and `sourceName`.
+
+They are tested against thirty real links from Instagram and YouTube.
+The rules are not rewritten for the test: they are lifted out of the
+production sources, compiled and executed, so the test says what the
+application does rather than what a description of the application says.
+The same thirty links are written into a test of the production module,
+which runs on the machine that has the Android toolchain.
+
 ## The states of the import
 The state of a material is stored in the database as a string, so it was
 spelled out wherever it was compared: "READY", "PARTIAL", "QUEUED",

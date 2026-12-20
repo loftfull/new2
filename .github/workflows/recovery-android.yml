@@ -76,6 +76,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Install the Kotlin compiler of the link trial
+        run: npm install --no-save --prefix "$RUNNER_TEMP/kotlin" kotlin-compiler
+      - name: Trial the routing of thirty live links
+        run: >
+          KOTLIN_COMPILER_JAR="$RUNNER_TEMP/kotlin/node_modules/kotlin-compiler/lib/kotlin-compiler.jar"
+          python3 tools/trials/run_trials.py
       - uses: android-actions/setup-android@v3
       - name: Install Android SDK
         run: sdkmanager "platforms;android-37" "build-tools;37.0.0"

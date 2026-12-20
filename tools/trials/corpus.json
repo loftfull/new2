@@ -1,0 +1,410 @@
+{
+  "description": "Тридцать живых ссылок Instagram и YouTube для испытания маршрутизации.",
+  "links": [
+    {
+      "key": "ig-01",
+      "url": "https://www.instagram.com/p/CUbHfhpswxt/",
+      "platform": "Instagram",
+      "shape": "публикация, обычная ссылка",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/CUbHfhpswxt/",
+        "media": "5 slides"
+      },
+      "capture": "CUbHfhpswxt"
+    },
+    {
+      "key": "ig-02",
+      "url": "https://www.instagram.com/p/DgqSvVqn29N",
+      "platform": "Instagram",
+      "shape": "публикация без завершающего слэша",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/DgqSvVqn29N/",
+        "media": "7 slides"
+      },
+      "capture": "DgqSvVqn29N"
+    },
+    {
+      "key": "ig-03",
+      "url": "https://www.instagram.com/p/DhGd-I6Dw11/",
+      "platform": "Instagram",
+      "shape": "публикация, обычная ссылка",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/DhGd-I6Dw11/",
+        "media": "2 slides"
+      },
+      "capture": "DhGd-I6Dw11"
+    },
+    {
+      "key": "ig-04",
+      "url": "https://www.instagram.com/p/DhDfBOmjwUS/",
+      "platform": "Instagram",
+      "shape": "публикация, обычная ссылка",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/DhDfBOmjwUS/",
+        "media": "2 slides"
+      },
+      "capture": "DhDfBOmjwUS"
+    },
+    {
+      "key": "ig-05",
+      "url": "https://www.instagram.com/p/Df8Tj7uNwUe/",
+      "platform": "Instagram",
+      "shape": "публикация, под которой лежит ролик",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/Df8Tj7uNwUe/",
+        "media": "reel"
+      },
+      "capture": "Df8Tj7uNwUe"
+    },
+    {
+      "key": "ig-06",
+      "url": "https://www.instagram.com/p/Df4ywsum3SV/",
+      "platform": "Instagram",
+      "shape": "публикация, обычная ссылка",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/Df4ywsum3SV/",
+        "media": "20 slides"
+      },
+      "capture": "Df4ywsum3SV"
+    },
+    {
+      "key": "ig-07",
+      "url": "https://www.instagram.com/reel/DeTUk4sDSp-/",
+      "platform": "Instagram",
+      "shape": "ролик",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "reel",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/reel/DeTUk4sDSp-/",
+        "media": "reel"
+      },
+      "capture": "DeTUk4sDSp-"
+    },
+    {
+      "key": "ig-08",
+      "url": "https://www.instagram.com/reel/DcBx_I1iHZW/",
+      "platform": "Instagram",
+      "shape": "ролик",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "reel",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/reel/DcBx_I1iHZW/",
+        "media": "reel"
+      },
+      "capture": "DcBx_I1iHZW"
+    },
+    {
+      "key": "ig-09",
+      "url": "https://www.instagram.com/reel/DdcI4o0Prsz/",
+      "platform": "Instagram",
+      "shape": "ролик",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "reel",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/reel/DdcI4o0Prsz/",
+        "media": "reel"
+      },
+      "capture": "DdcI4o0Prsz"
+    },
+    {
+      "key": "ig-10",
+      "url": "https://instagram.com/p/Dg745GERLp5",
+      "platform": "Instagram",
+      "shape": "публикация без www",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/Dg745GERLp5/",
+        "media": "reel"
+      },
+      "capture": "Dg745GERLp5"
+    },
+    {
+      "key": "ig-11",
+      "url": "https://m.instagram.com/p/DhBKaFJpZRz/",
+      "platform": "Instagram",
+      "shape": "мобильный хост",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/DhBKaFJpZRz/",
+        "media": "photo"
+      },
+      "capture": "DhBKaFJpZRz"
+    },
+    {
+      "key": "ig-12",
+      "url": "https://www.instagram.com/p/DgqSvVqn29N/?utm_source=ig_web_copy_link",
+      "platform": "Instagram",
+      "shape": "публикация со служебной меткой",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/DgqSvVqn29N/",
+        "media": "7 slides"
+      },
+      "capture": "DgqSvVqn29N"
+    },
+    {
+      "key": "ig-13",
+      "url": "https://www.instagram.com/reels/Dg745GERLp5",
+      "platform": "Instagram",
+      "shape": "адрес раздела reels",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "reel",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/reel/Dg745GERLp5/",
+        "media": "reel"
+      },
+      "capture": "Dg745GERLp5"
+    },
+    {
+      "key": "ig-14",
+      "url": "https://www.instagram.com/p/Dg0iHhQK_Q9/",
+      "platform": "Instagram",
+      "shape": "публикация, под которой лежит ролик",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/Dg0iHhQK_Q9/",
+        "media": "reel"
+      },
+      "capture": "Dg0iHhQK_Q9"
+    },
+    {
+      "key": "ig-15",
+      "url": "https://www.instagram.com/p/Dgxk4mokeIg/",
+      "platform": "Instagram",
+      "shape": "публикация, обычная ссылка",
+      "expect": {
+        "source": "Instagram",
+        "instagramRoute": "p",
+        "isYouTube": false,
+        "canonical": "https://www.instagram.com/p/Dgxk4mokeIg/",
+        "media": "3 slides"
+      },
+      "capture": "Dgxk4mokeIg"
+    },
+    {
+      "key": "yt-01",
+      "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "platform": "YouTube",
+      "shape": "обычная ссылка",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "dQw4w9WgXcQ",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "dQw4w9WgXcQ"
+    },
+    {
+      "key": "yt-02",
+      "url": "https://youtu.be/dQw4w9WgXcQ",
+      "platform": "YouTube",
+      "shape": "короткая ссылка",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "dQw4w9WgXcQ",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "dQw4w9WgXcQ"
+    },
+    {
+      "key": "yt-03",
+      "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+      "platform": "YouTube",
+      "shape": "ссылка с местом во времени",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "dQw4w9WgXcQ",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "dQw4w9WgXcQ"
+    },
+    {
+      "key": "yt-04",
+      "url": "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+      "platform": "YouTube",
+      "shape": "мобильный хост",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "dQw4w9WgXcQ",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "dQw4w9WgXcQ"
+    },
+    {
+      "key": "yt-05",
+      "url": "https://www.youtube.com/embed/dQw4w9WgXcQ",
+      "platform": "YouTube",
+      "shape": "адрес встраивания",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "dQw4w9WgXcQ",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "dQw4w9WgXcQ"
+    },
+    {
+      "key": "yt-06",
+      "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+      "platform": "YouTube",
+      "shape": "обычная ссылка",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "jNQXAC9IVRw",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "jNQXAC9IVRw"
+    },
+    {
+      "key": "yt-07",
+      "url": "https://youtu.be/jNQXAC9IVRw",
+      "platform": "YouTube",
+      "shape": "короткая ссылка",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "jNQXAC9IVRw",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "jNQXAC9IVRw"
+    },
+    {
+      "key": "yt-08",
+      "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PLbpi6ZahtOH6Blw3RGYpWkSByi_T7Rygb",
+      "platform": "YouTube",
+      "shape": "ссылка с плейлистом",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "jNQXAC9IVRw",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "jNQXAC9IVRw"
+    },
+    {
+      "key": "yt-09",
+      "url": "https://www.youtube.com/shorts/aqz-KE-bpKQ",
+      "platform": "YouTube",
+      "shape": "короткое видео",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "aqz-KE-bpKQ",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "aqz-KE-bpKQ"
+    },
+    {
+      "key": "yt-10",
+      "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+      "platform": "YouTube",
+      "shape": "обычная ссылка",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "aqz-KE-bpKQ",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "aqz-KE-bpKQ"
+    },
+    {
+      "key": "yt-11",
+      "url": "https://youtu.be/aqz-KE-bpKQ",
+      "platform": "YouTube",
+      "shape": "короткая ссылка",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "aqz-KE-bpKQ",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "aqz-KE-bpKQ"
+    },
+    {
+      "key": "yt-12",
+      "url": "https://www.youtube-nocookie.com/embed/kJQP7kiw5Fk",
+      "platform": "YouTube",
+      "shape": "адрес встраивания без cookie",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "kJQP7kiw5Fk",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "kJQP7kiw5Fk"
+    },
+    {
+      "key": "yt-13",
+      "url": "https://www.youtube.com/live/kJQP7kiw5Fk",
+      "platform": "YouTube",
+      "shape": "адрес прямого эфира",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "kJQP7kiw5Fk",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "kJQP7kiw5Fk"
+    },
+    {
+      "key": "yt-14",
+      "url": "https://www.youtube.com/watch?v=kJQP7kiw5Fk",
+      "platform": "YouTube",
+      "shape": "обычная ссылка",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "kJQP7kiw5Fk",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "kJQP7kiw5Fk"
+    },
+    {
+      "key": "yt-15",
+      "url": "https://www.youtube.com/shorts/kJQP7kiw5Fk",
+      "platform": "YouTube",
+      "shape": "короткое видео",
+      "expect": {
+        "source": "YouTube",
+        "youtubeId": "kJQP7kiw5Fk",
+        "isInstagram": false,
+        "media": "video"
+      },
+      "capture": "kJQP7kiw5Fk"
+    }
+  ]
+}

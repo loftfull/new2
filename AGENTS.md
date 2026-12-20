@@ -86,6 +86,14 @@ on its own - `tools/visual_qa/tests/test_recovery_navigation_contract.py`
 pins both. The rail of the sheet of saving follows the same rule:
 `OrganizationSection` names its three sections.
 
+## Link trial contract
+Thirty real links from Instagram and YouTube are the corpus of the link
+trial. The rules of the routing are lifted out of the production sources,
+compiled and executed - they are never mirrored - and the same corpus is
+written into a test of the production module.
+`tools/visual_qa/tests/test_link_trial_contract.py` keeps the corpus,
+the live observations and the two halves of the trial together.
+
 ## Import state contract
 `ImportState` names the seven states of the import pipeline. The stored
 values did not change, so an archive of any age keeps its state; a
