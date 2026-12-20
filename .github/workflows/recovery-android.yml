@@ -47,17 +47,34 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # The repository-only Python gate runs before the Android bootstrap so an
-      # SDK/JDK provisioning failure cannot erase otherwise independent evidence.
+      # The Python and the JDK of the runner are prepared before the gate, so
+      # that the gate runs in the same environment as the rest of the job.
+      # The Android bootstrap comes after the gate, so that a failure of the
+      # SDK provisioning cannot erase otherwise independent evidence.
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: tools/visual_qa/requirements.txt
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
       - name: Install visual QA dependencies
         run: python -m pip install -r tools/visual_qa/requirements.txt
       - name: Visual QA and production-reachability tests
-        run: python -m pytest tools/visual_qa/tests -q
+        run: |
+          set -o pipefail
+          mkdir -p build/visual-qa
+          python -m pytest tools/visual_qa/tests -q 2>&1 \
+            | tee build/visual-qa/pytest-output.txt || {
+              # The log of a failed step is only readable in the Actions web
+              # UI. The failure is copied into the annotations of the check so
+              # that it can be read from the API of the pull request.
+              python3 tools/ci/annotate_pytest_failure.py \
+                build/visual-qa/pytest-output.txt
+              exit 1
+            }
       - name: Record production reachability evidence
         run: >
           python -m tools.visual_qa.production_reachability
@@ -79,10 +96,6 @@ jobs:
           --repo-root .
           --evidence build/visual-qa/kt-symbols.json
 
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
       - name: Install the Kotlin compiler of the link trial
         run: npm install --no-save --prefix "$RUNNER_TEMP/kotlin" kotlin-compiler
       - name: Trial the routing of thirty live links
@@ -150,3 +163,4 @@ jobs:
             build/visual-qa/app-capability-audit.json
             build/visual-qa/resource-classification.json
             build/visual-qa/kt-symbols.json
+            build/visual-qa/pytest-output.txt
