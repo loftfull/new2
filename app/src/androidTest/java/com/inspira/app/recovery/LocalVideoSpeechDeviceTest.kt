@@ -1,5 +1,7 @@
 package com.inspira.app.recovery
 
+import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -11,6 +13,57 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class LocalVideoSpeechDeviceTest {
+    @Test fun importsPublicImageWithoutChangingBytesAndRecognizesText() = runBlocking {
+        val fixture = InstrumentationRegistry.getArguments().getString("ocr_image_fixture")
+        assumeTrue("Requires the local image fixture", fixture != null)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.cacheDir, "ai-camera").apply { mkdirs() }
+        val image = File(directory, requireNotNull(fixture))
+        assertTrue("The image fixture must exist", image.isFile)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", image)
+        LibraryStore(context).use { store ->
+            val id = importAiImages(context, store, listOf(uri), camera = false)
+            val entry = checkNotNull(store.find(id))
+            val original = checkNotNull(store.localFile(entry.content.single()))
+            assertArrayEquals(image.readBytes(), original.readBytes())
+            assertTrue("Expected recognizable text in the source image", scanLocalText(context, original).text.isNotBlank())
+        }
+    }
+
+    @Test fun combinesRecognizedTextAndSpeechFromOneLocalVideo() = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        val fixture = args.getString("combined_video_fixture")
+        assumeTrue("Requires the local combined video fixture", fixture != null)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.cacheDir, requireNotNull(fixture))
+        assertTrue("The video fixture must exist", file.isFile)
+        val language = LocalSpeechLanguage.English
+        assertTrue("Install the English speech model first", localSpeechModelInstalled(context, language))
+        val evidence = inspectLocalAiVideo(context, file, checkNotNull(readAiVideoDuration(file)), language)
+        assertNull(evidence.speechIssue, evidence.speechIssue)
+        assertNull(evidence.frameIssue, evidence.frameIssue)
+        assertTrue("Expected timestamped speech", evidence.transcript?.cues.orEmpty().any { it.startMs != null })
+        assertTrue("Expected text in video frames", evidence.frames?.frames.orEmpty().isNotEmpty())
+        LibraryStore(context).use { store ->
+            val attachments = readSharedAttachments(context, store, listOf(Uri.fromFile(file)), mimeHint = "video/mp4")
+            val video = attachments.getJSONObject(0)
+            val attachmentId = video.text("id")
+            val id = store.saveSharedContent("Контрольное видео", attachments)
+            val material = checkNotNull(store.find(id))
+            val result = aiVideoEvidenceResult(material, video, evidence)
+            assertEquals("Локальный анализ · речь и кадры", result.engine)
+            assertEquals(attachmentId, result.sources.single().attachmentId)
+            assertTrue(result.text.contains("### Речь ·"))
+            assertTrue(result.text.contains("### Кадр ·"))
+            val noteId = store.saveAiCenterResult(result, result.text)
+            val saved = checkNotNull(store.find(noteId))
+            val reference = saved.aiCenterReferences().single()
+            assertEquals(id, reference.text("materialId"))
+            assertEquals(attachmentId, reference.text("attachmentId"))
+            assertEquals(id, resolveAiCenterReference(reference, listOf(material)))
+        }
+    }
+
     @Test fun decodesSavedVideoAndRecognizesSpeechWithInstalledEnglishModel() = runBlocking {
         val registry = InstrumentationRegistry.getInstrumentation()
         val fixture = InstrumentationRegistry.getArguments().getString("speech_fixture")
