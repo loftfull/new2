@@ -21,13 +21,14 @@ class LocalVideoSpeechDeviceTest {
         val image = File(directory, requireNotNull(fixture))
         assertTrue("The image fixture must exist", image.isFile)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", image)
-        LibraryStore(context).use { store ->
+        val store = LibraryStore(context)
+        try {
             val id = importAiImages(context, store, listOf(uri), camera = false)
             val entry = checkNotNull(store.find(id))
             val original = checkNotNull(store.localFile(entry.content.single()))
             assertArrayEquals(image.readBytes(), original.readBytes())
             assertTrue("Expected recognizable text in the source image", scanLocalText(context, original).text.isNotBlank())
-        }
+        } finally { store.close() }
     }
 
     @Test fun combinesRecognizedTextAndSpeechFromOneLocalVideo() = runBlocking {
@@ -44,7 +45,8 @@ class LocalVideoSpeechDeviceTest {
         assertNull(evidence.frameIssue, evidence.frameIssue)
         assertTrue("Expected timestamped speech", evidence.transcript?.cues.orEmpty().any { it.startMs != null })
         assertTrue("Expected text in video frames", evidence.frames?.frames.orEmpty().isNotEmpty())
-        LibraryStore(context).use { store ->
+        val store = LibraryStore(context)
+        try {
             val attachments = readSharedAttachments(context, store, listOf(Uri.fromFile(file)), mimeHint = "video/mp4")
             val video = attachments.getJSONObject(0)
             val attachmentId = video.text("id")
@@ -61,7 +63,7 @@ class LocalVideoSpeechDeviceTest {
             assertEquals(id, reference.text("materialId"))
             assertEquals(attachmentId, reference.text("attachmentId"))
             assertEquals(id, resolveAiCenterReference(reference, listOf(material)))
-        }
+        } finally { store.close() }
     }
 
     @Test fun decodesSavedVideoAndRecognizesSpeechWithInstalledEnglishModel() = runBlocking {
