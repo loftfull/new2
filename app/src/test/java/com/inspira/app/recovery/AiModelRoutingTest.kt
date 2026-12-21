@@ -172,4 +172,27 @@ class AiModelRoutingTest {
         assertFalse(route.matchesCatalog(cache, now + 86_400_000))
         assertFalse(route.matchesCatalog(cache.copy(models = listOf(first, second.copy(contextLength = 100))), now))
     }
+
+    @Test fun `connection checks survive switching providers and reject results from old configurations`() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        settings.save(config, "", false)
+        val route = AiModelRoute(config, settings.connectionRevision())
+        assertNull(settings.lastCheck(config.provider))
+        settings.recordCheck(route, AiConnectionCheckStatus.forFailure(429))
+        val limited = requireNotNull(RecoveryAiSettings(app).lastCheck(config.provider))
+        assertEquals(AiConnectionCheckStatus.Limited, limited.status)
+        assertTrue(limited.checkedAt > 0)
+        settings.save(RecoveryAiConfig(), "", false)
+        assertEquals(limited, settings.lastCheck(config.provider))
+        assertThrows(RecoveryAiServiceException::class.java) {
+            settings.recordCheck(route, AiConnectionCheckStatus.Verified)
+        }
+        settings.save(config, "", false)
+        assertEquals(limited, settings.lastCheck(config.provider))
+        settings.save(config.copy(model = first.id), "", false)
+        assertNull(settings.lastCheck(config.provider))
+        assertEquals(AiConnectionCheckStatus.Authorization, AiConnectionCheckStatus.forFailure(401))
+        assertEquals(AiConnectionCheckStatus.Unavailable, AiConnectionCheckStatus.forFailure(503))
+    }
 }

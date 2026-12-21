@@ -180,8 +180,8 @@ class AiCenterRuntimeTest {
         compose.setContent {
             RecoveryTheme { RecoveryAiSettingsSheet(rememberRecoveryAiChatSession()) {} }
         }
-        compose.onNodeWithText(current.provider.label).performClick()
-        compose.onNodeWithText("OpenRouter Free").performClick()
+        compose.onNodeWithTag("ai-connection-OpenRouter").performClick()
+        compose.onNodeWithTag("ai-settings-Models").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("моделей 1", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -239,6 +239,7 @@ class AiCenterRuntimeTest {
             }
             compose.onNodeWithText("Распознать на устройстве").assertIsNotEnabled()
             compose.onNodeWithTag("ai-center-run").assertIsEnabled().performScrollTo().performClick()
+            compose.onNodeWithTag("ai-connection-GigaChat").performClick()
             compose.onNodeWithTag("ai-provider-key").assertExists()
         }
     }
@@ -276,23 +277,25 @@ class AiCenterRuntimeTest {
     @Test fun connectionProbeRequiresApprovalAndIsDisabledForUnsavedModel() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val settings = RecoveryAiSettings(app)
-        val previous = settings.config()
-        val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "sample-model", "https://fixture.example.org/v1/chat/completions")
-        settings.save(custom, "", false)
-        try {
-            compose.setContent {
-                RecoveryTheme { RecoveryAiSettingsSheet(rememberRecoveryAiChatSession()) {} }
-            }
-            compose.onNodeWithText("Проверить подключение").performScrollTo().performClick()
-            compose.onNodeWithText("Проверить подключение?").onParent().onParent().captureRoboImage("recovery-ai-probe.png")
-            compose.onNodeWithText(AiProbeQuestion, substring = true).assertExists()
-            compose.onNodeWithText("Проверить", useUnmergedTree = false).assertIsNotEnabled()
-            compose.onNodeWithText("Отмена").performClick()
-            compose.onNodeWithText("sample-model").performTextReplacement("another-model")
-            compose.onNodeWithText("Проверить подключение").assertIsNotEnabled()
-        } finally {
-            settings.save(previous, "", false)
+        val openRouter = RecoveryAiConfig(RecoveryAiProvider.OpenRouter, "openrouter/free")
+        settings.save(openRouter, "", false)
+        val prefs = app.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE)
+        // The confirmation is cancelled before a credential can be used or a request sent.
+        check(prefs.edit().putString("binding_OpenRouter", openRouter.credentialBinding())
+            .putString("secret_OpenRouter", "unused-test-fixture").commit())
+        compose.setContent {
+            RecoveryTheme { RecoveryAiSettingsSheet(rememberRecoveryAiChatSession()) {} }
         }
+        compose.onNodeWithTag("ai-connection-OpenRouter").performClick()
+        compose.onNodeWithText("Проверить подключение").performScrollTo().performClick()
+        compose.onNodeWithText("Проверить подключение?").onParent().onParent().captureRoboImage("recovery-ai-probe.png")
+        compose.onNodeWithText(AiProbeQuestion, substring = true).assertExists()
+        compose.onNodeWithText("Отмена").performClick()
+        assertNull(settings.lastCheck(openRouter.provider))
+        compose.onNodeWithTag("ai-settings-Rules").performClick()
+        compose.onNodeWithText("Автовыбор бесплатной модели для текста").performClick()
+        compose.onNodeWithTag("ai-settings-Connections").performClick()
+        compose.onNodeWithText("Проверить подключение").performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun comparisonRequiresTwoSourcesAndAsksBeforeSending() {

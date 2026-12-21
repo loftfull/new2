@@ -3,6 +3,7 @@ package com.inspira.app.recovery
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -35,12 +36,25 @@ class RecoveryAiRuntimeTest {
         compose.onNodeWithTag("ai-chat").captureRoboImage("recovery-ai-chat.png")
 
         compose.onNodeWithContentDescription("Настройки AI").performClick()
-        compose.onNodeWithText("GigaChat").performClick()
-        compose.onNodeWithText("OpenRouter Free").performClick()
-        compose.onNodeWithText("openrouter/free").assertIsDisplayed()
+        compose.onNodeWithTag("ai-connection-OpenRouter").assertIsDisplayed()
+        compose.waitForIdle()
+        compose.onNodeWithTag("ai-settings-Connections").captureRoboImage("recovery-ai-connections.png")
+        compose.onNodeWithTag("ai-connection-OpenRouter").performClick()
         compose.onNodeWithTag("ai-provider-console").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("ai-provider-key").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Вставить ключ").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("ai-settings-Models").performClick()
+        compose.onNodeWithText("openrouter/free").assertIsDisplayed()
+        compose.onNodeWithTag("ai-settings-Models").captureRoboImage("recovery-ai-models.png")
+        compose.onNodeWithTag("ai-settings-Rules").performClick()
+        compose.onNodeWithText("Автовыбор бесплатной модели для текста").performClick()
+        compose.onNodeWithTag("ai-settings-Rules").captureRoboImage("recovery-ai-rules.png")
+        compose.onNodeWithTag("ai-settings-Models").performClick()
+        compose.onNodeWithText("openrouter/free").assertIsDisplayed()
+        compose.onNodeWithTag("ai-settings-Rules").performClick()
+        compose.onNodeWithText("Автовыбор бесплатной модели для текста").assertIsOn()
+        compose.onNodeWithTag("ai-settings-Connections").performClick()
+        compose.onNodeWithTag("ai-provider-key").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -55,16 +69,19 @@ class RecoveryAiRuntimeTest {
 
         val close = compose.onNodeWithContentDescription("Закрыть настройки AI")
         val save = compose.onNodeWithText("Сохранить")
-        val provider = compose.onNodeWithText("GigaChat")
+        compose.onNodeWithTag("ai-connection-GigaChat").performClick()
+        val provider = compose.onNodeWithTag("ai-connections-list")
         val initialClose = close.assertIsDisplayed().getUnclippedBoundsInRoot()
         val initialSave = save.assertIsDisplayed().getUnclippedBoundsInRoot()
         val initialProvider = provider.getUnclippedBoundsInRoot()
 
-        compose.onNodeWithText("Проверить подключение").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Вставить ключ").performScrollTo().assertIsDisplayed()
 
         assertTrue(provider.getUnclippedBoundsInRoot().top < initialProvider.top)
         assertEquals(initialClose, close.assertIsDisplayed().getUnclippedBoundsInRoot())
         assertEquals(initialSave, save.assertIsDisplayed().getUnclippedBoundsInRoot())
+        compose.onNodeWithTag("ai-settings-Rules").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("Закреплённая модель").assertIsDisplayed()
         compose.onRoot().captureRoboImage("recovery-ai-settings-large-font.png")
     }
 }

@@ -28,6 +28,29 @@ internal fun RecoveryAiConfig.credentialBinding(): String? {
 
 internal fun validAiCredential(value: String): Boolean = value.length <= AiCredentialLimit && value.all { it in '!'..'~' }
 
+internal enum class AiConnectionCheckStatus(val label: String) {
+    Verified("Текстовый запрос проверен"), Limited("Лимит запросов"), Unavailable("Временно недоступно"),
+    Authorization("Ошибка авторизации"), Rejected("Проверка отклонена"), Inconclusive("Проверка не завершилась"),
+    AccessDenied("Доступ отклонён"), MissingModel("Модель или адрес недоступны"), PaymentRequired("Требуется оплата");
+
+    companion object {
+        fun forFailure(status: Int?) = when (status) {
+            401 -> Authorization
+            403 -> AccessDenied
+            402 -> PaymentRequired
+            404 -> MissingModel
+            429 -> Limited
+            in 500..599 -> Unavailable
+            null -> Inconclusive
+            else -> Rejected
+        }
+    }
+}
+
+internal data class AiConnectionCheck(val status: AiConnectionCheckStatus, val checkedAt: Long)
+
+private val aiConnectionLock = Any()
+
 /** Metadata and encrypted credentials stay in an app-private preference outside library exports. */
 internal class RecoveryAiSettings(context: Context) {
     private val catalog = OpenRouterCatalogCache(context)
@@ -93,7 +116,21 @@ internal class RecoveryAiSettings(context: Context) {
         access
     }
 
-    fun save(config: RecoveryAiConfig, replacement: String, clearCredential: Boolean, autoText: Boolean? = null) {
+    fun lastCheck(provider: RecoveryAiProvider): AiConnectionCheck? {
+        val status = prefs.getString("check_status_${provider.name}", null) ?: return null
+        val time = prefs.getLong("check_time_${provider.name}", 0)
+        return AiConnectionCheckStatus.entries.find { it.name == status }?.takeIf { time > 0 }
+            ?.let { AiConnectionCheck(it, time) }
+    }
+
+    fun recordCheck(route: AiModelRoute, status: AiConnectionCheckStatus) = synchronized(aiConnectionLock) {
+        verifyConnection(route.base, route.revision)
+        val name = route.base.provider.name
+        check(prefs.edit().putString("check_status_$name", status.name)
+            .putLong("check_time_$name", System.currentTimeMillis()).commit())
+    }
+
+    fun save(config: RecoveryAiConfig, replacement: String, clearCredential: Boolean, autoText: Boolean? = null) = synchronized(aiConnectionLock) {
         require(config.error == null && validAiCredential(replacement))
         val provider = config.provider
         val binding = requireNotNull(config.credentialBinding())
@@ -106,6 +143,9 @@ internal class RecoveryAiSettings(context: Context) {
         }
         if (config != this.config() || clearCredential || replacement.isNotEmpty()) {
             editor.putString("connection_revision", java.util.UUID.randomUUID().toString())
+        }
+        if (config != this.config(provider) || clearCredential || replacement.isNotEmpty()) {
+            editor.remove("check_status_${provider.name}").remove("check_time_${provider.name}")
         }
         if (provider == RecoveryAiProvider.Custom) editor.putString("custom_endpoint", config.endpoint.toString())
         when {
