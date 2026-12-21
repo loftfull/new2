@@ -50,7 +50,8 @@ class PostProofreadingRuntimeTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("post-proofread-accept").fetchSemanticsNodes().isNotEmpty() }
         check(store.find(id)?.json?.has(POST_PROOFREAD_KEY) == false)
         compose.onNodeWithTag("post-proofread-accept").performScrollTo().performClick()
-        compose.waitUntil(15_000) { compose.onAllNodesWithText(corrected).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithText("Версия автора").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(corrected).assertIsDisplayed()
         compose.onNodeWithText("Версия автора").performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText(original).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Исправленная версия").performClick()
