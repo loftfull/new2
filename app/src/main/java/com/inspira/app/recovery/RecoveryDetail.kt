@@ -1137,13 +1137,21 @@ internal fun displayText(raw: String): String =
         AiImageSheet(operation != null, onDismiss = { aiImage = null }, editedDraft = aiDraft.changed,
             onCancel = { aiJob?.cancel() }, onApply = { key, prompt, size ->
             runImageAi(entry, asset, "ИИ-редактирование", AiImageEdit.model,
-                generate = { AiImageEdit.edit(context.cacheDir, file, key, prompt, aiDraft, size) }, onSuccess = { aiImage = null })
+                generate = {
+                    AiImageEdit.edit(context.cacheDir, file, key, prompt, aiDraft, size) {
+                        RecoveryAiSettings(context).rules().verifyCloud(RecoveryAiProvider.OpenAi)
+                    }
+                }, onSuccess = { aiImage = null })
         })
     }
     SelectedLocalMedia(mediaEntries, store, eraseImage) { _, entry, asset, file ->
         AiEraseSheet(file, operation != null, onDismiss = { eraseImage = null }, draft = aiDraft, onCancel = { aiJob?.cancel() }) { key, prompt, mask ->
             runImageAi(entry, asset, "Удаление объектов с ИИ", AiImageEdit.eraseModel,
-                generate = { AiImageEdit.erase(context.cacheDir, file, key, prompt, mask, aiDraft) }, onSuccess = { eraseImage = null })
+                generate = {
+                    AiImageEdit.erase(context.cacheDir, file, key, prompt, mask, aiDraft) {
+                        RecoveryAiSettings(context).rules().verifyCloud(RecoveryAiProvider.OpenAi)
+                    }
+                }, onSuccess = { eraseImage = null })
         }
     }
     frameRequest?.let { request ->

@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 internal data class DashboardTool(val label: String, val glyph: String, val tag: String, val open: () -> Unit)
 
 @Composable
-internal fun DashboardQuestion(session: RecoveryAiChatSession, onOpen: () -> Unit) {
+internal fun DashboardQuestion(session: RecoveryAiChatSession, onAttach: () -> Unit, onOpen: () -> Unit) {
     OutlinedTextField(
         session.draft, { input ->
             val bounded = recoveryAiPrefix(input.text, AiQuestionLimit)
@@ -32,6 +32,10 @@ internal fun DashboardQuestion(session: RecoveryAiChatSession, onOpen: () -> Uni
         modifier = Modifier.fillMaxWidth().testTag("ai-center-question"),
         label = { Text("Вопрос к AI") }, maxLines = 3, enabled = session.pending == null,
         shape = RoundedCornerShape(HubDimensions.CardRadius),
+        leadingIcon = {
+            HubIcon("link", "Прикрепить материалы", onAttach, color = HubPalette.Accent,
+                modifier = Modifier.testTag("ai-dashboard-attach"))
+        },
         trailingIcon = {
             HubIcon(if (session.pending != null) "next" else "send-up",
                 if (session.pending != null) "Открыть текущий запрос" else "Открыть диалог", onOpen,

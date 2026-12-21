@@ -13,6 +13,7 @@ internal data class AiModelRoute(
     val minimumContext: Long? = null,
     val frozenText: String? = null,
     val policyRevision: String? = null,
+    val enforceZeroPrice: Boolean = false,
 ) {
     val automatic: Boolean get() = minimumContext != null
 
@@ -31,10 +32,14 @@ private fun OpenRouterModel.fits(context: Long) = supportsOutputLimit && id.ends
 internal fun planAiModelRoute(
     base: RecoveryAiConfig, revision: String, autoOpenRouter: Boolean,
     catalog: OpenRouterCatalog?, now: Long, textPayload: JSONObject?, policyRevision: String? = null,
+    rules: AiExecutionRules = AiExecutionRules(), pinned: Boolean = false,
+    observedLatency: Map<String, Long> = emptyMap(),
 ): AiModelRoute {
+    rules.verifyCloud(base.provider)
     val frozenText = textPayload?.toString()
     if (!autoOpenRouter || base.provider != RecoveryAiProvider.OpenRouter || textPayload == null) {
-        return AiModelRoute(base, revision, frozenText = frozenText, policyRevision = policyRevision)
+        return AiModelRoute(base, revision, frozenText = frozenText, policyRevision = policyRevision,
+            enforceZeroPrice = rules.requiresFree)
     }
     if (catalog?.isFresh(now) != true) {
         throw RecoveryAiServiceException("Обновите каталог бесплатных моделей в настройках AI.")
@@ -42,13 +47,19 @@ internal fun planAiModelRoute(
     val output = textPayload.getInt("max_tokens")
     require(output > 0)
     val context = requireNotNull(frozenText).toByteArray(Charsets.UTF_8).size + output.toLong() + 1024
-    val models = catalog.models.filter { it.fits(context) }.distinctBy { it.id }
-        .sortedWith(compareBy({ it.contextLength }, { it.id }))
+    val eligible = catalog.models.filter { it.fits(context) && (!pinned || it.id == base.model) }.distinctBy { it.id }
+    val models = when (rules.mode) {
+        AiExecutionMode.Quality -> eligible.sortedWith(compareByDescending<OpenRouterModel> { it.contextLength }.thenBy { it.id })
+        AiExecutionMode.Fast -> eligible.sortedWith(compareBy<OpenRouterModel> {
+            observedLatency[it.id] ?: Long.MAX_VALUE
+        }.thenBy { it.contextLength }.thenBy { it.id })
+        else -> eligible.sortedWith(compareBy({ it.contextLength }, { it.id }))
+    }
     val primary = models.firstOrNull()
         ?: throw RecoveryAiServiceException("В каталоге нет подходящей бесплатной модели. Обновите каталог или сократите запрос.")
-    val reserve = models.getOrNull(1)
+    val reserve = models.getOrNull(1).takeIf { rules.reserveAllowed && !pinned }
     return AiModelRoute(base, revision, base.copy(model = primary.id), reserve?.let { base.copy(model = it.id) },
-        context, frozenText, policyRevision)
+        context, frozenText, policyRevision, enforceZeroPrice = true)
 }
 
 internal data class AiRoutedAnswer(val text: String, val requestedModel: String)
@@ -61,10 +72,9 @@ internal suspend fun executeAiModelRoute(
     suspend fun attempt(config: RecoveryAiConfig): AiRoutedAnswer {
         currentCoroutineContext().ensureActive()
         val body = route.frozenText?.let(::JSONObject) ?: payload(config)
-        if (route.automatic) {
+        if (route.automatic || route.enforceZeroPrice || config.provider == RecoveryAiProvider.OpenRouter) {
             body.put("model", config.model)
-            body.put("provider", JSONObject().put("allow_fallbacks", false).put("require_parameters", true)
-                .put("max_price", JSONObject().put("prompt", 0).put("completion", 0).put("request", 0)))
+            body.putOpenRouterZeroPrice()
         }
         verify()
         return AiRoutedAnswer(send(config, body), config.model)
@@ -86,3 +96,7 @@ internal suspend fun executeAiModelRoute(
         attempt(reserve)
     }
 }
+
+internal fun JSONObject.putOpenRouterZeroPrice(): JSONObject =
+    put("provider", JSONObject().put("allow_fallbacks", false).put("require_parameters", true)
+        .put("max_price", JSONObject().put("prompt", 0).put("completion", 0).put("request", 0)))

@@ -195,4 +195,77 @@ class AiModelRoutingTest {
         assertEquals(AiConnectionCheckStatus.Authorization, AiConnectionCheckStatus.forFailure(401))
         assertEquals(AiConnectionCheckStatus.Unavailable, AiConnectionCheckStatus.forFailure(503))
     }
+
+    @Test fun `free and confidential policies reject ineligible connections before sending`() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "model", "https://example.org/v1/chat/completions")
+        settings.save(custom, "", false)
+        val pending = settings.prepareRoute(custom, aiConnectionProbe(custom))
+        settings.save(custom, "", false, executionRules = AiExecutionRules(mode = AiExecutionMode.Free))
+        assertThrows(RecoveryAiServiceException::class.java) { settings.verifyRoute(pending) }
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(custom, aiConnectionProbe(custom)) }
+        settings.save(config, "", false, executionRules = AiExecutionRules(mode = AiExecutionMode.Private))
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(config, payload) }
+    }
+
+    @Test fun `inactive provider changes preserve approved active route`() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        settings.save(config, "", false)
+        val pending = settings.prepareRoute(config, payload)
+        val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "model", "https://example.org/v1/chat/completions")
+        settings.save(custom, "", false, makeActive = false)
+        assertEquals(config, settings.config())
+        assertEquals(custom, settings.config(custom.provider))
+        settings.verifyRoute(pending)
+    }
+
+    @Test fun `quality prefers more context and pinning and reserve rules constrain the route`() {
+        val quality = AiExecutionRules(mode = AiExecutionMode.Quality, reserveAllowed = false)
+        val route = planAiModelRoute(config, "rev", true, cache, now, payload, rules = quality)
+        assertEquals(second.id, route.primary.model)
+        assertNull(route.reserve)
+        val pin = config.copy(model = first.id)
+        val pinned = planAiModelRoute(pin, "rev", true, cache, now, payload, rules = quality, pinned = true)
+        assertEquals(first.id, pinned.primary.model)
+        assertNull(pinned.reserve)
+        val fast = planAiModelRoute(config, "rev", true, cache, now, payload,
+            rules = AiExecutionRules(mode = AiExecutionMode.Fast),
+            observedLatency = mapOf(first.id to 900, second.id to 600))
+        assertEquals(second.id, fast.primary.model)
+    }
+
+    @Test fun `catalog entries do not imply checked modalities price or account generation`() {
+        val rows = JSONObject("""{"data":[{"id":"first","name":"Model name"},{"id":"first"},{"id":"wrong id"},{"id":"second","pricing":{"prompt":"0"}}]}""")
+        val models = parseAccountModels(rows)
+        assertEquals(listOf("first", "second"), models.map(ProviderModel::id))
+        assertEquals("Model name", models.first().name)
+        assertTrue(models.all { it.input.isEmpty() && it.contextWindow == null && !it.zeroPrice })
+    }
+
+    @Test fun `account catalog caches successful reads and drops a snapshot if its connection changes`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val provider = RecoveryAiProvider.Custom
+        val custom = RecoveryAiConfig(provider, "m1", "https://example.org/v1/chat/completions")
+        settings.save(custom, "", false)
+        val models = ProviderModelCatalog(app)
+        val first = models.refresh(provider, force = true) { connection, key, verify ->
+            assertEquals(custom, connection)
+            assertTrue(key.isEmpty())
+            verify()
+            listOf(ProviderModel("m1", "Model 1"))
+        }
+        assertEquals(first, models.refresh(provider, force = false) { _, _, _ -> error("Cached") })
+        val error = runCatching {
+            models.refresh(provider, force = true) { _, _, verify ->
+                settings.save(custom.copy(customUrl = "https://other.example.org/v1/chat/completions"), "", false)
+                verify()
+                listOf(ProviderModel("stale", "Stale"))
+            }
+        }.exceptionOrNull()
+        assertTrue(error is RecoveryAiServiceException)
+        assertNull(models.read(provider))
+    }
 }

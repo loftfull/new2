@@ -69,7 +69,7 @@ internal object AiImageEdit {
         .retryOnConnectionFailure(false).build()
 
     suspend fun edit(cache: File, source: File, key: String, prompt: String, draft: ImageEdit = ImageEdit(),
-        output: AiPhotoSize = AiPhotoSize.Automatic): Bitmap {
+        output: AiPhotoSize = AiPhotoSize.Automatic, verify: () -> Unit = {}): Bitmap {
         require(key.isNotBlank()) { "Укажите ключ OpenAI API" }
         require(prompt.isNotBlank()) { "Добавьте инструкцию" }
         val operation = currentCoroutineContext()
@@ -82,12 +82,12 @@ internal object AiImageEdit {
                     check(bitmap.compress(Bitmap.CompressFormat.JPEG, 94, it)) { "Не удалось подготовить изображение" }
                 }
             } finally { bitmap.recycle() }
-            return requestEdit(file, "image/jpeg", key, prompt, size = output.parameter)
+            return requestEdit(file, "image/jpeg", key, prompt, size = output.parameter, verify = verify)
         } finally { file.delete() }
     }
 
     suspend fun erase(cache: File, source: File, key: String, prompt: String, mask: ImageEraseMask,
-        draft: ImageEdit = ImageEdit()): Bitmap {
+        draft: ImageEdit = ImageEdit(), verify: () -> Unit = {}): Bitmap {
         require(mask.hasSelection) { "Сначала выделите область удаления" }
         require(key.isNotBlank()) { "Укажите ключ OpenAI API" }
         require(prompt.length <= 4000)
@@ -118,7 +118,7 @@ internal object AiImageEdit {
             val instruction = "Remove only the object or area marked by the transparent mask. Reconstruct the background naturally. " +
                 "Keep the exact square framing, perspective and unmasked content unchanged. The padded borders must stay unchanged. Do not add text or new objects." +
                 prompt.trim().takeIf { it.isNotEmpty() }?.let { " Additional instruction: $it" }.orEmpty()
-            val edited = requestEdit(input, "image/png", key, instruction, maskInput, eraseModel, "1024x1024", 4_200_000)
+            val edited = requestEdit(input, "image/png", key, instruction, maskInput, eraseModel, "1024x1024", 4_200_000, verify)
             generated = edited
             val restored = restoreSquareEraseResult(edited, apiInput)
             try {
@@ -144,13 +144,15 @@ internal object AiImageEdit {
     }
 
     private suspend fun requestEdit(image: File, mimeType: String, key: String, prompt: String, mask: File? = null,
-        requestModel: String = model, size: String? = null, maxPixels: Long = 20_000_000): Bitmap {
+        requestModel: String = model, size: String? = null, maxPixels: Long = 20_000_000, verify: () -> Unit): Bitmap {
         currentCoroutineContext().ensureActive()
         val body = editBody(image, mimeType, prompt, mask, requestModel, size)
         val request = Request.Builder().url("https://api.openai.com/v1/images/edits")
             .header("Authorization", "Bearer $key").post(body.singleUse()).build()
+        verify()
         val encoded = client.newCall(request).awaitAiImagePayload()
         currentCoroutineContext().ensureActive()
+        verify()
         val bytes = Base64.decode(encoded, Base64.DEFAULT)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -338,6 +340,12 @@ private class AiPhotoCredential(
 
     fun use(onReady: (String) -> Unit) {
         if (!available || loading) return
+        val denied = runCatching { settings.rules().verifyCloud(RecoveryAiProvider.OpenAi) }.exceptionOrNull()
+        if (denied != null) {
+            error = denied.message
+            return
+        }
+        error = null
         val typed = manual.trim()
         if (typed.isNotEmpty()) {
             onReady(typed)
@@ -347,10 +355,13 @@ private class AiPhotoCredential(
             loading = true
             try {
                 val saved = withContext(Dispatchers.IO) { settings.credential(config) }
+                settings.rules().verifyCloud(RecoveryAiProvider.OpenAi)
                 if (saved.isBlank()) error = "Введите ключ OpenAI API"
                 else onReady(saved)
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (denied: RecoveryAiServiceException) {
+                error = denied.message
             } catch (_: Exception) {
                 error = "Не удалось прочитать сохранённый ключ. Введите ключ OpenAI API."
             } finally {

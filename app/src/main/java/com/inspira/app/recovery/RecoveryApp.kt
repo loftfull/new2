@@ -1115,7 +1115,9 @@ private fun RecoveryLibrary(
                                 }
                             }
                             else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
-                                RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openReferencedMaterial)
+                                RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi,
+                                    ::openReferencedMaterial, onOpenVideoMark = ::openReferencedMaterial,
+                                    onOpenCitation = ::openReferencedMaterial)
                             }
                             else if (selected != null) DetailScreen(selected!!, detailIds, readerKey(selected!!, readerToken),
                                 foreground = true, playbackAllowed = !overlayOpen && !drawerVisible)
@@ -1199,6 +1201,14 @@ private fun RecoveryLibrary(
                                 }
                                 RecoveryAiCenter(scopeEntries, store, aiChatSession, onBack = { collectionAnalysis = null },
                                     onOpenSaved = { id -> collectionAnalysis = null; openReferencedMaterial(id) },
+                                    onOpenVideoMark = { id, attachment, time ->
+                                        collectionAnalysis = null
+                                        openReferencedMaterial(id, attachment, time)
+                                    },
+                                    onOpenCitation = { id, attachment, time ->
+                                        collectionAnalysis = null
+                                        openReferencedMaterial(id, attachment, time)
+                                    },
                                     initialMode = AiCenterMode.Research, scopeName = currentCollection?.name, collectionId = collection)
                             } else if (collection != null) stateHolder.SaveableStateProvider("collection:$collection") {
                                 var collectionFolders by rememberSaveable { mutableStateOf(false) }
@@ -1249,7 +1259,8 @@ private fun RecoveryLibrary(
                                 }
                                 "AI" -> stateHolder.SaveableStateProvider("ai-center") {
                                     RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openReferencedMaterial,
-                                        onSearch = { openSearch() }, onImportSettings = { importSettingsOpen = true })
+                                        onSearch = { openSearch() }, onImportSettings = { importSettingsOpen = true },
+                                        onOpenVideoMark = ::openReferencedMaterial, onOpenCitation = ::openReferencedMaterial)
                                 }
                                 "Заметки" -> stateHolder.SaveableStateProvider("notes") {
                                     RecoveryNotes(all, notesLinks, store, onSearch = { openSearch() }, onOpen = { id, attachment ->

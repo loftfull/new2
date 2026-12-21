@@ -1,0 +1,146 @@
+package com.inspira.app.recovery
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+internal fun CenterRequest.jobInput() = AiJobInput(task, AiJobKind.Cloud, sources.map(AiCenterSource::reference), parameter,
+    "${config.provider.label} · ${if (route.automatic) "бесплатный автовыбор" else config.model}")
+
+internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pending: CenterRequest): AiJobOutcome {
+    val settings = RecoveryAiSettings(app)
+    settings.verifyRoute(pending.route)
+    val verifySources: () -> Unit = {
+        synchronized(store) {
+            check(pending.sources.all { source ->
+                val entry = store.find(source.id) ?: return@all false
+                if (pending.photo != null) {
+                    val asset = referencedAiAsset(entry, source.attachmentId, source.sha256)
+                    asset?.let(store::localFile) == pending.photo.file
+                } else currentAiReferenceExcerpt(source.reference(), entry) == source.excerpt
+            }) { "Один из источников изменился. Подберите материалы снова." }
+        }
+    }
+    withContext(Dispatchers.IO) { verifySources() }
+    val photo = pending.photo
+    val response = if (photo != null) {
+        val consent = withContext(Dispatchers.IO) { confirmAiCenterVision(pending.config, photo.file) }
+        withContext(Dispatchers.IO) { verifySources() }
+        settings.verifyRoute(pending.route)
+        AiRoutedAnswer(recognizeAiCenterPhoto(app, photo.file, pending.config, consent, pending.task, pending.route), pending.config.model)
+    } else {
+        RecoveryAiOrchestrator(settings, RecoveryAiClient(app)).execute(pending.route, { target ->
+            aiCenterTextPayload(target, pending.task, pending.sources, pending.parameter)
+        }, verifyOwner = verifySources)
+    }
+    val text = when (pending.task) {
+        AiCenterTask.Video -> verifiedVideoAnswer(response.text, pending.sources.single())
+        AiCenterTask.Compare -> verifiedResearchAnswer(response.text, pending.sources)
+        else -> response.text
+    }
+    require(text.isNotBlank()) { "Модель вернула пустой ответ" }
+    return AiJobOutcome(AiCenterResult(pending.task, text, pending.sources,
+        "${pending.config.provider.label} · ${response.requestedModel}"))
+}
+
+internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, record: AiJobRecord,
+    config: RecoveryAiConfig, allowedIds: Set<String>,
+): CenterRequest = withContext(Dispatchers.IO) {
+    check(record.state.retryable && record.input.kind == AiJobKind.Cloud)
+    val input = record.input
+    check(input.references.isNotEmpty()) { "В задаче нет источников" }
+    var photo: CenterMedia? = null
+    val sources = input.references.map { reference ->
+        val id = reference.text("materialId")
+        check(id in allowedIds) { "Материал вне выбранного контекста" }
+        val entry = checkNotNull(store.find(id)) { "Материал удалён или недоступен" }
+        if (reference.text("kind") == "Изображение") {
+            check(input.references.size == 1 && config.supportsAiCenterVision) { "Выберите модель, которая поддерживает изображения" }
+            val asset = checkNotNull(referencedAiAsset(entry, reference.text("attachmentId"), reference.text("sha256"))) {
+                "Изображение изменилось. Откройте материал заново."
+            }
+            val file = checkNotNull(store.localFile(asset)) { "Изображение недоступно на устройстве" }
+            photo = CenterMedia(entry, asset, file)
+            aiSourceFromReference(reference)
+        } else {
+            val excerpt = checkNotNull(currentAiReferenceExcerpt(reference, entry)) {
+                "Текст источника изменился. Откройте материал и подготовьте новый запрос."
+            }
+            aiSourceFromReference(reference, excerpt)
+        }
+    }
+    val configStore = RecoveryAiSettings(app)
+    check(config.provider == RecoveryAiProvider.Custom || configStore.hasCredential(config)) { "Настройте провайдера в AI-центре" }
+    val payload = if (photo == null) aiCenterTextPayload(config, input.task, sources, input.parameter) else null
+    CenterRequest(input.task, configStore.prepareRoute(config, payload), sources, input.parameter, photo)
+}
+
+internal suspend fun runPhotoOcrJob(app: Context, store: LibraryStore, task: AiCenterTask, source: AiCenterSource): AiJobOutcome {
+    val file = withContext(Dispatchers.IO) {
+        val entry = store.find(source.id)
+        checkNotNull(entry?.let { referencedAiAsset(it, source.attachmentId, source.sha256) }?.let(store::localFile)) {
+            "Изображение изменилось или недоступно"
+        }
+    }
+    val ocr = scanAiCenterPhoto(app, file)
+    return AiJobOutcome(AiCenterResult(task, ocr.text.ifBlank { "Текст не найден" },
+        listOf(source), ocr.engine), partial = ocr.text.isBlank())
+}
+
+internal suspend fun runResearchJob(store: LibraryStore, question: String, ids: Set<String>): AiJobOutcome =
+    withContext(Dispatchers.IO) {
+        val searchContext = coroutineContext
+        val sources = store.selectResearchSources(question, ids) { searchContext.ensureActive() }
+        val result = sources.mapIndexed { index, source -> "[${index + 1}] ${source.label}\n${source.excerpt}" }
+            .joinToString("\n\n").ifBlank { "Подходящих источников не найдено" }
+        AiJobOutcome(AiCenterResult(AiCenterTask.Compare, result, sources, "Локальный подбор"), partial = sources.size < 2)
+    }
+
+internal suspend fun runLocalRetry(app: Context, store: LibraryStore, job: AiJobRecord, allowed: Set<String>): AiJobOutcome {
+    val input = job.input
+    check(input.materialIds.all(allowed::contains)) { "Источник вне выбранного контекста" }
+    return when (input.kind) {
+        AiJobKind.PhotoOcr -> runPhotoOcrJob(app, store, input.task, aiSourceFromReference(input.references.single()))
+        AiJobKind.CarouselOcr -> {
+            val (entry, slides) = withContext(Dispatchers.IO) {
+                val entry = checkNotNull(store.find(input.materialIds.single())) { "Материал недоступен" }
+                val current = carouselOcrSlides(entry, store::localFile)
+                check(current.map { it.asset.text("id") to it.asset.text("sha256") } ==
+                    input.references.map { it.text("attachmentId") to it.text("sha256") }) {
+                    "Карусель изменилась. Откройте материал для нового анализа."
+                }
+                entry to current
+            }
+            val result = scanAiCarousel(entry, slides) { scanAiCenterPhoto(app, it).text }
+            AiJobOutcome(result, result.sources.size < slides.size || result.sources.any(AiCenterSource::truncated))
+        }
+        AiJobKind.Research -> runResearchJob(store, input.parameter, input.materialIds.toSet())
+        AiJobKind.VideoLocal -> {
+            val parameters = JSONObject(input.resumeData)
+            val level = AiVideoLevel.valueOf(parameters.getString("level"))
+            val language = LocalSpeechLanguage.valueOf(parameters.getString("language"))
+            val duration = parameters.getLong("duration")
+            val window = parameters.getLong("window")
+            val source = aiSourceFromReference(input.references.single())
+            val (entry, asset, file) = currentAiJobVideo(store, source)
+            val output = inspectLocalAiVideo(app, file, duration, language, windowIndex = window, level = level) {
+                check(localSpeechModelInstalled(app, language)) { "Установите модель речи в настройках видео" }
+            }
+            aiJobVideoOutcome(entry, asset, output)
+        }
+        else -> error("Для этой задачи требуется новая настройка")
+    }
+}
+
+internal suspend fun currentAiJobVideo(store: LibraryStore, source: AiCenterSource): Triple<LibraryEntry, JSONObject, java.io.File> =
+    withContext(Dispatchers.IO) {
+        val entry = store.find(source.id) ?: error("Материал недоступен")
+        val asset = referencedAiAsset(entry, source.attachmentId, source.sha256) ?: error("Видео изменилось")
+        val file = store.usableVideoFile(asset, verifySha256 = true) ?: error("Файл видео недоступен или повреждён")
+        Triple(entry, asset, file)
+    }
+
+internal fun aiJobVideoOutcome(entry: LibraryEntry, asset: JSONObject, output: AiVideoEvidence): AiJobOutcome =
+    AiJobOutcome(aiVideoEvidenceResult(entry, asset, output), partial = output.isPartial())

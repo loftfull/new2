@@ -20,10 +20,8 @@ import org.vosk.Recognizer
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipInputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -42,11 +40,8 @@ private val speechClient = OkHttpClient.Builder().followRedirects(false).followS
 private fun speechModel(context: Context, language: LocalSpeechLanguage): File =
     context.noBackupFilesDir.resolve("speech-models").resolve(language.model)
 
-internal fun localSpeechModelInstalled(context: Context, language: LocalSpeechLanguage): Boolean {
-    val directory = speechModel(context, language)
-    return directory.resolve("am/final.mdl").isFile && directory.resolve("conf/model.conf").isFile &&
-        runCatching { directory.resolve("installed.sha256").readText() == language.sha }.getOrDefault(false)
-}
+internal fun localSpeechModelInstalled(context: Context, language: LocalSpeechLanguage): Boolean =
+    speechModelReady(speechModel(context, language), language)
 
 internal fun automaticReelSpeechLanguage(context: Context, projectId: String): LocalSpeechLanguage? {
     val selected = topicCatalogPreferences(context, projectId).getString("instagram-speech-language", null)
@@ -54,62 +49,36 @@ internal fun automaticReelSpeechLanguage(context: Context, projectId: String): L
 }
 
 /** Public model files only. The video/audio data stays in this process. */
-internal suspend fun installLocalSpeechModel(context: Context, language: LocalSpeechLanguage) =
+internal suspend fun installLocalSpeechModel(
+    context: Context, language: LocalSpeechLanguage, onStage: suspend (SpeechModelStage) -> Unit = {},
+) =
     withContext(Dispatchers.IO) {
         speechLock.withLock {
-            if (localSpeechModelInstalled(context, language)) return@withLock
+            onStage(SpeechModelStage.Checking)
             val destination = speechModel(context, language)
-            val root = checkNotNull(destination.parentFile).apply { mkdirs() }
-            val temp = Files.createTempDirectory(root.toPath(), ".speech-").toFile()
+            val root = checkNotNull(destination.parentFile)
+            check(root.isDirectory || root.mkdirs()) { "Не удалось создать каталог модели речи" }
+            recoverSpeechModelInstallation(destination, language)
+            if (localSpeechModelInstalled(context, language)) {
+                onStage(SpeechModelStage.Ready)
+                return@withLock
+            }
+            check(root.usableSpace >= language.bytes + SpeechModelUnpackedLimit + 8L * 1024 * 1024) {
+                "Недостаточно места для установки модели речи"
+            }
+            val archive = File.createTempFile(".speech-download-", ".zip", root)
             try {
-                val archive = temp.resolve("model.zip")
-                val digest = MessageDigest.getInstance("SHA-256")
+                onStage(SpeechModelStage.Downloading)
                 val request = Request.Builder().url("https://alphacephei.com/vosk/models/${language.model}.zip").build()
-                speechClient.newCall(request).downloadModel(archive, language, digest)
-                val job = currentCoroutineContext()
-                val extracted = temp.resolve(language.model)
-                ZipInputStream(archive.inputStream().buffered()).use { zip ->
-                    var count = 0
-                    var unpacked = 0L
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        job.ensureActive()
-                        val item = zip.nextEntry ?: break
-                        require(++count <= 128) { "В архиве модели слишком много файлов" }
-                        val output = temp.resolve(item.name).canonicalFile
-                        require(output == extracted || output.toPath().startsWith(extracted.toPath())) {
-                            "Неверная структура архива модели"
-                        }
-                        if (item.isDirectory) output.mkdirs() else {
-                            checkNotNull(output.parentFile).mkdirs()
-                            output.outputStream().use { stream ->
-                                while (true) {
-                                    job.ensureActive()
-                                    val bytes = zip.read(buffer)
-                                    if (bytes < 0) break
-                                    unpacked += bytes
-                                    require(unpacked <= 180L * 1024 * 1024) { "Архив модели слишком большой" }
-                                    stream.write(buffer, 0, bytes)
-                                }
-                            }
-                        }
-                        zip.closeEntry()
-                    }
-                }
-                check(extracted.resolve("am/final.mdl").isFile && extracted.resolve("conf/model.conf").isFile) {
-                    "Модель речи неполная"
-                }
-                job.ensureActive()
-                extracted.resolve("installed.sha256").writeText(language.sha)
-                if (destination.exists()) check(destination.deleteRecursively()) { "Не удалось обновить модель речи" }
-                Files.move(extracted.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                speechClient.newCall(request).downloadModel(archive, language.bytes)
+                installSpeechModelArchive(archive, destination, language, onStage)
             } finally {
-                temp.deleteRecursively()
+                archive.delete()
             }
         }
     }
 
-private suspend fun Call.downloadModel(archive: File, language: LocalSpeechLanguage, digest: MessageDigest) =
+private suspend fun Call.downloadModel(archive: File, expectedBytes: Long) =
     suspendCancellableCoroutine<Unit> { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
@@ -124,22 +93,19 @@ private suspend fun Call.downloadModel(archive: File, language: LocalSpeechLangu
                         val input = checkNotNull(response.body)
                         var size = 0L
                         input.byteStream().use { stream ->
-                            archive.outputStream().use { output ->
+                            Files.newOutputStream(archive.toPath(), StandardOpenOption.WRITE).use { output ->
                                 val buffer = ByteArray(64 * 1024)
                                 while (true) {
                                     if (!continuation.isActive) return
                                     val count = stream.read(buffer)
                                     if (count < 0) break
                                     size += count
-                                    require(size <= language.bytes) { "Размер модели не совпадает с ожидаемым" }
-                                    digest.update(buffer, 0, count)
+                                    require(size <= expectedBytes) { "Размер модели не совпадает с ожидаемым" }
                                     output.write(buffer, 0, count)
                                 }
                             }
                         }
-                        require(size == language.bytes && digest.digest().joinToString("") { "%02x".format(it) } == language.sha) {
-                            "Проверка модели речи не прошла"
-                        }
+                        require(size == expectedBytes) { "Загрузка модели речи прервалась" }
                     }
                     if (continuation.isActive) continuation.resume(Unit)
                 } catch (failure: Exception) {
@@ -151,13 +117,20 @@ private suspend fun Call.downloadModel(archive: File, language: LocalSpeechLangu
 
 internal suspend fun transcribeLocalVideo(
     context: Context, file: File, language: LocalSpeechLanguage, maxDurationMs: Long = LocalSpeechPreviewMs,
-    startMs: Long = 0,
+    startMs: Long = 0, onAudioRead: (Long, Long) -> Unit = { _, _ -> },
 ): ParsedTranscript = withTimeout(120_000L) {
     withContext(Dispatchers.IO) {
         speechLock.withLock {
-            require(localSpeechModelInstalled(context, language)) { "Сначала скачайте модель речи" }
+            val directory = speechModel(context, language)
+            recoverSpeechModelInstallation(directory, language)
+            require(speechModelReady(directory, language)) { "Сначала скачайте модель речи" }
             val cues = mutableListOf<TranscriptCue>()
-            val model = Model(speechModel(context, language).path)
+            val model = try {
+                Model(directory.path)
+            } catch (failure: IOException) {
+                directory.resolve("installed.sha256").delete()
+                throw IOException("Не удалось открыть модель речи. Запустите распознавание, чтобы скачать её заново.", failure)
+            }
             var recognizer: Recognizer? = null
             var sampleRate = 0
             var originUs = 0L
@@ -195,6 +168,7 @@ internal suspend fun transcribeLocalVideo(
                     }
                     check(sampleRate == rate) { "Частота аудио изменилась внутри файла" }
                     val active = checkNotNull(recognizer)
+                    if (pcm.isNotEmpty()) onAudioRead(presentationTimeUs, presentationTimeUs + pcm.size * 1_000_000L / rate)
                     if (pcm.isNotEmpty() && active.acceptWaveForm(pcm, pcm.size)) collect(active.result)
                     sampleCount += pcm.size
                     cues.size < 300

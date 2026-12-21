@@ -71,12 +71,15 @@ internal data class NoteEditorDraft(
     val basePinned: Boolean = pinned,
     val formatting: String = "",
     val baseAiTextFingerprint: String? = null,
+    val autosaveNoteId: String? = null,
+    val baseNoteFingerprint: String? = null,
 ) {
     fun encode() = JSONObject().put("title", title).put("body", body).put("folder", folder)
         .put("pinned", pinned).put("kind", kind).put("markdown", markdown)
         .put("attachments", JSONArray(attachments)).put("materialIds", JSONArray(materialIds))
         .put("baseMaterialIds", JSONArray(baseMaterialIds)).put("baseFolder", baseFolder).put("basePinned", basePinned)
         .put("formatting", formatting).put("baseAiTextFingerprint", baseAiTextFingerprint)
+        .put("autosaveNoteId", autosaveNoteId).put("baseNoteFingerprint", baseNoteFingerprint)
 
     companion object {
         fun decode(raw: JSONObject) = NoteEditorDraft(raw.text("title"), raw.text("body"),
@@ -85,7 +88,10 @@ internal data class NoteEditorDraft(
             raw.optJSONArray("materialIds")?.strings().orEmpty(),
             (raw.optJSONArray("baseMaterialIds") ?: raw.optJSONArray("materialIds"))?.strings().orEmpty(),
             raw.optString("baseFolder", raw.text("folder")), raw.optBoolean("basePinned", raw.optBoolean("pinned")),
-            raw.text("formatting"), raw.text("baseAiTextFingerprint").takeIf { it.matches(Regex("[a-f0-9]{64}")) })
+            raw.text("formatting"), raw.text("baseAiTextFingerprint").takeIf { it.matches(Regex("[a-f0-9]{64}")) },
+            raw.text("autosaveNoteId").takeIf { value ->
+                runCatching { java.util.UUID.fromString(value).toString() == value }.getOrDefault(false)
+            }, raw.text("baseNoteFingerprint").takeIf { it.matches(Regex("[a-f0-9]{64}")) })
     }
 }
 

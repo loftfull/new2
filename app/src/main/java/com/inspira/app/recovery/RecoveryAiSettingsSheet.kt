@@ -64,14 +64,16 @@ private fun AiSettingsTabs(selected: AiSettingsTab, enabled: Boolean, onSelect: 
 }
 
 @Composable
-internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: () -> Unit) {
+internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: Boolean = false, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
     val context = LocalContext.current
     val catalogCache = remember(context) { OpenRouterCatalogCache(context) }
+    val accountCatalog = remember(context) { ProviderModelCatalog(context) }
     val catalogDate = remember { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT) }
     var catalog by remember(catalogCache) { mutableStateOf<OpenRouterCatalog?>(null) }
     var automaticCatalog by remember(catalogCache) { mutableStateOf(catalogCache.automatic()) }
+    var automaticAccountCatalog by remember(accountCatalog) { mutableStateOf(accountCatalog.automatic()) }
     var updatingSchedule by remember { mutableStateOf(false) }
     var catalogLoading by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf<String?>(null) }
@@ -87,16 +89,31 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
     }
     var selected by rememberSaveable { mutableStateOf(session.config.provider) }
     var autoText by rememberSaveable { mutableStateOf(session.automaticTextModel) }
+    var executionMode by rememberSaveable { mutableStateOf(session.executionRules.mode) }
+    var cloudAllowed by rememberSaveable { mutableStateOf(session.executionRules.cloudAllowed) }
+    var zeroCost by rememberSaveable { mutableStateOf(session.executionRules.zeroCost) }
+    var reserveAllowed by rememberSaveable { mutableStateOf(session.executionRules.reserveAllowed) }
+    var pinned by rememberSaveable { mutableStateOf(session.modelPinned(selected)) }
+    var makeActive by rememberSaveable { mutableStateOf(selected == session.config.provider) }
+    val executionRules = AiExecutionRules(executionMode, cloudAllowed, zeroCost, reserveAllowed)
     var model by rememberSaveable { mutableStateOf(session.config.model) }
     var endpoint by rememberSaveable { mutableStateOf(session.config.customUrl) }
     var key by remember { mutableStateOf("") }
     var removeKey by remember { mutableStateOf(false) }
-    var tab by rememberSaveable { mutableStateOf(AiSettingsTab.Connections) }
+    var tab by rememberSaveable { mutableStateOf(if (openRules) AiSettingsTab.Rules else AiSettingsTab.Connections) }
     var details by rememberSaveable { mutableStateOf<RecoveryAiProvider?>(null) }
     var pendingProvider by remember { mutableStateOf<RecoveryAiProvider?>(null) }
     var checkRevision by remember { mutableIntStateOf(0) }
-    var chooseModel by remember { mutableStateOf(false) }
-    var manualModel by rememberSaveable { mutableStateOf(false) }
+    var catalogQuery by rememberSaveable { mutableStateOf("") }
+    var selectedModels by remember { mutableStateOf<Map<RecoveryAiProvider, ProviderModelSnapshot>>(emptyMap()) }
+    var requireKnownPrice by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(accountCatalog) {
+        selectedModels = withContext(Dispatchers.IO) {
+            RecoveryAiProvider.entries.mapNotNull { provider ->
+                accountCatalog.read(provider)?.let { provider to it }
+            }.toMap()
+        }
+    }
     var browserFailure by remember { mutableStateOf<String?>(null) }
     fun openPage(address: String) {
         browserFailure = null
@@ -107,13 +124,13 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
     var failure by remember(candidate, removeKey, key.isNotEmpty()) { mutableStateOf<String?>(null) }
     val hasCredential = session.hasSavedCredential(candidate)
     val draftChanged = candidate != session.savedConfig(selected) || key.isNotEmpty() || removeKey ||
-        (selected == RecoveryAiProvider.OpenRouter && autoText != session.automaticTextModel)
-    val dirty = candidate != session.config || draftChanged
+        pinned != session.modelPinned(selected) || (selected == RecoveryAiProvider.OpenRouter && autoText != session.automaticTextModel)
+    val dirty = candidate != session.config || draftChanged || executionRules != session.executionRules
     val ready = candidate.error == null && (hasCredential || selected == RecoveryAiProvider.Custom)
     var probe by remember { mutableStateOf<RecoveryAiConfig?>(null) }
     var probeJob by remember { mutableStateOf<Job?>(null) }
     val checking = probeJob != null
-    val busy = saving || checking
+    val busy = saving || checking || catalogLoading
     val selectedCheck = remember(selected, session.config, checkRevision) { session.lastConnectionCheck(selected) }
     fun chooseProvider(provider: RecoveryAiProvider) {
         val saved = session.savedConfig(provider)
@@ -121,9 +138,13 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
         model = saved.model
         endpoint = saved.customUrl
         autoText = session.automaticTextModel
+        pinned = session.modelPinned(provider)
+        makeActive = provider == session.config.provider
         key = ""
         removeKey = false
-        manualModel = false
+        catalogQuery = ""
+        catalogError = null
+        requireKnownPrice = false
         browserFailure = null
         failure = null
         details = provider
@@ -146,12 +167,11 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                         val state = when {
                             !configured -> "Не настроено"
                             check != null -> check.status.label
-                            provider != RecoveryAiProvider.OpenRouter -> "Тест API недоступен"
                             else -> "Не проверено"
                         }
-                        val count = if (provider == RecoveryAiProvider.OpenRouter && catalog != null) {
-                            "Моделей в каталоге: ${catalog?.models?.size}"
-                        } else "Каталог API не подтверждён"
+                        val modelCount = if (provider == RecoveryAiProvider.OpenRouter) catalog?.models?.size
+                            else selectedModels[provider]?.models?.size
+                        val count = modelCount?.let { "Моделей в каталоге: $it" } ?: "Каталог ещё не получен"
                         val whenChecked = check?.let { catalogDate.format(java.util.Date(it.checkedAt)) }
                         val capabilities = if (saved.supportsAiCenterVision) "Адаптер: текст и фото" else "Адаптер: текст"
                         val supporting = listOfNotNull(state, whenChecked, count, capabilities).joinToString(" · ")
@@ -176,6 +196,10 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                             Text("Все подключения")
                         }
                         Text(selected.label, style = HubType.Section)
+                        if (selected != session.config.provider) {
+                            HubSelectionRow("Использовать для задач AI", makeActive, { makeActive = !makeActive },
+                                enabled = !busy, multiple = true)
+                        }
                         selectedCheck?.let { check ->
                             Text("${check.status.label} · ${catalogDate.format(java.util.Date(check.checkedAt))}",
                                 style = HubType.Metadata, color = HubPalette.Muted,
@@ -248,96 +272,108 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                     }
                     AiSettingsTab.Models -> {
                         Text(selected.label, style = HubType.Section)
-                        if (selected != session.config.provider) Text("Подключение ещё не выбрано для выполнения задач",
-                            style = HubType.Metadata, color = HubPalette.Muted)
-                        val presets = if (selected == RecoveryAiProvider.OpenRouter) {
-                            catalog?.modelIds ?: selected.modelPresets
-                        } else selected.modelPresets
-                        if (presets.isNotEmpty() && !manualModel) {
-                            Box {
-                                Surface(onClick = { chooseModel = true }, enabled = !busy, color = HubPalette.Surface,
-                                    shape = fieldShape, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
-                                        .testTag("ai-model-picker")) {
-                                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text("Модель", style = HubType.Metadata, color = HubPalette.Muted)
-                                            Text(model, style = HubType.Body)
-                                        }
-                                        Glyph("down", HubPalette.Muted, 16.dp)
-                                    }
-                                }
-                                HubMenu(expanded = chooseModel, onDismissRequest = { chooseModel = false }) {
-                                    presets.forEach { option ->
-                                        val listing = catalog?.models?.firstOrNull { it.id == option }
-                                        DropdownMenuItem(text = {
-                                            if (listing != null && listing.name != option) {
-                                                Column {
-                                                    Text(listing.name)
-                                                    Text(option, style = HubType.Metadata, color = HubPalette.Muted)
-                                                    listing.contextLength?.let { size ->
-                                                        Text("Контекст · $size токенов", style = HubType.Metadata, color = HubPalette.Muted)
-                                                    }
-                                                }
-                                            } else Text(option)
-                                        }, onClick = {
-                                            model = option
-                                            chooseModel = false
-                                        })
-                                    }
-                                    DropdownMenuItem(text = { Text("Указать ID вручную") }, onClick = {
-                                        manualModel = true
-                                        chooseModel = false
-                                    })
-                                }
-                            }
-                        } else {
-                            OutlinedTextField(model, { model = recoveryAiPrefix(it, 160) }, Modifier.fillMaxWidth().testTag("ai-model-id"),
-                                enabled = !busy, shape = fieldShape, colors = fieldColors, label = { Text("Модель") }, singleLine = true)
-                            if (presets.isNotEmpty()) TextButton(onClick = {
-                                model = selected.model
-                                manualModel = false
-                            }, enabled = !busy) { Text("Вернуться к вариантам моделей") }
-                        }
-                        if (selected == RecoveryAiProvider.OpenRouter) {
-                            TextButton(onClick = {
-                                catalogLoading = true
-                                catalogError = null
-                                scope.launch {
-                                    try {
+                        val public = selected == RecoveryAiProvider.OpenRouter
+                        val snapshot = selectedModels[selected]
+                        val options = if (public) catalog?.models.orEmpty().map {
+                            ProviderModel(it.id, it.name, it.contextLength, setOf("text"), setOf("text"), zeroPrice = true)
+                        } else snapshot?.models.orEmpty()
+                        val fetchedAt = if (public) catalog?.updatedAt else snapshot?.updatedAt
+                        val fresh = if (public) catalog?.isFresh(System.currentTimeMillis()) else snapshot?.isFresh(System.currentTimeMillis())
+                        OutlinedTextField(model, { model = recoveryAiPrefix(it, 160) },
+                            Modifier.fillMaxWidth().testTag("ai-model-id"), enabled = !busy, label = { Text("ID модели") },
+                            singleLine = true, shape = fieldShape, colors = fieldColors)
+                        HubSelectionRow("Закрепить модель", pinned, { pinned = !pinned }, enabled = !busy, multiple = true)
+                        TextButton(onClick = {
+                            catalogLoading = true
+                            catalogError = null
+                            val provider = selected
+                            scope.launch {
+                                try {
+                                    if (provider == RecoveryAiProvider.OpenRouter) {
                                         catalog = catalogCache.refresh(force = true, fetch = session::refreshOpenRouterCatalog)
-                                    } catch (cancelled: CancellationException) { throw cancelled }
-                                    catch (_: Exception) { catalogError = "Не удалось обновить каталог моделей" }
-                                    finally { catalogLoading = false }
-                                }
-                            }, enabled = !busy && !catalogLoading, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)
-                                .testTag("ai-model-refresh")) {
-                                Text(if (catalogLoading) "Обновляем модели…" else "Обновить модели")
+                                    } else {
+                                        selectedModels = selectedModels + (provider to accountCatalog.refresh(provider, force = true))
+                                    }
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (problem: RecoveryAiServiceException) { catalogError = problem.message }
+                                catch (_: Exception) { catalogError = "Не удалось обновить каталог моделей" }
+                                finally { catalogLoading = false }
                             }
-                            catalog?.let { saved ->
-                                Text("Обновлено ${catalogDate.format(java.util.Date(saved.updatedAt))} · моделей ${saved.models.size}",
-                                    style = HubType.Metadata, color = HubPalette.Muted)
-                                if (!saved.isFresh(System.currentTimeMillis())) Text("Каталог устарел. Обновите список для автовыбора.",
-                                    style = HubType.Metadata, color = HubPalette.Muted)
-                                if (candidate == session.config && candidate.error == null && model !in saved.modelIds) {
-                                    Text("Сохранённая модель отсутствует в каталоге. Можно выбрать другую.",
-                                        style = HubType.Metadata, color = HubPalette.Muted)
-                                }
-                            }
-                            catalogError?.let { Text(it, style = HubType.Metadata, color = HubPalette.Danger) }
+                        }, enabled = !busy && !catalogLoading && (public || ready && !draftChanged),
+                            modifier = Modifier.heightIn(min = HubDimensions.TouchTarget).testTag("ai-model-refresh")) {
+                            Text(if (catalogLoading) "Обновляем модели…" else "Обновить модели")
                         }
+                        if (!public && (!ready || draftChanged)) {
+                            Text("Для получения каталога сначала сохраните подключение.", style = HubType.Metadata, color = HubPalette.Muted)
+                        }
+                        if (fetchedAt != null) {
+                            val updated = catalogDate.format(java.util.Date(fetchedAt))
+                            Text("Обновлено $updated · моделей ${options.size}", style = HubType.Metadata, color = HubPalette.Muted)
+                            Text(if (public) "Публичный каталог. Доступ аккаунта зависит от провайдера."
+                                else "Каталог подключения. Доступ к генерации и тариф проверяются отдельно.",
+                                style = HubType.Metadata, color = HubPalette.Muted)
+                            if (fresh == false) Text("Каталог устарел", style = HubType.Metadata, color = HubPalette.Danger)
+                            if (options.none { it.id == model } && !(public && model == RecoveryAiProvider.OpenRouter.model)) {
+                                Text("Указанного ID нет в полученном каталоге.", style = HubType.Metadata, color = HubPalette.Muted)
+                            }
+                            OutlinedTextField(catalogQuery, { catalogQuery = it.take(120) }, Modifier.fillMaxWidth(),
+                                label = { Text("Поиск моделей") }, singleLine = true, shape = fieldShape, colors = fieldColors)
+                            HubSelectionRow("С подтверждённой нулевой ценой", requireKnownPrice,
+                                { requireKnownPrice = !requireKnownPrice }, enabled = !busy, multiple = true)
+                            val matches = options.filter {
+                                (!requireKnownPrice || it.zeroPrice) &&
+                                    (it.name.contains(catalogQuery.trim(), true) || it.id.contains(catalogQuery.trim(), true))
+                            }
+                            if (matches.isEmpty()) Text("Подходящих моделей нет", style = HubType.Metadata, color = HubPalette.Muted)
+                            var limit by remember(catalogQuery, selected, requireKnownPrice) { mutableIntStateOf(24) }
+                            matches.take(limit).forEach { option ->
+                                val supporting = buildList {
+                                    if (option.name != option.id) add(option.id)
+                                    if (option.input.isNotEmpty() && option.output.isNotEmpty()) add("Текст")
+                                    option.contextWindow?.let { add("$it токенов") }
+                                    add(if (option.zeroPrice) "Нулевая цена" else "Тариф и возможности не указаны")
+                                }.joinToString(" · ")
+                                HubSelectionRow(option.name, model == option.id, { model = option.id; pinned = true },
+                                    enabled = !busy, supporting = supporting)
+                            }
+                            if (matches.size > limit) TextButton(onClick = { limit += 24 }, enabled = !busy) {
+                                Text("Показать ещё")
+                            }
+                        }
+                        catalogError?.let { Text(it, style = HubType.Metadata, color = HubPalette.Danger) }
                         if (selected.modelsUrl.isNotEmpty()) TextButton(onClick = { openPage(selected.modelsUrl) }, enabled = !busy) {
-                            Text("Каталог моделей")
+                            Text("Каталог провайдера")
                         }
                     }
                     AiSettingsTab.Rules -> {
+                        Text("Режим выполнения", style = HubType.Section)
+                        AiExecutionMode.entries.forEach { mode ->
+                            HubSelectionRow(mode.label, executionMode == mode, { executionMode = mode },
+                                enabled = !busy, modifier = Modifier.testTag("ai-execution-${mode.name}"))
+                        }
+                        HubSelectionRow("Разрешить облачную обработку", cloudAllowed, { cloudAllowed = !cloudAllowed },
+                            enabled = !busy, multiple = true)
+                        HubSelectionRow("Только запросы с пределом цены 0", zeroCost, { zeroCost = !zeroCost },
+                            enabled = !busy, multiple = true)
+                        HubSelectionRow("Разрешить согласованную резервную модель", reserveAllowed, { reserveAllowed = !reserveAllowed },
+                            enabled = !busy, multiple = true)
+                        HubSelectionRow("Обновлять каталоги подключений раз в сутки", automaticAccountCatalog, {
+                            updatingSchedule = true
+                            scope.launch {
+                                try {
+                                    val enabled = !automaticAccountCatalog
+                                    accountCatalog.setAutomatic(enabled)
+                                    automaticAccountCatalog = enabled
+                                    catalogError = null
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { catalogError = "Не удалось изменить расписание" }
+                                finally { updatingSchedule = false }
+                            }
+                        }, enabled = !busy && !updatingSchedule, multiple = true)
                         if (selected == RecoveryAiProvider.OpenRouter) {
                             HubSelectionRow("Автовыбор бесплатной модели для текста", autoText, { autoText = !autoText },
                                 enabled = !busy, multiple = true)
-                            if (autoText) Text("Чат и AI-центр подберут модель из свежего каталога. Ручная модель используется для проверки подключения.",
-                                style = HubType.Metadata, color = HubPalette.Muted)
-                            Text("Нулевая цена запроса ограничена при автовыборе и тесте подключения.",
-                                style = HubType.Metadata, color = HubPalette.Muted)
-                            HubSelectionRow("Обновлять каталог раз в сутки", automaticCatalog, {
+                            HubSelectionRow("Обновлять публичный каталог раз в сутки", automaticCatalog, {
                                 val enabled = !automaticCatalog
                                 updatingSchedule = true
                                 scope.launch {
@@ -350,14 +386,15 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                                     finally { updatingSchedule = false }
                                 }
                             }, enabled = !busy && !updatingSchedule, multiple = true)
-                            Text("Расписание сохраняется сразу. Обновление запрашивает публичный список при доступной сети.",
-                                style = HubType.Metadata, color = HubPalette.Muted)
-                            catalogError?.let { Text(it, style = HubType.Metadata, color = HubPalette.Danger) }
-                        } else {
-                            Text("Закреплённая модель", style = HubType.Section)
-                            Text("Для ${selected.label} используется модель из вкладки «Модели».",
-                                style = HubType.Body, color = HubPalette.Muted)
                         }
+                        Text(when (executionMode) {
+                            AiExecutionMode.Private -> "Облачные запросы выключены. Локальные инструменты остаются доступны."
+                            AiExecutionMode.Free -> "Выполнение разрешено через OpenRouter с пределом цены 0."
+                            AiExecutionMode.Quality -> "При автовыборе учитывается запас контекста. Оценка качества модели показывается только при наличии сравнимых измерений."
+                            AiExecutionMode.Fast -> "При автовыборе учитывается измеренное время успешных запросов. Без измерений используется достаточный контекст."
+                            AiExecutionMode.Automatic -> "Для каждого запроса показываются модель, подключение и данные перед отправкой."
+                        }, style = HubType.Metadata, color = HubPalette.Muted)
+                        catalogError?.let { Text(it, style = HubType.Metadata, color = HubPalette.Danger) }
                     }
                 }
                 browserFailure?.let { address ->
@@ -384,7 +421,8 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                     failure = null
                     scope.launch {
                         try {
-                            session.save(candidate, key.trim(), removeKey, autoText.takeIf { selected == RecoveryAiProvider.OpenRouter })
+                            session.save(candidate, key.trim(), removeKey, autoText.takeIf { selected == RecoveryAiProvider.OpenRouter },
+                                executionRules, pinned, makeActive)
                             key = ""
                             onClose()
                         }

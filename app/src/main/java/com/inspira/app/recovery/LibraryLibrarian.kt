@@ -10,7 +10,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -19,7 +18,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class TopicProposal(val topic: String, val confidence: Int)
+internal data class TopicProposal(val topic: String, val confidence: Int, val evidence: String = "", val section: String? = null)
+internal data class LibrarianAssessment(val proposal: TopicProposal?, val summary: String, val reason: String?)
 internal data class LibrarianBatchProposal(val id: String, val topic: String, val expectedPayload: String)
 internal data class LibrarianBatchReceipt(val appliedPayloads: Map<String, String>)
 internal val LibraryEntry.canApplyLibrarianSuggestion: Boolean get() =
@@ -37,6 +37,36 @@ internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = empty
     return result.topic?.takeIf { result.confidence >= 6 }?.let { TopicProposal(it, result.confidence) }
 }
 
+internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sections: Map<String, List<String>>): LibrarianAssessment {
+    val scans = activeSearchScans().filter(String::isNotBlank).take(4)
+    val speech = boundTopicSpeech().filter(String::isNotBlank)
+    val body = readerBody.ifBlank { description }.ifBlank { sharedCaption }
+    val excerpts = listOf(body to "Текст публикации", scans.joinToString(" ") to "Распознанный текст",
+        speech.joinToString(" ") to "Транскрипция")
+    val (text, channel) = excerpts.firstOrNull { it.first.isNotBlank() } ?: ("" to "Заголовок")
+    val compact = text.replace(Regex("\\s+"), " ").trim().take(180)
+    val inferred = librarianProposal(availableTopics)?.let { proposal ->
+        availableTopics.singleOrNull { it.equals(proposal.topic, ignoreCase = true) }?.let { proposal.copy(topic = it) }
+    }
+    val evidence = excerpts.filter { it.first.isNotBlank() }.joinToString(" · ") { it.second }.ifBlank { channel }
+    val section = inferred?.let { match ->
+        val sourceText = listOf(readerTitle, text).joinToString(" ").lowercase(java.util.Locale.ROOT)
+        sections[match.topic].orEmpty().singleOrNull { name ->
+            val normalized = name.trim().lowercase(java.util.Locale.ROOT)
+            normalized.length >= 4 && Regex("(?<![\\p{L}\\p{N}])${Regex.escape(normalized)}(?![\\p{L}\\p{N}])")
+                .containsMatchIn(sourceText)
+        }
+    }
+    val reason = if (inferred != null) null else when {
+        needsImport -> "Анализ после загрузки"
+        state in setOf("FAILED", "ERROR") && compact.isBlank() -> "Исходник недоступен"
+        compact.isBlank() && visualAttachments.isNotEmpty() -> "Требуется распознавание"
+        compact.isBlank() -> "Недостаточно данных"
+        else -> "Нет уверенного совпадения с темами"
+    }
+    return LibrarianAssessment(inferred?.copy(evidence = evidence, section = section), compact, reason)
+}
+
 @Composable
 internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, onBack: () -> Unit,
     onOpen: (String) -> Unit,
@@ -52,17 +82,23 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
     var lastBatch by remember { mutableStateOf<LibrarianBatchReceipt?>(null) }
     val unclassified = remember(entries) { entries.filter(LibraryEntry::canApplyLibrarianSuggestion) }
     val page = remember(unclassified, limit) { unclassified.take(limit) }
-    val suggestions by produceState<Map<String, TopicProposal?>?>(null, page) {
+    val suggestions by produceState<Map<String, LibrarianAssessment>?>(null, page, entries) {
         value = null
         value = withContext(Dispatchers.Default) {
             val topics = store.instagramTopics()
-            page.associate { entry -> ensureActive(); entry.id to entry.librarianProposal(topics) }
+            val sections = entries.asSequence().filter { it.topicSection != null }
+                .groupBy(LibraryEntry::topic).mapValues { (_, materials) -> materials.mapNotNull(LibraryEntry::topicSection).distinct() }
+            page.associate { entry -> ensureActive(); entry.id to entry.librarianAssessment(topics, sections) }
         }
     }
     val group = remember(page, suggestions) {
-        page.mapNotNull { entry -> suggestions?.get(entry.id)?.let {
+        page.mapNotNull { entry -> suggestions?.get(entry.id)?.proposal?.let {
             LibrarianBatchProposal(entry.id, it.topic, entry.json.toString())
         } }
+    }
+    val groups = remember(page, suggestions) {
+        page.sortedWith(compareByDescending<LibraryEntry> { suggestions?.get(it.id)?.proposal?.confidence ?: -1 }
+            .thenByDescending(LibraryEntry::savedAt)).groupBy { suggestions?.get(it.id)?.proposal?.topic }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("library-librarian")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -92,21 +128,16 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
         if (suggestions == null && page.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (unclassified.isEmpty()) Text("Все материалы распределены по темам", Modifier.padding(vertical = 16.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
-            items(page, key = LibraryEntry::id) { entry ->
-                val proposal = suggestions?.get(entry.id)
-                Surface(shape = RoundedCornerShape(12.dp), color = HubPalette.Surface) {
-                    Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(entry.readerTitle, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (proposal != null) Text(proposal.topic, color = HubPalette.Accent, fontSize = 13.sp)
-                        }
-                        HubIcon("next", "Открыть ${entry.readerTitle}", { onOpen(entry.id) })
-                        HubIcon("edit", "Выбрать тему для ${entry.readerTitle}", {
-                            selected = entry.id
-                            chosenTopic = proposal?.topic.orEmpty()
-                        }, enabled = !busy)
-                    }
+            groups.forEach { (topic, materials) ->
+                if (suggestions != null) item(key = "librarian-section:$topic") {
+                    Text(topic ?: "Без предложения", Modifier.padding(start = 4.dp, top = 6.dp),
+                        style = HubType.Section, color = HubPalette.Ink)
+                }
+                items(materials, key = LibraryEntry::id) { entry ->
+                    LibrarianMaterialCard(entry, store, suggestions?.get(entry.id), busy, onOpen = { onOpen(entry.id) }, onEdit = {
+                        selected = entry.id
+                        chosenTopic = suggestions?.get(entry.id)?.proposal?.topic.orEmpty()
+                    })
                 }
             }
             if (page.size < unclassified.size) item {
@@ -152,6 +183,12 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding()) {
             RecoverySheetHeader("Подтвердить тему", "Закрыть выбор темы", { selected = null }, busy)
             Text(entry.readerTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val proposal = suggestions?.get(entry.id)?.proposal
+            var includeSection by rememberSaveable(entry.id) { mutableStateOf(true) }
+            val suggestedSection = proposal?.takeIf { chosenTopic.trim() == it.topic }?.section
+            suggestedSection?.let { section ->
+                HubSelectionRow("Раздел · $section", includeSection, { includeSection = !includeSection }, multiple = true, enabled = !busy)
+            }
             OutlinedTextField(chosenTopic, { chosenTopic = it.take(100) }, Modifier.fillMaxWidth(),
                 enabled = !busy, singleLine = true, label = { Text("Тема") })
             Button(enabled = !busy && chosenTopic.isNotBlank() && chosenTopic.trim() != "Без темы", onClick = {
@@ -159,7 +196,15 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
                 busy = true
                 scope.launch {
                     try {
-                        val applied = withContext(Dispatchers.IO) { store.applyLibrarianTopic(entry.id, target) }
+                        val applied = withContext(Dispatchers.IO) {
+                            synchronized(store) {
+                                val current = store.find(entry.id) ?: return@synchronized false
+                                if (!current.canApplyLibrarianSuggestion || current.json.toString() != entry.json.toString()) return@synchronized false
+                                if (includeSection && suggestedSection != null) store.setMaterialTopicAndSection(entry.id, target, suggestedSection)
+                                else if (!store.applyLibrarianTopic(entry.id, target)) return@synchronized false
+                                true
+                            }
+                        }
                         feedback = if (applied) "Тема сохранена · $target" else "Материал уже изменён"
                         selected = null
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -167,6 +212,43 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
                     finally { busy = false }
                 }
             }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text("Сохранить тему") }
+        }
+    }
+}
+
+@Composable
+private fun LibrarianMaterialCard(
+    entry: LibraryEntry, store: LibraryStore, assessment: LibrarianAssessment?, busy: Boolean, onOpen: () -> Unit, onEdit: () -> Unit,
+) {
+    val source = entry.catalogSourceName()
+    val preview = remember(entry, store) {
+        entry.localCover(store)?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile)
+    }
+    val title = entry.readerTitle.ifBlank { source }
+    val shape = RoundedCornerShape(HubDimensions.FieldRadius)
+    Surface(shape = shape, color = HubPalette.Surface, modifier = Modifier.testTag("librarian-material-${entry.id}")) {
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (preview != null) LocalPicture(preview, "", Modifier.size(50.dp).padding(end = 5.dp), target = 100)
+            else Box(Modifier.size(45.dp), contentAlignment = Alignment.Center) {
+                SourceIcon(entry.catalogSourceKey(), Modifier.size(30.dp), originUrl = entry.url, monochrome = false)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, style = HubType.CardTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (assessment?.summary?.isNotBlank() == true && assessment.summary != title) {
+                    Text(assessment.summary, style = HubType.Body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Text(source, style = HubType.Metadata, color = HubPalette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val proposal = assessment?.proposal
+                if (proposal != null) {
+                    Text(listOfNotNull(proposal.topic, proposal.section).joinToString(" / "), style = HubType.Metadata,
+                        color = HubPalette.Accent)
+                    Text(proposal.evidence, style = HubType.Metadata, color = HubPalette.Muted)
+                } else assessment?.reason?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
+            }
+            Column {
+                HubIcon("next", "Открыть $title", onOpen)
+                HubIcon("edit", "Выбрать тему для $title", onEdit, enabled = !busy)
+            }
         }
     }
 }

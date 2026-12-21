@@ -180,7 +180,7 @@ class AiCenterRuntimeTest {
             val dialog = hasAnyAncestor(isDialog())
             compose.onNode(hasText(primary.id + " · openrouter.ai") and dialog).assertExists()
             compose.onNode(hasText(reserve.id, substring = true) and dialog).assertExists()
-            compose.onNode(hasText("нулевая цена", substring = true) and dialog).assertExists()
+            compose.onNode(hasText("Предел цены", substring = true) and dialog).assertExists()
             compose.onNodeWithText("Отмена").performClick()
             compose.onNodeWithTag("ai-chat-input").assertTextContains("Что сохранено о ремонте?")
             compose.onNodeWithText("Ответ AI").assertDoesNotExist()
@@ -201,9 +201,8 @@ class AiCenterRuntimeTest {
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("моделей 1", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("ai-model-picker").performScrollTo().performClick()
-        compose.onNodeWithText("Text model").performClick()
-        compose.onNodeWithText(model.id).assertIsDisplayed()
+        compose.onNodeWithText("Text model").performScrollTo().performClick()
+        compose.onNodeWithTag("ai-model-id").performScrollTo().assertTextContains(model.id)
         assertEquals(current, settings.config())
     }
 
@@ -235,11 +234,10 @@ class AiCenterRuntimeTest {
         assertTrue(saved.readerBody.contains("1:15"))
         assertEquals(id, saved.aiCenterReferences().single().text("materialId"))
         assertEquals(video.url, saved.aiCenterReferences().single().text("url"))
-        val openNote = compose.onNodeWithText("Открыть заметку").performScrollTo()
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("Открыть заметку") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
-        openNote.performClick()
+        compose.onNodeWithText("Открыть заметку").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(saved.id, opened) }
         store.close()
     }
@@ -278,6 +276,7 @@ class AiCenterRuntimeTest {
             }
             compose.onNodeWithTag("ai-mode-Video").performClick()
             compose.onNodeWithText("Список таймкодов").performScrollTo().performClick()
+            compose.onNodeWithText("Редактировать результат").performScrollTo().performClick()
             compose.onNodeWithTag("ai-center-result").performScrollTo().performTextReplacement("Мои правки")
             compose.runOnIdle { active.value = false }
             compose.waitForIdle()
@@ -309,7 +308,7 @@ class AiCenterRuntimeTest {
         compose.onNodeWithText("Отмена").performClick()
         assertNull(settings.lastCheck(openRouter.provider))
         compose.onNodeWithTag("ai-settings-Rules").performClick()
-        compose.onNodeWithText("Автовыбор бесплатной модели для текста").performClick()
+        compose.onNodeWithText("Автовыбор бесплатной модели для текста").performScrollTo().performClick()
         compose.onNodeWithTag("ai-settings-Connections").performClick()
         compose.onNodeWithText("Проверить подключение").performScrollTo().assertIsNotEnabled()
     }

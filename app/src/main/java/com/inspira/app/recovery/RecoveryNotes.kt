@@ -50,9 +50,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -323,6 +326,7 @@ private enum class NoteToolTab(val label: String) {
 
 private data class NoteEditPreview(val target: NoteEditTarget, val replacement: AnnotatedString, val remote: Boolean)
 
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 @Composable
 internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initialFolder: String = "",
     fullscreen: Boolean, onExpand: (() -> Unit)? = null,
@@ -331,7 +335,9 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
     val scope = rememberCoroutineScope()
     val authored = entry == null || entry.authoredNote
     val library by store.entries.collectAsState()
-    val versionedNote = entry?.id?.let { id -> library.firstOrNull { it.id == id } ?: entry }?.takeIf(LibraryEntry::authoredNote)
+    var autosaveNoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val versionedNote = (entry?.id ?: autosaveNoteId)?.let { id -> library.firstOrNull { it.id == id } ?: entry }
+        ?.takeIf(LibraryEntry::authoredNote)
     val noteVersions = remember(versionedNote) { versionedNote?.aiNoteVersions().orEmpty() }
     var showVersions by rememberSaveable { mutableStateOf(false) }
     var confirmClearVersions by rememberSaveable { mutableStateOf(false) }
@@ -356,6 +362,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
     var ready by remember { mutableStateOf(!authored) }
     var baseMaterialIds by remember { mutableStateOf(entry?.noteMaterialIds.orEmpty()) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var notice by rememberSaveable { mutableStateOf<String?>(null) }
     var chooser by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
     var properties by rememberSaveable { mutableStateOf(false) }
@@ -367,6 +374,9 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
     var corrections by remember { mutableStateOf<NoteEditPreview?>(null) }
     var aiEdit by remember { mutableStateOf<Pair<NoteAiAction, NoteEditTarget>?>(null) }
     var lastPersistedDraft by remember(storage) { mutableStateOf<NoteEditorDraft?>(null) }
+    var savedNoteDraft by remember(storage) { mutableStateOf<NoteEditorDraft?>(null) }
+    val editSessionId = rememberSaveable(storage) { java.util.UUID.randomUUID().toString() }
+    val noteWrites = remember(storage) { Mutex() }
     var afterCorrections by remember { mutableStateOf<TextFieldValue?>(null) }
     var networkCorrection by rememberSaveable { mutableStateOf(false) }
     var correctionTarget by remember { mutableStateOf<NoteEditTarget?>(null) }
@@ -392,31 +402,56 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             entry?.json?.optBoolean(NoteMarkdownKey) ?: false,
             entry?.attachments.orEmpty().map(JSONObject::toString), entry?.noteMaterialIds.orEmpty(),
             formatting = entry?.json?.text(NoteFormattingKey).orEmpty(),
-            baseAiTextFingerprint = entry?.takeIf(LibraryEntry::authoredNote)?.aiNoteText()?.fingerprint())
+            baseAiTextFingerprint = entry?.takeIf(LibraryEntry::authoredNote)?.aiNoteText()?.fingerprint(),
+            baseNoteFingerprint = entry?.takeIf(LibraryEntry::authoredNote)?.noteEditableFingerprint())
     }
     var baseAiTextFingerprint by rememberSaveable { mutableStateOf(initial.baseAiTextFingerprint) }
+    var baseNoteFingerprint by rememberSaveable { mutableStateOf(initial.baseNoteFingerprint) }
     val richFormatting = remember(bodyValue.annotatedString) { noteFormatting(bodyValue.annotatedString) }
     val draft = NoteEditorDraft(title, body, folder, pinned, kind, markdown, files.toList(), materialIds.toList(),
-        baseMaterialIds, initial.folder, initial.pinned, richFormatting, baseAiTextFingerprint)
+        baseMaterialIds, initial.folder, initial.pinned, richFormatting, baseAiTextFingerprint, autosaveNoteId, baseNoteFingerprint)
+    // Keep baseline bookkeeping out of the editor's dirty-state comparison.
+    fun NoteEditorDraft.editorContent() = copy(baseAiTextFingerprint = null, baseNoteFingerprint = null, autosaveNoteId = null)
+    val currentDraft by rememberUpdatedState(draft)
     val linkedMaterials = remember(library, materialIds) {
         val byId = library.associateBy(LibraryEntry::id)
         materialIds.mapNotNull(byId::get)
     }
     LaunchedEffect(storage) {
         if (authored) {
-            withContext(Dispatchers.IO) { storage.read() }?.let { restored ->
+            val stored = withContext(Dispatchers.IO) {
+                storage.read()?.let { restored ->
+                    val saved = (entry?.id ?: restored.autosaveNoteId)?.let(store::find)?.takeIf(LibraryEntry::authoredNote)
+                    Triple(restored, saved, saved?.matchesCommittedNoteDraft(restored) == true)
+                }
+            }
+            stored?.let { (restored, saved, replayed) ->
                 title = restored.title
                 bodyValue = TextFieldValue(formattedNoteText(restored.body, restored.formatting))
-                folder = if (restored.folder == restored.baseFolder) initial.folder else restored.folder
-                pinned = if (restored.pinned == restored.basePinned) initial.pinned else restored.pinned
+                folder = if (restored.folder == restored.baseFolder && entry != null) initial.folder else restored.folder
+                pinned = if (restored.pinned == restored.basePinned && entry != null) initial.pinned else restored.pinned
                 kind = restored.kind
                 markdown = restored.markdown
                 files = ArrayList(restored.attachments)
-                materialIds = ArrayList(restored.materialsAgainst(initial.materialIds))
-                baseMaterialIds = initial.materialIds
-                legacyDraftNeedsReview = entry != null && restored.baseAiTextFingerprint == null &&
-                    AiNoteText(restored.body, restored.formatting, restored.markdown) != entry.aiNoteText()
+                materialIds = ArrayList(if (entry != null) restored.materialsAgainst(initial.materialIds) else restored.materialIds)
+                baseMaterialIds = if (entry != null) initial.materialIds else restored.baseMaterialIds
+                val sameAttachments = entry != null && restored.attachments == entry.attachments.map(JSONObject::toString)
+                val sameKind = entry != null && restored.kind.orEmpty() == entry.json.text(NoteKindKey)
+                val unchangedLegacy = entry != null &&
+                    AiNoteText(restored.body, restored.formatting, restored.markdown) == entry.aiNoteText() &&
+                    restored.title == entry.title && sameAttachments && sameKind &&
+                    restored.folder == restored.baseFolder && restored.pinned == restored.basePinned &&
+                    restored.materialIds == restored.baseMaterialIds
+                legacyDraftNeedsReview = entry != null && restored.baseNoteFingerprint == null && !unchangedLegacy
                 baseAiTextFingerprint = if (legacyDraftNeedsReview) null else restored.baseAiTextFingerprint ?: baseAiTextFingerprint
+                baseNoteFingerprint = if (unchangedLegacy && restored.baseNoteFingerprint == null) entry?.noteEditableFingerprint()
+                    else restored.baseNoteFingerprint
+                autosaveNoteId = restored.autosaveNoteId
+                if (saved != null && replayed) {
+                    baseNoteFingerprint = saved.noteEditableFingerprint()
+                    baseAiTextFingerprint = saved.aiNoteText().fingerprint()
+                    savedNoteDraft = restored
+                }
             }
             ready = true
         }
@@ -424,22 +459,71 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
     LaunchedEffect(draft, ready, busy) {
         if (authored && ready && !busy) {
             try {
-                withContext(Dispatchers.IO) {
-                    if (draft == initial) storage.clearMetadata() else storage.write(draft)
+                noteWrites.withLock {
+                    val pending = currentDraft
+                    withContext(Dispatchers.IO) {
+                        if (pending == initial) storage.clearMetadata() else storage.write(pending)
+                    }
+                    lastPersistedDraft = pending
                 }
-                lastPersistedDraft = draft
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "Не удалось обновить черновик" }
         }
     }
-    fun leave(after: () -> Unit) {
+    suspend fun saveAuthored(pending: NoteEditorDraft) {
+        val id = if (entry == null) autosaveNoteId ?: java.util.UUID.randomUUID().toString() else null
+        autosaveNoteId = id
+        val writing = pending.copy(autosaveNoteId = id, baseAiTextFingerprint = baseAiTextFingerprint,
+            baseNoteFingerprint = baseNoteFingerprint)
+        val saved = withContext(Dispatchers.IO) {
+            storage.write(writing)
+            store.commitAuthoredNoteDraft(writing, draftRoot, entry?.id, editSessionId) { ensureActive() }
+        }
+        baseAiTextFingerprint = saved.aiNoteText().fingerprint()
+        baseNoteFingerprint = saved.noteEditableFingerprint()
+        savedNoteDraft = writing
+        error = null
+    }
+    LaunchedEffect(storage) {
+        if (!authored) return@LaunchedEffect
+        snapshotFlow { Triple(currentDraft.editorContent(), ready && !busy, legacyDraftNeedsReview) }.debounce(900).collect { (_, canSave, review) ->
+            if (!canSave || review) return@collect
+            try {
+                noteWrites.withLock {
+                    val pending = currentDraft
+                    if (!ready || busy || legacyDraftNeedsReview || !pending.hasSaveableContent && entry == null && autosaveNoteId == null ||
+                        (savedNoteDraft ?: initial).editorContent() == pending.editorContent()) return@withLock
+                    saveAuthored(pending)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "Не удалось сохранить заметку. Черновик сохранён." }
+        }
+    }
+    fun leave(after: () -> Unit, keepDraft: Boolean = false) {
         if (busy || !ready) return
         if (chooser) { chooser = false; return }
         busy = true
         scope.launch {
             try {
-                if (authored) withContext(Dispatchers.IO) {
-                    if (draft == initial) storage.complete() else storage.write(draft)
+                if (authored) noteWrites.withLock {
+                    val pending = currentDraft
+                    val dirty = (savedNoteDraft ?: initial).editorContent() != pending.editorContent()
+                    var committed = false
+                    if (!keepDraft && !legacyDraftNeedsReview && dirty && (pending.hasSaveableContent || entry != null || autosaveNoteId != null)) {
+                        try {
+                            saveAuthored(pending)
+                            committed = true
+                        }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            error = e.message ?: "Не удалось сохранить заметку. Черновик сохранён."
+                            return@launch
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        if (!keepDraft && (committed || !dirty)) storage.complete()
+                        else storage.write(pending)
+                    }
                 }
                 after()
             } catch (e: CancellationException) { throw e }
@@ -477,12 +561,13 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
         val source = target.original
         busy = true
         error = null
+        notice = null
         scope.launch {
             try {
                 val result = withContext(Dispatchers.Default) {
                     reviseNoteFormatting(source, OcrProofreader.load(context), options)
                 }
-                if (result.text == source.text) error = "Правки не найдены"
+                if (result.text == source.text) notice = "Правки не найдены"
                 else if (body.length - source.length + result.length > bodyLimit) error = "Исправленный текст слишком длинный"
                 else corrections = NoteEditPreview(target, result, remote = false)
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -540,6 +625,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                     HubIcon("back", if (chooser) "Назад к заметке" else "Закрыть заметку", ::close, enabled = ready && !busy)
                 }, supporting = if (authored && !chooser && ready) {
                     when {
+                        savedNoteDraft?.editorContent() == draft.editorContent() -> "Заметка сохранена"
                         draft == initial -> folder.ifBlank { null }
                         lastPersistedDraft == draft -> "Черновик сохранён"
                         else -> "Несохранённые изменения"
@@ -602,7 +688,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                                     markdown = !markdown
                                     preview = false
                                 })
-                            if (authored && entry != null) HubMenuAction("В корзину", destructive = true, onClick = {
+                            if (authored && versionedNote != null) HubMenuAction("В корзину", destructive = true, onClick = {
                                 actions = false
                                 confirmDelete = true
                             })
@@ -728,6 +814,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                 }
             }
             error?.let { Text(it, color = HubPalette.Danger, style = HubType.Metadata) }
+            notice?.let { Text(it, color = HubPalette.Muted, style = HubType.Metadata) }
             val attachmentCount = files.size + materialIds.size
             if (fullscreen && authored) {
                 HorizontalDivider(color = HubPalette.Border)
@@ -817,7 +904,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                         { pinned = !pinned }, enabled = !busy, selected = pinned)
                 }
             }
-            if (!fullscreen && onExpand != null) TextButton(onClick = { leave(onExpand) }, enabled = !busy,
+            if (!fullscreen && onExpand != null) TextButton(onClick = { leave(onExpand, keepDraft = true) }, enabled = !busy,
                 modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
                 Text(if (attachmentCount == 0) "Открыть редактор" else "Вложения · $attachmentCount · Открыть редактор")
             }
@@ -832,74 +919,26 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                         error = null
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) {
-                                    val assets = files.map(::JSONObject)
-                                    check(!authored || assets.all { asset -> localImage(asset)?.let {
-                                        it.isFile && it.length() > 0 && (!asset.has("byteSize") || it.length() == asset.optLong("byteSize"))
-                                    } == true }) {
-                                        "Одно из вложений недоступно. Добавьте его снова"
+                                if (authored) noteWrites.withLock {
+                                    val pending = currentDraft
+                                    if ((savedNoteDraft ?: initial).editorContent() != pending.editorContent()) {
+                                        saveAuthored(pending)
                                     }
-                                    if (authored) assets.forEach { asset ->
-                                        val local = checkNotNull(localImage(asset))
-                                        if (local.parentFile == draftRoot) {
-                                            check(hash(local) == asset.text("sha256")) { "Вложение повреждено" }
-                                            val temp = File.createTempFile(".note-", ".part", store.mediaRoot)
-                                            try {
-                                                local.copyTo(temp, overwrite = true)
-                                                installVerifiedMediaDownload(temp, store.mediaRoot)
-                                            } finally { temp.delete() }
-                                        }
-                                    }
-                                    val attachments = JSONArray(assets)
-                                    fun organize(record: JSONObject, current: LibraryEntry? = null, updateMarkdown: Boolean = true) {
-                                        val latestFolder = if (current != null && folder == initial.folder) current.noteFolder else folder
-                                        val latestPin = if (current != null && pinned == initial.pinned) current.notePinned else pinned
-                                        record.applyNoteOrganization(latestFolder, latestPin, NoteView.entries.firstOrNull { it.name == kind })
-                                        if (updateMarkdown) {
-                                            if (markdown) record.put(NoteMarkdownKey, true) else record.remove(NoteMarkdownKey)
-                                        }
-                                        if (materialIds.isEmpty()) record.remove(NoteMaterialsKey) else record.putNoteMaterials(materialIds)
-                                    }
-                                    if (entry == null) store.saveSharedContent(body.ifBlank { title },
-                                        attachments, importEdits = ImportEdits(title = title), saveInNotes = true,
-                                        configureNote = {
-                                            organize(it)
-                                            if (body.isNotBlank()) it.put("originalText", body)
-                                            if (richFormatting.isNotBlank()) it.put(NoteFormattingKey, richFormatting)
-                                        })
-                                    else store.edit(entry.id, requirePresent = true) { record ->
-                                        val latest = LibraryEntry(record)
-                                        var updateAiText = true
-                                        if (latest.authoredNote) {
-                                            val workingText = AiNoteText(body, richFormatting, markdown)
-                                            val savedText = latest.aiNoteText()
-                                            val baseline = baseAiTextFingerprint
-                                            updateAiText = if (baseline == null) workingText != savedText else workingText.fingerprint() != baseline
-                                            check(!updateAiText || workingText == savedText || baseline == null || savedText.fingerprint() == baseline) {
-                                                "Текст заметки уже изменён. Ваш черновик сохранён."
-                                            }
-                                            if (updateAiText) record.preserveAiNoteVersion(latest, workingText)
-                                        }
-                                        if (authored) {
-                                            val mergedIds = draft.materialsAgainst(latest.noteMaterialIds)
-                                            organize(record, latest, updateMarkdown = updateAiText)
-                                            if (mergedIds.isEmpty()) record.remove(NoteMaterialsKey) else record.putNoteMaterials(mergedIds)
-                                        }
-                                        if (title.isNotBlank() && title.trim() != entry.title) {
+                                    withContext(Dispatchers.IO) { storage.complete() }
+                                } else withContext(Dispatchers.IO) {
+                                    val original = checkNotNull(entry)
+                                    store.edit(original.id, requirePresent = true) { record ->
+                                        if (title.isNotBlank() && title.trim() != original.title) {
                                             record.put("title", title.trim()).put("recoveryTitleOrigin", "user")
                                         }
-                                        if (authored) record.put("attachments", attachments)
-                                        if (updateAiText) {
-                                            if (richFormatting.isBlank()) record.remove(NoteFormattingKey)
-                                            else record.put(NoteFormattingKey, richFormatting)
-                                        }
+                                        if (richFormatting.isBlank()) record.remove(NoteFormattingKey)
+                                        else record.put(NoteFormattingKey, richFormatting)
                                         if (editsBody) {
-                                            if (updateAiText && body != latest.readerBody) record.put("recoveryReadingText", body)
+                                            if (body != LibraryEntry(record).readerBody) record.put("recoveryReadingText", body)
                                                 .put(READER_LITERAL_EDIT_KEY, true)
                                         } else record.put("note", body)
                                     }
                                 }
-                                if (authored) withContext(Dispatchers.IO) { storage.complete() }
                                 onClose()
                             } catch (e: CancellationException) { throw e }
                             catch (e: Exception) { error = e.message ?: "Не удалось сохранить заметку" }
@@ -964,47 +1003,36 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
         }, Modifier.padding(vertical = 8.dp), enabled = options.any)
     }
     corrections?.let { revision ->
-        KnowledgeBottomSheet(onDismiss = { corrections = null }, busy = false, page = "note-proofreading") {
-            RecoverySheetHeader("Предлагаемые правки", "Закрыть правки", { corrections = null })
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
-                Text(if (revision.target.selected) "Исходный фрагмент" else "Исходный текст", style = HubType.CardTitle)
-                Text(revision.target.original, style = HubType.Body, color = HubPalette.Muted)
-                Text(if (revision.remote) "Предложение модели" else "После правки", style = HubType.CardTitle)
-                Text(revision.replacement, style = HubType.Body)
-                if (revision.remote && revision.target.original.spanStyles.isNotEmpty()) {
-                    Text("В заменённом тексте будет использовано обычное форматирование.", style = HubType.Metadata)
-                }
-            }
-            HubPrimaryButton("Применить правки", {
-                try {
-                    val next = revision.target.applyTo(bodyValue, revision.replacement, bodyLimit)
-                    networkCorrection = revision.remote
-                    afterCorrections = null
-                    beforeCorrections = bodyValue
-                    bodyValue = next
-                    preview = false
-                } catch (failure: Exception) { error = failure.message ?: "Не удалось применить правку" }
-                corrections = null
-            }, Modifier.padding(vertical = 8.dp))
+        NoteRevisionReview(revision.target, revision.replacement, revision.remote, onClose = { corrections = null }) { accepted ->
+            try {
+                val next = revision.target.applyReviewedChanges(bodyValue, accepted, bodyLimit)
+                networkCorrection = revision.remote
+                afterCorrections = null
+                beforeCorrections = bodyValue
+                bodyValue = next
+                preview = false
+            } catch (failure: Exception) { error = failure.message ?: "Не удалось применить правку" }
+            corrections = null
         }
     }
     if (confirmLegacyDraft) AlertDialog(
         onDismissRequest = { confirmLegacyDraft = false },
         title = { Text("Проверить восстановленный черновик?") },
-        text = { Text("У старого черновика нет данных об исходной версии. Сохранение заменит текущий текст. Предыдущий текст будет доступен в истории версий.") },
+        text = { Text("У старого черновика нет полной исходной версии. Сохранение применит его текст, вложения и настройки к заметке. Предыдущий текст останется в истории.") },
         confirmButton = { TextButton(onClick = {
             baseAiTextFingerprint = versionedNote?.aiNoteText()?.fingerprint()
+            baseNoteFingerprint = versionedNote?.noteEditableFingerprint()
             legacyDraftNeedsReview = false
             confirmLegacyDraft = false
         }) { Text("Разрешить сохранение") } },
         dismissButton = { TextButton(onClick = { confirmLegacyDraft = false }) { Text("Отмена") } },
     )
-    if (confirmDelete && authored && entry != null) AlertDialog(
+    if (confirmDelete && versionedNote != null) AlertDialog(
         onDismissRequest = { if (!busy) confirmDelete = false },
         title = { Text("Переместить заметку в корзину?") },
         text = {
-            Text(if (draft == initial) "Заметку можно восстановить из корзины. Связанные материалы останутся в библиотеке."
+            Text(if ((savedNoteDraft ?: initial).editorContent() == draft.editorContent())
+                    "Заметку можно восстановить из корзины. Связанные материалы останутся в библиотеке."
                 else "Из корзины можно восстановить сохранённую версию. Несохранённые изменения и вложения черновика будут удалены.")
         },
         dismissButton = { TextButton(onClick = { confirmDelete = false }, enabled = !busy) { Text("Отмена") } },
@@ -1013,10 +1041,12 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                 busy = true
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) {
-                            check(store.find(entry.id) != null) { "Заметка больше недоступна" }
-                            store.setDeleted(entry.id, true)
-                            storage.complete()
+                        noteWrites.withLock {
+                            withContext(Dispatchers.IO) {
+                                check(store.find(versionedNote.id) != null) { "Заметка больше недоступна" }
+                                store.setDeleted(versionedNote.id, true)
+                                storage.complete()
+                            }
                         }
                         onClose()
                     } catch (e: CancellationException) { throw e }

@@ -30,6 +30,8 @@ internal class RecoveryAiChatSession(
         private set
     var automaticTextModel by mutableStateOf(settings.autoOpenRouter())
         private set
+    var executionRules by mutableStateOf(settings.rules())
+        private set
     var draft by mutableStateOf(TextFieldValue())
     var attachment by mutableStateOf<RecoveryChatAttachment?>(null)
     var turns by mutableStateOf(emptyList<RecoveryAiTurn>())
@@ -62,6 +64,7 @@ internal class RecoveryAiChatSession(
     fun savedConfig(provider: RecoveryAiProvider) = settings.config(provider)
     fun hasSavedCredential(config: RecoveryAiConfig) = settings.hasCredential(config)
     fun lastConnectionCheck(provider: RecoveryAiProvider) = settings.lastCheck(provider)
+    fun modelPinned(provider: RecoveryAiProvider) = settings.modelPinned(provider)
 
     fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?): RecoveryChatRequest {
         val history = aiChatHistory(turns)
@@ -85,24 +88,17 @@ internal class RecoveryAiChatSession(
         connectionRevision = revision
         hasCredential = settings.hasCredential(saved)
         automaticTextModel = settings.autoOpenRouter()
+        executionRules = settings.rules()
     }
 
-    suspend fun save(newConfig: RecoveryAiConfig, replacement: String, erase: Boolean, autoText: Boolean? = null) {
-        val storedCredential = withContext(Dispatchers.IO) {
-            settings.save(newConfig, replacement, erase, autoText)
-            settings.hasCredential(newConfig)
+    suspend fun save(
+        newConfig: RecoveryAiConfig, replacement: String, erase: Boolean, autoText: Boolean? = null,
+        rules: AiExecutionRules? = null, pinned: Boolean? = null, makeActive: Boolean = true,
+    ) {
+        withContext(Dispatchers.IO) {
+            settings.save(newConfig, replacement, erase, autoText, rules, pinned, makeActive)
         }
-        // Settings can also open outside the chat while a response is in flight.
-        if (newConfig != config || settings.connectionRevision() != connectionRevision) {
-            active?.cancel()
-            turns = emptyList()
-            scopedConversations.clear()
-            stopped = false
-        }
-        config = newConfig
-        connectionRevision = settings.connectionRevision()
-        hasCredential = storedCredential
-        automaticTextModel = settings.autoOpenRouter()
+        reloadSettings()
         error = null
     }
 
@@ -114,11 +110,9 @@ internal class RecoveryAiChatSession(
     }
 
     fun prepareConnectionProbe(chosen: RecoveryAiConfig): AiModelRoute? {
-        if (config != chosen || chosen.provider != RecoveryAiProvider.OpenRouter) return null
-        return AiModelRoute(chosen, settings.connectionRevision(), frozenText = aiConnectionProbe(chosen).apply {
-            put("provider", org.json.JSONObject().put("allow_fallbacks", false).put("require_parameters", true)
-                .put("max_price", org.json.JSONObject().put("prompt", 0).put("completion", 0).put("request", 0)))
-        }.toString())
+        if (config != chosen || chosen.provider != RecoveryAiProvider.OpenRouter || !executionRules.allowsCloud) return null
+        return AiModelRoute(chosen, settings.connectionRevision(), frozenText = aiConnectionProbe(chosen).toString(),
+            enforceZeroPrice = true)
     }
 
     suspend fun testConnection(route: AiModelRoute) {
@@ -206,11 +200,12 @@ internal class RecoveryChatSessions : ViewModel() {
 @Composable
 internal fun AiModelRouteConsent(route: AiModelRoute) {
     Text(listOfNotNull(route.primary.model, route.primary.endpoint?.host).joinToString(" · "), style = HubType.CardTitle)
-    if (!route.automatic) return
     route.reserve?.let { reserve ->
         Text("При недоступности модели или временном лимите тот же запрос может один раз получить ${reserve.model}.",
             style = HubType.Body)
     }
-    Text("OpenRouter может передать данные поставщику выбранной модели. Для этой отправки задана нулевая цена ввода, вывода и обращения. Действуют лимиты сервиса.",
+    Text(if (route.primary.provider == RecoveryAiProvider.OpenRouter)
+        "OpenRouter может передать данные поставщику модели. Предел цены ввода, вывода и обращения равен нулю."
+    else "Стоимость зависит от тарифа и доступности модели в вашем аккаунте.",
         style = HubType.Metadata, color = HubPalette.Muted)
 }
