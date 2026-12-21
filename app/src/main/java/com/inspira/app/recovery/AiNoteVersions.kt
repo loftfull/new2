@@ -26,7 +26,7 @@ internal fun LibraryEntry.aiNoteText(): AiNoteText =
     AiNoteText(readerBody, json.text(NoteFormattingKey), json.optBoolean(NoteMarkdownKey))
 
 internal fun LibraryEntry.aiNoteVersions(): List<AiNoteVersion> {
-    if (!isAiResultNote) return emptyList()
+    if (!authoredNote) return emptyList()
     val rows = json.optJSONArray(AiNoteVersionsKey) ?: return emptyList()
     return (0 until minOf(rows.length(), AiNoteVersionCount)).mapNotNull { index ->
         val row = rows.optJSONObject(index) ?: return@mapNotNull null
@@ -42,7 +42,7 @@ internal fun LibraryEntry.aiNoteVersions(): List<AiNoteVersion> {
 }
 
 internal fun JSONObject.preserveAiNoteVersion(current: LibraryEntry, next: AiNoteText) {
-    if (!current.isAiResultNote || current.aiNoteText() == next) return
+    if (!current.authoredNote || current.aiNoteText() == next) return
     val previous = AiNoteVersion(UUID.randomUUID().toString(), current.noteModified.coerceAtLeast(1), current.aiNoteText())
     val versions = JSONArray()
     var budget = AiNoteVersionBudget
@@ -58,7 +58,7 @@ internal fun JSONObject.preserveAiNoteVersion(current: LibraryEntry, next: AiNot
 
 internal fun LibraryStore.clearAiNoteVersions(id: String) {
     edit(id, requirePresent = true) {
-        check(LibraryEntry(it).isAiResultNote) { "История этой заметки недоступна" }
+        check(LibraryEntry(it).authoredNote) { "История этой заметки недоступна" }
         it.remove(AiNoteVersionsKey)
     }
 }

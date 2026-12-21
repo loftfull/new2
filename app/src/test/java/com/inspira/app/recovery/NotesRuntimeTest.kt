@@ -152,13 +152,18 @@ class NotesRuntimeTest {
         field.assertTextContains("сделать сайт")
         editorAction("Отменить корректуру")
         field.assertTextContains("зделать сайт")
-        applyCorrection()
+        editorAction("Повторить правку")
+        field.assertTextContains("сделать сайт")
+        compose.onNodeWithTag("note-mode-Ai").performClick()
+        compose.onNodeWithTag("note-ai-Improve").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("workspace-note-ai-toolbar.png")
         compose.onNodeWithText("Сохранить заметку").performClick()
         compose.waitUntil(15_000) { store.find(note)?.readerBody == "сделать сайт" }
         val saved = checkNotNull(store.find(note))
         val span = formattedNoteText(saved.readerBody, saved.json.text(NoteFormattingKey)).spanStyles.single()
         assertEquals(FontWeight.Bold, span.item.fontWeight)
         assertEquals("сделать", saved.readerBody.substring(span.start, span.end))
+        assertEquals(listOf("Старая заметка"), saved.aiNoteVersions().map { it.text.body })
     }
 
     @Test fun aiNoteHistoryPreviewsPastTextAndRestoresOnlyAfterSaving() {
@@ -275,9 +280,9 @@ class NotesRuntimeTest {
         compose.runOnIdle { fontScale.floatValue = 2f }
         compose.onNodeWithContentDescription("Добавить вложение").assertIsDisplayed()
         compose.onNodeWithContentDescription("Форматирование").performClick()
-        compose.onNodeWithText("Заголовок").assertIsDisplayed()
-        compose.onNodeWithText("Список").assertIsDisplayed()
-        compose.onNodeWithText("Чек-лист").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Заголовок").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Список").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Чек-лист").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithTag("notes-body-field").assertTextContains("- [ ] Проверить вложения")
         compose.onNodeWithContentDescription("Закрепить заметку").performClick()
         compose.onRoot().captureRoboImage("workspace-note-editor-320-large.png")

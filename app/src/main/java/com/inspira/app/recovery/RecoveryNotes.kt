@@ -317,6 +317,12 @@ private fun SavedLinkRow(entry: LibraryEntry, onOpen: () -> Unit) {
     }
 }
 
+private enum class NoteToolTab(val label: String) {
+    Text("Текст"), Insert("Вставка"), Ai("AI"),
+}
+
+private data class NoteEditPreview(val target: NoteEditTarget, val replacement: AnnotatedString, val remote: Boolean)
+
 @Composable
 internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initialFolder: String = "",
     fullscreen: Boolean, onExpand: (() -> Unit)? = null,
@@ -325,8 +331,8 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
     val scope = rememberCoroutineScope()
     val authored = entry == null || entry.authoredNote
     val library by store.entries.collectAsState()
-    val latestAiNote = entry?.id?.let { id -> library.firstOrNull { it.id == id } ?: entry }?.takeIf(LibraryEntry::isAiResultNote)
-    val noteVersions = remember(latestAiNote) { latestAiNote?.aiNoteVersions().orEmpty() }
+    val versionedNote = entry?.id?.let { id -> library.firstOrNull { it.id == id } ?: entry }?.takeIf(LibraryEntry::authoredNote)
+    val noteVersions = remember(versionedNote) { versionedNote?.aiNoteVersions().orEmpty() }
     var showVersions by rememberSaveable { mutableStateOf(false) }
     var confirmClearVersions by rememberSaveable { mutableStateOf(false) }
     val knownFolders by store.noteFolders.collectAsState()
@@ -356,9 +362,16 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
     var preview by rememberSaveable { mutableStateOf(false) }
     var actions by remember { mutableStateOf(false) }
     var attachmentsMenu by remember { mutableStateOf(false) }
-    var formatting by rememberSaveable { mutableStateOf(false) }
+    var toolbar by rememberSaveable { mutableStateOf<NoteToolTab?>(null) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
-    var corrections by remember { mutableStateOf<AnnotatedString?>(null) }
+    var corrections by remember { mutableStateOf<NoteEditPreview?>(null) }
+    var aiEdit by remember { mutableStateOf<Pair<NoteAiAction, NoteEditTarget>?>(null) }
+    var lastPersistedDraft by remember(storage) { mutableStateOf<NoteEditorDraft?>(null) }
+    var afterCorrections by remember { mutableStateOf<TextFieldValue?>(null) }
+    var networkCorrection by rememberSaveable { mutableStateOf(false) }
+    var correctionTarget by remember { mutableStateOf<NoteEditTarget?>(null) }
+    var legacyDraftNeedsReview by rememberSaveable { mutableStateOf(false) }
+    var confirmLegacyDraft by rememberSaveable { mutableStateOf(false) }
     var beforeCorrections by remember { mutableStateOf<TextFieldValue?>(null) }
     var correctionOptions by rememberSaveable { mutableStateOf(false) }
     var correctGrammar by rememberSaveable { mutableStateOf(true) }
@@ -379,7 +392,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             entry?.json?.optBoolean(NoteMarkdownKey) ?: false,
             entry?.attachments.orEmpty().map(JSONObject::toString), entry?.noteMaterialIds.orEmpty(),
             formatting = entry?.json?.text(NoteFormattingKey).orEmpty(),
-            baseAiTextFingerprint = entry?.takeIf(LibraryEntry::isAiResultNote)?.aiNoteText()?.fingerprint())
+            baseAiTextFingerprint = entry?.takeIf(LibraryEntry::authoredNote)?.aiNoteText()?.fingerprint())
     }
     var baseAiTextFingerprint by rememberSaveable { mutableStateOf(initial.baseAiTextFingerprint) }
     val richFormatting = remember(bodyValue.annotatedString) { noteFormatting(bodyValue.annotatedString) }
@@ -401,7 +414,9 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                 files = ArrayList(restored.attachments)
                 materialIds = ArrayList(restored.materialsAgainst(initial.materialIds))
                 baseMaterialIds = initial.materialIds
-                baseAiTextFingerprint = restored.baseAiTextFingerprint ?: baseAiTextFingerprint
+                legacyDraftNeedsReview = entry != null && restored.baseAiTextFingerprint == null &&
+                    AiNoteText(restored.body, restored.formatting, restored.markdown) != entry.aiNoteText()
+                baseAiTextFingerprint = if (legacyDraftNeedsReview) null else restored.baseAiTextFingerprint ?: baseAiTextFingerprint
             }
             ready = true
         }
@@ -412,6 +427,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                 withContext(Dispatchers.IO) {
                     if (draft == initial) storage.clearMetadata() else storage.write(draft)
                 }
+                lastPersistedDraft = draft
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "Не удалось обновить черновик" }
         }
@@ -450,14 +466,15 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                 preview = false
                 error = null
                 beforeCorrections = null
+                afterCorrections = null
                 bodyValue = next
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message ?: "Не удалось вставить текст" }
             finally { busy = false }
         }
     }
-    fun checkText(options: ProofreadingOptions) {
-        val source = bodyValue.annotatedString
+    fun checkText(options: ProofreadingOptions, target: NoteEditTarget) {
+        val source = target.original
         busy = true
         error = null
         scope.launch {
@@ -466,8 +483,8 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                     reviseNoteFormatting(source, OcrProofreader.load(context), options)
                 }
                 if (result.text == source.text) error = "Правки не найдены"
-                else if (result.length > bodyLimit) error = "Исправленный текст слишком длинный"
-                else corrections = result
+                else if (body.length - source.length + result.length > bodyLimit) error = "Исправленный текст слишком длинный"
+                else corrections = NoteEditPreview(target, result, remote = false)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { error = "Не удалось проверить текст" }
             finally { busy = false }
@@ -521,7 +538,13 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             if (fullscreen) {
                 HubPageHeader(screenTitle, leading = {
                     HubIcon("back", if (chooser) "Назад к заметке" else "Закрыть заметку", ::close, enabled = ready && !busy)
-                }, supporting = folder.takeIf { authored && it.isNotBlank() && !chooser }) {
+                }, supporting = if (authored && !chooser && ready) {
+                    when {
+                        draft == initial -> folder.ifBlank { null }
+                        lastPersistedDraft == draft -> "Черновик сохранён"
+                        else -> "Несохранённые изменения"
+                    }
+                } else null) {
                     if (ready && !chooser) Box {
                         HubIcon("more", "Действия редактора", { keyboard?.hide(); actions = true }, enabled = !busy)
                         HubMenu(actions, onDismissRequest = { actions = false }) {
@@ -535,12 +558,20 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                             })
                             HubMenuAction("Корректура текста", enabled = body.isNotBlank(), onClick = {
                                 actions = false
+                                correctionTarget = bodyValue.noteEditTarget()
                                 correctionOptions = true
                             })
-                            if (beforeCorrections != null) HubMenuAction("Отменить корректуру", onClick = {
+                            if (beforeCorrections != null) HubMenuAction(if (networkCorrection) "Отменить AI-правку" else "Отменить корректуру", onClick = {
                                 actions = false
+                                afterCorrections = bodyValue
                                 beforeCorrections?.let { bodyValue = it }
                                 beforeCorrections = null
+                            })
+                            if (afterCorrections != null) HubMenuAction("Повторить правку", onClick = {
+                                actions = false
+                                beforeCorrections = bodyValue
+                                afterCorrections?.let { bodyValue = it }
+                                afterCorrections = null
                             })
                             if (body.isNotBlank()) HubMenuAction("Копировать текст", onClick = {
                                 actions = false
@@ -628,7 +659,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                     }
                 } else if (fullscreen) BasicTextField(bodyValue, {
                     if (it.text.length <= bodyLimit) {
-                        if (it.text != body) beforeCorrections = null
+                        if (it.text != body) { beforeCorrections = null; afterCorrections = null }
                         bodyValue = retainNoteFormatting(bodyValue, it)
                     }
                 },
@@ -700,17 +731,64 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             val attachmentCount = files.size + materialIds.size
             if (fullscreen && authored) {
                 HorizontalDivider(color = HubPalette.Border)
-                if (formatting && !preview) FlowRow(Modifier.fillMaxWidth(),
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for ((label, prefix) in listOf("Заголовок" to "## ", "Список" to "- ", "Чек-лист" to "- [ ] ")) {
-                        TextButton(enabled = !busy, onClick = {
-                            val (next, offset) = insertNotePrefix(body, bodyValue.selection.start, prefix)
-                            if (next.length <= bodyLimit) {
-                                markdown = true
-                                bodyValue = retainNoteFormatting(bodyValue, TextFieldValue(next, TextRange(offset)))
-                                beforeCorrections = null
+                    NoteToolTab.entries.forEach { tab ->
+                        CompactChip(tab.label, toolbar == tab, modifier = Modifier.testTag("note-mode-${tab.name}")) {
+                            if (!busy) { toolbar = tab; preview = false }
+                        }
+                    }
+                }
+                if (!preview) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    when (toolbar) {
+                        NoteToolTab.Text -> {
+                            val spanStyles = listOf(
+                                "Жирный" to androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                                "Курсив" to androidx.compose.ui.text.SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+                                "Подчеркнуть" to androidx.compose.ui.text.SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                            )
+                            for ((label, style) in spanStyles) TextButton(enabled = !busy && !bodyValue.selection.collapsed, onClick = {
+                                val (start, end) = bodyValue.selection.min to bodyValue.selection.max
+                                val annotated = AnnotatedString.Builder(bodyValue.annotatedString).apply { addStyle(style, start, end) }.toAnnotatedString()
+                                if (noteFormatting(annotated).length <= 192_000) {
+                                    bodyValue = bodyValue.copy(annotatedString = annotated)
+                                    beforeCorrections = null
+                                    afterCorrections = null
+                                } else error = "В заметке слишком много форматирования"
+                            }) { Text(label) }
+                            for ((label, prefix) in listOf("Заголовок" to "## ", "Список" to "- ", "Чек-лист" to "- [ ] ", "Цитата" to "> ")) {
+                                TextButton(enabled = !busy, onClick = {
+                                    val (next, offset) = insertNotePrefix(body, bodyValue.selection.start, prefix)
+                                    if (next.length <= bodyLimit) {
+                                        markdown = true
+                                        bodyValue = retainNoteFormatting(bodyValue, TextFieldValue(next, TextRange(offset)))
+                                        beforeCorrections = null
+                                        afterCorrections = null
+                                    }
+                                }) { Text(label) }
                             }
-                        }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text(label) }
+                        }
+                        NoteToolTab.Insert -> {
+                            TextButton(onClick = ::pasteFormatted, enabled = !busy) { Text("Вставить с форматированием") }
+                            TextButton(enabled = !busy, onClick = {
+                                runCatching { pick.launch(arrayOf("image/*", "video/*", "application/pdf")) }
+                                    .onFailure { error = "Не удалось открыть выбор файлов" }
+                            }) { Text("Файл") }
+                            TextButton(enabled = !busy, onClick = { search = ""; chooser = true }) { Text("Материал") }
+                        }
+                        NoteToolTab.Ai -> {
+                            TextButton(enabled = !busy && body.isNotBlank(), onClick = {
+                                keyboard?.hide()
+                                correctionTarget = bodyValue.noteEditTarget()
+                                correctionOptions = true
+                            }) { Text("Корректура") }
+                            for (action in NoteAiAction.entries) TextButton(enabled = !busy && body.isNotBlank(), onClick = {
+                                keyboard?.hide()
+                                aiEdit = action to bodyValue.noteEditTarget()
+                            }, modifier = Modifier.testTag("note-ai-${action.name}")) { Text(action.label) }
+                        }
+                        null -> Unit
                     }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -729,8 +807,8 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                             })
                         }
                     }
-                    HubIcon("article", "Форматирование", { formatting = !formatting; preview = false }, enabled = !busy,
-                        selected = formatting)
+                    HubIcon("article", "Форматирование", { toolbar = NoteToolTab.Text.takeUnless { toolbar == it }; preview = false },
+                        enabled = !busy, selected = toolbar == NoteToolTab.Text)
                     if (markdown || richFormatting.isNotBlank()) HubIcon(if (preview) "edit" else "document",
                         if (preview) "Редактировать текст" else "Предпросмотр", { preview = !preview }, enabled = !busy,
                         selected = preview)
@@ -746,6 +824,10 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             HubPrimaryButton("Сохранить заметку", enabled = body.isNotBlank() || title.isNotBlank() || files.isNotEmpty() || materialIds.isNotEmpty(),
                 busy = busy, modifier = Modifier.padding(vertical = 8.dp), onClick = {
                     if (!busy) {
+                        if (legacyDraftNeedsReview) {
+                            confirmLegacyDraft = true
+                            return@HubPrimaryButton
+                        }
                         busy = true
                         error = null
                         scope.launch {
@@ -788,11 +870,12 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                                     else store.edit(entry.id, requirePresent = true) { record ->
                                         val latest = LibraryEntry(record)
                                         var updateAiText = true
-                                        if (latest.isAiResultNote) {
+                                        if (latest.authoredNote) {
                                             val workingText = AiNoteText(body, richFormatting, markdown)
                                             val savedText = latest.aiNoteText()
-                                            updateAiText = workingText.fingerprint() != baseAiTextFingerprint
-                                            check(!updateAiText || workingText == savedText || savedText.fingerprint() == baseAiTextFingerprint) {
+                                            val baseline = baseAiTextFingerprint
+                                            updateAiText = if (baseline == null) workingText != savedText else workingText.fingerprint() != baseline
+                                            check(!updateAiText || workingText == savedText || baseline == null || savedText.fingerprint() == baseline) {
                                                 "Текст заметки уже изменён. Ваш черновик сохранён."
                                             }
                                             if (updateAiText) record.preserveAiNoteVersion(latest, workingText)
@@ -830,7 +913,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
         BackHandler(onBack = ::close)
         content()
     } else RecoverySheet(onDismiss = ::close, busy = busy) { content() }
-    if (showVersions && latestAiNote != null) AiNoteVersionSheet(noteVersions, AiNoteText(body, richFormatting, markdown),
+    if (showVersions && versionedNote != null) AiNoteVersionSheet(noteVersions, AiNoteText(body, richFormatting, markdown),
         onClose = { showVersions = false }, onClear = {
             showVersions = false
             confirmClearVersions = true
@@ -838,10 +921,11 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             bodyValue = TextFieldValue(formattedNoteText(version.body, version.formatting))
             markdown = version.markdown
             beforeCorrections = null
+            afterCorrections = null
             preview = false
             showVersions = false
         })
-    if (confirmClearVersions && latestAiNote != null) AlertDialog(
+    if (confirmClearVersions && versionedNote != null) AlertDialog(
         onDismissRequest = { confirmClearVersions = false },
         title = { Text("Удалить сохранённые версии?") },
         text = { Text("Будет удалена история версий на устройстве.") },
@@ -849,7 +933,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             confirmClearVersions = false
             busy = true
             scope.launch {
-                try { withContext(Dispatchers.IO) { store.clearAiNoteVersions(latestAiNote.id) } }
+                try { withContext(Dispatchers.IO) { store.clearAiNoteVersions(versionedNote.id) } }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { error = "Не удалось удалить версии" }
                 finally { busy = false }
@@ -857,6 +941,12 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
         }) { Text("Удалить версии") } },
         dismissButton = { TextButton(onClick = { confirmClearVersions = false }) { Text("Отмена") } },
     )
+    aiEdit?.let { (action, target) ->
+        NoteAiEditSheet(action, target, onClose = { aiEdit = null }, onResult = { switched ->
+            aiEdit = null
+            corrections = NoteEditPreview(target, switched, remote = true)
+        })
+    }
     if (correctionOptions) KnowledgeBottomSheet(onDismiss = { correctionOptions = false }, busy = false, page = "note-proofreading-options") {
         RecoverySheetHeader("Автоматическая правка", "Закрыть настройки правки", { correctionOptions = false })
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
@@ -869,26 +959,47 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
         val options = ProofreadingOptions(correctGrammar, correctPunctuation, correctSpacing, correctCase)
         HubPrimaryButton("Проверить текст", {
             correctionOptions = false
-            checkText(options)
+            checkText(options, correctionTarget ?: bodyValue.noteEditTarget())
+            correctionTarget = null
         }, Modifier.padding(vertical = 8.dp), enabled = options.any)
     }
-    corrections?.let { revised ->
+    corrections?.let { revision ->
         KnowledgeBottomSheet(onDismiss = { corrections = null }, busy = false, page = "note-proofreading") {
             RecoverySheetHeader("Предлагаемые правки", "Закрыть правки", { corrections = null })
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
-                Text("Исходный текст", style = HubType.CardTitle)
-                Text(bodyValue.annotatedString, style = HubType.Body, color = HubPalette.Muted)
-                Text("После правки", style = HubType.CardTitle)
-                Text(revised, style = HubType.Body)
+                Text(if (revision.target.selected) "Исходный фрагмент" else "Исходный текст", style = HubType.CardTitle)
+                Text(revision.target.original, style = HubType.Body, color = HubPalette.Muted)
+                Text(if (revision.remote) "Предложение модели" else "После правки", style = HubType.CardTitle)
+                Text(revision.replacement, style = HubType.Body)
+                if (revision.remote && revision.target.original.spanStyles.isNotEmpty()) {
+                    Text("В заменённом тексте будет использовано обычное форматирование.", style = HubType.Metadata)
+                }
             }
             HubPrimaryButton("Применить правки", {
-                beforeCorrections = bodyValue
-                bodyValue = TextFieldValue(revised, TextRange(revised.length))
+                try {
+                    val next = revision.target.applyTo(bodyValue, revision.replacement, bodyLimit)
+                    networkCorrection = revision.remote
+                    afterCorrections = null
+                    beforeCorrections = bodyValue
+                    bodyValue = next
+                    preview = false
+                } catch (failure: Exception) { error = failure.message ?: "Не удалось применить правку" }
                 corrections = null
             }, Modifier.padding(vertical = 8.dp))
         }
     }
+    if (confirmLegacyDraft) AlertDialog(
+        onDismissRequest = { confirmLegacyDraft = false },
+        title = { Text("Проверить восстановленный черновик?") },
+        text = { Text("У старого черновика нет данных об исходной версии. Сохранение заменит текущий текст. Предыдущий текст будет доступен в истории версий.") },
+        confirmButton = { TextButton(onClick = {
+            baseAiTextFingerprint = versionedNote?.aiNoteText()?.fingerprint()
+            legacyDraftNeedsReview = false
+            confirmLegacyDraft = false
+        }) { Text("Разрешить сохранение") } },
+        dismissButton = { TextButton(onClick = { confirmLegacyDraft = false }) { Text("Отмена") } },
+    )
     if (confirmDelete && authored && entry != null) AlertDialog(
         onDismissRequest = { if (!busy) confirmDelete = false },
         title = { Text("Переместить заметку в корзину?") },
