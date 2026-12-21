@@ -31,7 +31,10 @@ internal suspend fun readVideoAudio(
         val track = extractor.getTrackFormat(index)
         val mime = checkNotNull(track.getString(MediaFormat.KEY_MIME))
         extractor.selectTrack(index)
-        if (startUs > 0) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        // Some Android AAC decoders discard initial output after a seek. Feed preroll
+        // into the decoder and clip its output using the original presentation timestamps.
+        val seekUs = (startUs - 2_000_000L).coerceAtLeast(0)
+        if (seekUs > 0) extractor.seekTo(seekUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         val decoder = MediaCodec.createDecoderByType(mime)
         try {
             decoder.configure(track, null, null, 0)
