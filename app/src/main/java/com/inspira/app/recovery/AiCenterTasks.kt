@@ -36,6 +36,8 @@ internal const val AiResearchSourceLimit = 8
 internal const val AiResearchExcerptLimit = 2_300
 internal const val AiCenterAnswerLimit = 32_000
 internal const val AiCenterRefsKey = "recoveryAiSources"
+internal const val AiCarouselReferenceLimit = MaxCarouselPhotos
+internal const val AiCarouselSourceKind = "Слайд карусели"
 
 internal data class AiCenterSource(
     val id: String,
@@ -48,12 +50,16 @@ internal data class AiCenterSource(
     val inputHash: String = aiCenterHash(excerpt),
     val truncated: Boolean = false,
     val excerptStart: Int? = null,
+    val mediaPosition: Int? = null,
 ) {
+    val label: String get() = mediaPosition?.let { "$title · Слайд $it" } ?: title
+
     fun reference(): JSONObject = JSONObject().put("materialId", id).put("title", title).put("url", url)
         .put("kind", kind).put("inputHash", inputHash).put("truncated", truncated)
         .put("attachmentId", attachmentId).put("sha256", sha256)
         .apply {
             excerptStart?.let { put("excerptStart", it).put("excerptLength", excerpt.length) }
+            mediaPosition?.let { put("mediaPosition", it) }
         }
 }
 
@@ -167,10 +173,20 @@ internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: Strin
     id
 }
 
-internal fun LibraryEntry.aiCenterReferences(): List<JSONObject> = json.optJSONArray(AiCenterRefsKey)
-    ?.objects()?.take(AiResearchSourceLimit)?.filter { it.text("materialId").isNotBlank() && it.text("title").isNotBlank() }.orEmpty()
+internal fun LibraryEntry.aiCenterReferences(): List<JSONObject> {
+    val rows = json.optJSONArray(AiCenterRefsKey) ?: return emptyList()
+    val first = rows.optJSONObject(0)
+    val limit = if (first?.text("kind") == AiCarouselSourceKind) AiCarouselReferenceLimit else AiResearchSourceLimit
+    return (0 until minOf(rows.length(), limit)).mapNotNull { rows.optJSONObject(it) }
+        .filter { it.text("materialId").isNotBlank() && it.text("title").isNotBlank() }
+}
 
-internal fun resolveAiCenterReference(reference: JSONObject, entries: List<LibraryEntry>): String? {
+internal data class AiCenterReferenceTarget(val materialId: String, val attachmentId: String? = null)
+
+internal fun resolveAiCenterReference(reference: JSONObject, entries: List<LibraryEntry>): String? =
+    resolveAiCenterReferenceTarget(reference, entries)?.materialId
+
+internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List<LibraryEntry>): AiCenterReferenceTarget? {
     val url = reference.text("url")
     val candidates = if (url.isBlank()) entries.filter { it.id == reference.text("materialId") }
         else entries.filter { runCatching { canonicalUrl(it.url) }.getOrNull() == url }
@@ -181,7 +197,9 @@ internal fun resolveAiCenterReference(reference: JSONObject, entries: List<Libra
         (entry.visualAttachments.firstOrNull { it.text("id") == attachment && it.text("sha256") == digest }
             ?: entry.visualAttachments.singleOrNull { digest.isNotBlank() && it.text("sha256") == digest }) ?: return null
     val kind = reference.text("kind")
-    if (asset != null && kind != "Транскрипция") return entry.id
+    if (asset != null && kind != "Транскрипция") {
+        return AiCenterReferenceTarget(entry.id, asset.text("id").takeIf { kind == AiCarouselSourceKind && it.isNotBlank() })
+    }
     val text = if (kind == "Транскрипция") {
         entry.availableVideoTranscript(asset?.text("id"))?.let(::formatCenterTranscript) ?: return null
     } else aiCenterMaterialText(entry)
@@ -192,7 +210,7 @@ internal fun resolveAiCenterReference(reference: JSONObject, entries: List<Libra
         if (start < 0 || length !in 1..AiResearchExcerptLimit || start > normalized.length - length) return null
         normalized.substring(start, start + length)
     } else aiCenterSource(entry, reference.text("kind"), text).excerpt
-    return entry.id.takeIf { excerpt.isNotBlank() && aiCenterHash(excerpt) == reference.text("inputHash") }
+    return AiCenterReferenceTarget(entry.id).takeIf { excerpt.isNotBlank() && aiCenterHash(excerpt) == reference.text("inputHash") }
 }
 
 internal fun formatCenterTranscript(transcript: ParsedTranscript): String =

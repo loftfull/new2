@@ -347,12 +347,16 @@ private fun AiCenterWorkspace(
     val scopedResearch = researchSources.filter { it.id in byId && it.id !in excludedResearchIds }
     val selection = if (researchSelection) scopedResearch.mapNotNull { byId[it.id] } else selected.mapNotNull(byId::get)
     val only = selection.singleOrNull()
+    val carouselSlides = remember(only, store) {
+        only?.let { carouselOcrSlides(it, store::localFile) }.orEmpty()
+    }
     val photos = remember(only, store) {
         only?.visualAttachments.orEmpty().mapNotNull { asset ->
             if (only == null || !asset.text("mimeType").startsWith("image/")) return@mapNotNull null
             store.localFile(asset)?.takeIf { it.length() > 0 }?.let { CenterMedia(only, asset, it) }
         }
     }
+    var carouselProgress by remember { mutableStateOf<CarouselOcrProgress?>(null) }
     val photo = photos.find { it.asset.text("id") == photoId } ?: photos.firstOrNull()
     val videos = remember(only) { only?.content.orEmpty().filter { it.text("mimeType").startsWith("video/") } }
     val video = videos.find { it.text("id") == videoId } ?: videos.firstOrNull()
@@ -486,32 +490,21 @@ private fun AiCenterWorkspace(
             if (photo != null) LocalPicture(photo.file, "Выбранное изображение", Modifier.fillMaxWidth().height(158.dp),
                 fit = true, target = 440)
             else Text("Сначала сохраните изображение в приложении", color = HubPalette.Muted)
-            if (task == AiCenterTask.Text && photos.size > 1) OutlinedButton(enabled = !busy && !editedAnswer, onClick = {
-                val batch = photos.take(AiResearchSourceLimit)
-                perform("Распознаём сохранённые изображения") {
-                    val found = mutableListOf<Pair<Int, MediaOcrResult>>()
-                    var failures = 0
-                    for ((index, item) in batch.withIndex()) {
+            if (task == AiCenterTask.Text && carouselSlides.size > 1) OutlinedButton(
+                enabled = !busy && !editedAnswer,
+                onClick = {
+                    perform("Распознаём карусель") {
+                        carouselProgress = CarouselOcrProgress(0, carouselSlides.size)
                         try {
-                            val answer = scanAiCenterPhoto(app, item.file)
-                            if (answer.text.isNotBlank()) found += index to answer
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { failures++ }
+                            val output = scanAiCarousel(only, carouselSlides, onProgress = { carouselProgress = it }) {
+                                scanAiCenterPhoto(app, it).text
+                            }
+                            showResult(output)
+                        } finally { carouselProgress = null }
                     }
-                    val failed = if (failures > 0) " · ошибок обработки: $failures" else ""
-                    if (found.isEmpty()) error = "Текст не распознан на ${batch.size} из ${photos.size} изображений$failed"
-                    else {
-                        val sources = found.map { (index, _) -> batch[index].let { aiCenterSource(it.entry, "Изображение", "", it.asset) } }
-                        val text = found.joinToString("\n\n") { (index, answer) ->
-                            "## Изображение ${index + 1}\n${recoveryAiPrefix(answer.text, 2200)}"
-                        }
-                        showResult(AiCenterResult(task, text, sources, "Локальный OCR · текст: ${found.size} из ${batch.size}$failed"))
-                    }
-                }
-            }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) {
-                Text(if (photos.size > AiResearchSourceLimit) "Распознать первые $AiResearchSourceLimit из ${photos.size}"
-                    else "Распознать сохранённые изображения · ${photos.size}")
-            }
+                }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-carousel-ocr"),
+            ) { Text("Распознать изображения карусели · ${carouselSlides.size}") }
+
         }
         if (mode == AiCenterMode.Video && only != null) {
             if (videos.size > 1) CenterAttachmentChoice("Видео", videos, video?.text("id"), !busy) {
@@ -663,8 +656,14 @@ private fun AiCenterWorkspace(
         if (!visionReady) Text("Для анализа изображения выберите OpenAI или совместимую модель на своём сервере.",
             color = HubPalette.Muted, fontSize = 13.sp)
         if (busy) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(action, color = HubPalette.Muted, fontSize = 13.sp)
+            val progress = carouselProgress
+            if (progress == null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(action, color = HubPalette.Muted, fontSize = 13.sp)
+            } else {
+                LinearProgressIndicator(progress = { progress.inspected.toFloat() / progress.total }, modifier = Modifier.fillMaxWidth())
+                Text("$action · ${progress.inspected} из ${progress.total}", color = HubPalette.Muted, fontSize = 13.sp)
+            }
             if (action !in setOf("Сохранение заметки", "Экспорт Markdown")) TextButton(onClick = { operation?.cancel() }) { Text("Отменить") }
         }
         error?.let { Text(it, color = HubPalette.Danger) }
@@ -679,7 +678,7 @@ private fun AiCenterWorkspace(
                 Modifier.fillMaxWidth().testTag("ai-center-result"), enabled = !busy, label = { Text("Текст результата") }, minLines = 5)
             if (editedAnswer) TextButton(onClick = { discardAnswer = true }, enabled = !busy) { Text("Сбросить правки результата") }
             output.sources.forEachIndexed { index, source ->
-                Text("[${index + 1}] ${source.title}", color = HubPalette.Muted, fontSize = 13.sp)
+                Text("[${index + 1}] ${source.label}", color = HubPalette.Muted, fontSize = 13.sp)
             }
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -688,7 +687,7 @@ private fun AiCenterWorkspace(
                 }) { Text("Копировать") }
                 TextButton(enabled = answer.isNotBlank() && !busy, onClick = { exportFile.launch("ai-result.md") }) { Text("Скачать Markdown") }
             }
-            Button(enabled = answer.isNotBlank() && !busy, onClick = {
+            Button(enabled = answer.isNotBlank() && output.sources.isNotEmpty() && !busy, onClick = {
                 val saved = draft.savedId
                 val latest = saved?.let { id -> store.entries.value.firstOrNull { it.id == id } }
                 val unchanged = latest != null && !latest.hasReaderBodyOverride && latest.aiNoteText() == draft.savedAiText

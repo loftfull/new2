@@ -86,6 +86,7 @@ internal fun displayText(raw: String): String =
     onAnalyze: ((String) -> Unit)? = null,
     initialMediaAttachment: String? = null,
     onOpenReference: ((String) -> Unit)? = null,
+    onOpenReferenceAttachment: ((String, String) -> Unit)? = null,
     referenceLibrary: List<LibraryEntry> = entries,
     foreground: Boolean = true,
     playbackAllowed: Boolean = foreground,
@@ -964,10 +965,17 @@ internal fun displayText(raw: String): String =
                         Text("Источники результата AI", fontWeight = FontWeight.SemiBold)
                         Text(e.json.text("recoveryAiEngine"), color = HubPalette.Muted, fontSize = 13.sp)
                         references.forEachIndexed { index, reference ->
-                            val label = "[${index + 1}] ${reference.text("title")}"
-                            val target = remember(reference, referenceLibrary) { resolveAiCenterReference(reference, referenceLibrary) }
+                            val position = reference.optInt("mediaPosition").takeIf { it > 0 }
+                            val label = "[${index + 1}] ${reference.text("title")}" +
+                                (position?.let { " · Слайд $it" } ?: "")
+                            val target = remember(reference, referenceLibrary) { resolveAiCenterReferenceTarget(reference, referenceLibrary) }
                             if (target != null && onOpenReference != null) {
-                                TextButton(onClick = { onOpenReference(target) }) { Text(label) }
+                                TextButton(onClick = {
+                                    val attachment = target.attachmentId
+                                    if (attachment != null && onOpenReferenceAttachment != null) {
+                                        onOpenReferenceAttachment(target.materialId, attachment)
+                                    } else onOpenReference(target.materialId)
+                                }) { Text(label) }
                             } else Text(label, color = HubPalette.Muted)
                         }
                     }

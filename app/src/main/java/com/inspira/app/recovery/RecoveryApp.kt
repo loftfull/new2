@@ -449,8 +449,8 @@ private fun RecoveryLibrary(
         }
     }
     fun returnFromAi() { aiMaterialId = null }
-    fun openReferencedMaterial(id: String) {
-        if (aiMaterialId == id) {
+    fun openReferencedMaterial(id: String, attachment: String?) {
+        if (aiMaterialId == id && attachment == null) {
             aiMaterialId = null
             return
         }
@@ -467,13 +467,14 @@ private fun RecoveryLibrary(
         }
         aiMaterialId = null
         readerToken = UUID.randomUUID().toString()
-        initialCollectionAttachment = null
+        initialCollectionAttachment = attachment
         initialFullscreenPosition = null
         initialFullscreenPlayback = null
         selectedFromCatalog = false
         detailIds = listOf(id)
         selected = id
     }
+    fun openReferencedMaterial(id: String) = openReferencedMaterial(id, null)
     fun task(onSuccess: () -> Unit = {}, block: suspend () -> String?) {
         scope.launch {
             try {
@@ -760,6 +761,7 @@ private fun RecoveryLibrary(
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
                 onAnalyze = { id -> aiMaterialId = id },
                 onOpenReference = ::openReferencedMaterial,
+                onOpenReferenceAttachment = ::openReferencedMaterial,
                 referenceLibrary = all,
                 relatedIndex = relatedIndex,
                 topicDisplayLabels = topicLabels,
