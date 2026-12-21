@@ -13,6 +13,28 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class LocalVideoSpeechDeviceTest {
+    @Test fun installsOfficialModelsAndRecognizesBothLanguagesOnAndroid() = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        val english = args.getString("english_fixture")
+        val russian = args.getString("russian_fixture")
+        assumeTrue("Requires English and Russian recordings and official ZIP files", english != null && russian != null)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = context.noBackupFilesDir.resolve("speech-models").apply { mkdirs() }
+        for ((language, fixture) in listOf(LocalSpeechLanguage.English to english, LocalSpeechLanguage.Russian to russian)) {
+            val destination = root.resolve(language.model)
+            val archive = context.cacheDir.resolve("${language.model}.zip")
+            assertTrue(archive.isFile)
+            installSpeechModelArchive(archive, destination, language)
+            assertTrue(localSpeechModelInstalled(context, language))
+            val result = transcribeLocalVideo(context, context.cacheDir.resolve(checkNotNull(fixture)), language)
+            assertTrue(result.cues.any { it.startMs != null && it.endMs != null })
+            when (language) {
+                LocalSpeechLanguage.English -> assertTrue(result.text.contains("zero", ignoreCase = true))
+                LocalSpeechLanguage.Russian -> assertTrue(result.text.any { it in 'а'..'я' || it == 'ё' })
+            }
+        }
+    }
+
     @Test fun decodesOnlyTheRequestedAbsoluteSectionOfASavedVideo() = runBlocking {
         val fixture = InstrumentationRegistry.getArguments().getString("combined_video_fixture")
         assumeTrue("Requires the local combined video fixture", fixture != null)
@@ -77,7 +99,7 @@ class LocalVideoSpeechDeviceTest {
             val id = store.saveSharedContent("Контрольное видео", attachments)
             val material = checkNotNull(store.find(id))
             val result = aiVideoEvidenceResult(material, video, evidence)
-            assertEquals("Локальный анализ · речь и кадры", result.engine)
+            assertEquals("Локальный анализ · речь и выборочные кадры", result.engine)
             assertEquals(attachmentId, result.sources.single().attachmentId)
             assertTrue(result.text.contains("### Речь ·"))
             assertTrue(result.text.contains("### Кадр ·"))

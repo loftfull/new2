@@ -13,18 +13,21 @@ internal fun aiVideoFramePositions(durationMs: Long): List<Long> {
 }
 
 internal data class AiFrameText(val timeMs: Long, val text: String, val truncated: Boolean = false)
-internal data class AiFrameScan(val attempted: Int, val failures: Int, val frames: List<AiFrameText>)
+internal data class AiFrameScan(val attempted: Int, val failures: Int, val frames: List<AiFrameText>,
+    val extracted: Int = attempted - failures)
 
 internal suspend fun scanAiVideoFrames(context: Context, file: File, durationMs: Long, startMs: Long = 0): AiFrameScan =
     withContext(Dispatchers.IO) {
         val times = aiVideoFramePositions(durationMs).map { startMs + it }
         val output = mutableListOf<AiFrameText>()
         var failures = 0
+        var extracted = 0
         for (time in times) {
             ensureActive()
             val scratch = File.createTempFile("frame-ocr-", ".jpg", context.cacheDir)
             try {
                 val bitmap = extractVideoFrame(file, time)
+                extracted++
                 try {
                     scratch.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it)) }
                 } finally { bitmap.recycle() }
@@ -37,7 +40,7 @@ internal suspend fun scanAiVideoFrames(context: Context, file: File, durationMs:
                 failures++
             } finally { scratch.delete() }
         }
-        AiFrameScan(times.size, failures, output)
+        AiFrameScan(times.size, failures, output, extracted)
     }
 
 internal fun readAiVideoDuration(file: File): Long? = runCatching {

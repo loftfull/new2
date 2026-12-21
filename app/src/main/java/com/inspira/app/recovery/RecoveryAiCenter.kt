@@ -912,16 +912,21 @@ private fun AiCenterWorkspace(
                                 val output = inspectLocalAiVideo(app, file, duration, language,
                                     windowIndex = analysisIndex, onStage = { action = it }) {
                                     if (!installed) {
-                                        action = "Загружаем модель речи"
-                                        installLocalSpeechModel(app, language)
+                                        installLocalSpeechModel(app, language) { stage ->
+                                            withContext(Dispatchers.Main) { action = stage.label }
+                                        }
                                     }
                                 }
                                 sampledFrames = output.frames
-                                showResult(aiVideoEvidenceResult(only, video, output))
+                                val next = aiVideoEvidenceResult(only, video, output)
+                                if (next.sources.isEmpty()) error(next.text)
+                                showResult(next)
                                 speechOptions = false
                                 videoTab = "Главное"
                             } else {
-                                if (!installed) installLocalSpeechModel(app, language)
+                                if (!installed) installLocalSpeechModel(app, language) { stage ->
+                                    withContext(Dispatchers.Main) { action = stage.label }
+                                }
                                 action = "Распознаём речь"
                                 val result = try { transcribeLocalVideo(app, file, language) }
                                 catch (_: kotlinx.coroutines.TimeoutCancellationException) { error("Распознавание заняло слишком много времени") }

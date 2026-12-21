@@ -84,7 +84,7 @@ internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evide
     val hasContent = speech.isNotEmpty() || frames.isNotEmpty()
     val speechStatus = evidence.speechIssue ?: if (speech.isEmpty()) "Разборчивая речь не найдена" else "Фрагментов: ${speech.size}"
     val frameStatus = evidence.frameIssue ?: evidence.frames?.let { scan ->
-        "Текст на ${frames.size} из ${scan.attempted} точек" +
+        "Выборочная проверка · извлечено ${scan.extracted} из ${scan.attempted} кадров · с текстом: ${frames.size}" +
             (if (scan.failures > 0) " · ошибок: ${scan.failures}" else "")
     }.orEmpty()
     val rows = (speech.map { cue ->
@@ -95,7 +95,7 @@ internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evide
     val text = buildString {
         appendLine("## Речь и кадры")
         appendLine()
-        appendLine("Проверенный участок · ${playbackTime(evidence.startMs)}–${playbackTime(evidence.startMs + evidence.windowMs)}")
+        appendLine("Выбранный участок · ${playbackTime(evidence.startMs)}–${playbackTime(evidence.startMs + evidence.windowMs)}")
         appendLine("Речь · $speechStatus")
         appendLine("Кадры · $frameStatus")
         val perRow = if (rows.isEmpty()) 0 else
@@ -111,7 +111,7 @@ internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evide
         if (shortened) appendLine("\nНекоторые фрагменты сокращены по размеру заметки.")
     }.trimEnd()
     val engine = when {
-        speech.isNotEmpty() && frames.isNotEmpty() -> "Локальный анализ · речь и кадры"
+        speech.isNotEmpty() && frames.isNotEmpty() && (evidence.frames?.failures ?: 0) == 0 -> "Локальный анализ · речь и выборочные кадры"
         hasContent -> "Локальный анализ · частичный результат"
         else -> "Локальный анализ · текст не найден"
     }
