@@ -828,7 +828,7 @@ internal fun displayText(raw: String): String =
                                 if (scanAssets.size == 1) scanResult = MediaTarget(e.id, scanAssets.single().text("id"))
                                 else scanMenu = true
                             })
-                            DropdownMenu(scanMenu, { scanMenu = false }, containerColor = HubPalette.Surface) {
+                            HubMenu(scanMenu, { scanMenu = false }, containerColor = HubPalette.Surface) {
                                 scanAssets.forEachIndexed { i, asset ->
                                     DropdownMenuItem(text = { Text(asset.text("displayName").ifBlank { "Скан ${i + 1}" }) },
                                         onClick = { scanMenu = false; scanResult = MediaTarget(e.id, asset.text("id")) })

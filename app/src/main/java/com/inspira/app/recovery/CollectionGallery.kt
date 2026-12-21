@@ -20,7 +20,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
@@ -332,7 +331,7 @@ internal fun CollectionGallery(
             HubIcon(view.icon, "Вид и сортировка коллекции", { showOptions = true }, accessibilityState = view.label)
             Box {
                 HubIcon("more", "Действия в коллекции", { collectionMenu = true })
-                DropdownMenu(collectionMenu, onDismissRequest = { collectionMenu = false }) {
+                HubMenu(collectionMenu, onDismissRequest = { collectionMenu = false }) {
                     if (onRemoveMembers != null && directIds.isNotEmpty()) DropdownMenuItem(text = { Text("Выбрать материалы") }, onClick = {
                         collectionMenu = false
                         selecting = true
@@ -458,7 +457,7 @@ internal fun CollectionGallery(
                         if (onRemoveMembers != null && entry.id in directIds && !tile.video && attachment != null) {
                             Box(Modifier.align(Alignment.TopEnd)) {
                                 CatalogBareIcon("more", "Действия с изображением", glyphSize = 16.dp) { mediaMenu = true }
-                                DropdownMenu(mediaMenu, onDismissRequest = { mediaMenu = false }) {
+                                HubMenu(mediaMenu, onDismissRequest = { mediaMenu = false }) {
                                     DropdownMenuItem(text = { Text("Настроить кадр") }, onClick = {
                                         mediaMenu = false
                                         framingTarget = MediaTarget(entry.id, attachment)

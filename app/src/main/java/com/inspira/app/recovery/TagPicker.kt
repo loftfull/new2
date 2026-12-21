@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -398,7 +397,7 @@ private fun SourceHashtagChip(
     Box {
         TagChip(hashtag, modifier = Modifier.testTag("tag-hashtag-$hashtag"), enabled = enabled, onClick = onSelect.takeIf { selectable },
             onRemove = { actionsOpen = true }, removeLabel = "Действия для", trailingGlyph = "more")
-        DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+        HubMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
             DropdownMenuItem(text = { Text("Изменить") }, onClick = { actionsOpen = false; onEdit() })
             DropdownMenuItem(text = { Text("Выбрать существующий тег") }, enabled = canMap,
                 onClick = { actionsOpen = false; onMap() })

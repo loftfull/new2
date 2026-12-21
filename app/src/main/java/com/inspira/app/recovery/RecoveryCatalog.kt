@@ -1039,7 +1039,7 @@ internal fun MaterialTile(
             } else {
                 CatalogBareIcon("more", "Прочее", glyphSize = 19.dp, tag = "material-edit-${entry.id}") { expanded = true }
             }
-            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            HubMenu(expanded, onDismissRequest = { expanded = false }) {
                 DropdownMenuItem(text = { Text(editLabel) }, onClick = { expanded = false; edit() })
                 val framingTarget = if (currentSlide == null) cover?.takeIf { file != null }
                     else currentSlide.first.takeUnless { it.text("mimeType").startsWith("video/") }

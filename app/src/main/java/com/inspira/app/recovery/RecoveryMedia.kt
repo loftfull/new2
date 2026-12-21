@@ -622,7 +622,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
         val select = onBackground ?: return
         Box {
             VideoAction("wallpaper", "Фон просмотра", tint, accent, active = backgroundMenu) { backgroundMenu = true }
-            DropdownMenu(backgroundMenu, { backgroundMenu = false }, containerColor = panel) {
+            HubMenu(backgroundMenu, { backgroundMenu = false }, containerColor = panel) {
                 val options = ViewerBackground.entries.filter { fullscreen || it != ViewerBackground.Cinema }
                 for (option in options) {
                     DropdownMenuItem(text = { Text(option.label, color = tint) },
@@ -668,7 +668,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             }
             Box {
                 VideoAction("seek", "Шаг перемотки", tint, accent, active = seekMenu, value = "$seekSeconds с") { seekMenu = true }
-                DropdownMenu(seekMenu, { seekMenu = false }, containerColor = panel) {
+                HubMenu(seekMenu, { seekMenu = false }, containerColor = panel) {
                     for (seconds in VideoSeekIntervals) {
                         val selected = seekSeconds == seconds
                         DropdownMenuItem(text = { Text("$seconds с", color = tint) },
@@ -691,7 +691,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
             Box {
                 VideoAction(null, "Скорость воспроизведения", tint, accent, active = speedMenu,
                     value = playbackSpeedLabel(speed)) { speedMenu = true }
-                DropdownMenu(speedMenu, { speedMenu = false }, containerColor = panel) {
+                HubMenu(speedMenu, { speedMenu = false }, containerColor = panel) {
                     for (value in listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)) {
                         val selected = speed == value
                         DropdownMenuItem(text = { Text(playbackSpeedLabel(value), color = tint) },
@@ -724,7 +724,7 @@ internal fun galleryAssets(entry: LibraryEntry, requestedId: String?): List<JSON
                 (!fullscreen && onBackground != null)) {
                 Box {
                     VideoAction("more", "Другие действия с видео", tint, accent, active = moreMenu) { moreMenu = true }
-                    DropdownMenu(moreMenu, { moreMenu = false }, containerColor = panel) {
+                    HubMenu(moreMenu, { moreMenu = false }, containerColor = panel) {
                         @Composable fun Action(icon: String, label: String, color: Color = tint, run: () -> Unit) {
                             DropdownMenuItem(
                                 text = { Text(label, color = color) },
@@ -1095,7 +1095,7 @@ internal enum class ViewerBackground(val label: String, val top: Color, val bott
     var menu by remember { mutableStateOf(false) }
     Box {
         HubIcon("more", "Фон Reels", { menu = true }, color = color)
-        DropdownMenu(menu, { menu = false }, containerColor = HubPalette.Surface) {
+        HubMenu(menu, { menu = false }, containerColor = HubPalette.Surface) {
             BackgroundOptions(selected) { onSelect(it); menu = false }
         }
     }
@@ -1377,7 +1377,7 @@ internal fun LibraryStore.playableLocalMedia(asset: JSONObject): File? =
                     .padding(horizontal = HubDimensions.ItemGap), horizontalArrangement = Arrangement.SpaceBetween) {
                     Box {
                         HubIcon("tune", "Фон просмотра", { backgrounds = true }, color = mediaBackdrop.ink)
-                        DropdownMenu(backgrounds, { backgrounds = false }, containerColor = HubPalette.Surface) {
+                        HubMenu(backgrounds, { backgrounds = false }, containerColor = HubPalette.Surface) {
                             BackgroundOptions(background) { selectBackground(it); backgrounds = false }
                         }
                     }

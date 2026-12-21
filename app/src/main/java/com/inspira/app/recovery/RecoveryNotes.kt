@@ -26,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -38,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -125,12 +125,12 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
             })
             Box {
                 HubIcon("more", "Действия с заметками", { menu = true })
-                DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Поиск в библиотеке") }, onClick = { menu = false; onSearch() })
-                    DropdownMenuItem(text = { Text("Новая папка") }, onClick = { editFolder(FolderDialog.Create) })
+                HubMenu(menu, onDismissRequest = { menu = false }) {
+                    HubMenuAction("Поиск в библиотеке", onClick = { menu = false; onSearch() })
+                    HubMenuAction("Новая папка", onClick = { editFolder(FolderDialog.Create) })
                     if (folder != null) {
-                        DropdownMenuItem(text = { Text("Переименовать папку") }, onClick = { editFolder(FolderDialog.Rename) })
-                        DropdownMenuItem(text = { Text("Удалить папку") }, onClick = { editFolder(FolderDialog.Remove) })
+                        HubMenuAction("Переименовать папку", onClick = { editFolder(FolderDialog.Rename) })
+                        HubMenuAction("Удалить папку", onClick = { editFolder(FolderDialog.Remove) })
                     }
                 }
             }
@@ -273,11 +273,11 @@ private fun NoteWorkspaceRow(entry: LibraryEntry, byId: Map<String, LibraryEntry
         if (entry.notePinned) Glyph("pin", HubPalette.Accent, 16.dp)
         Box {
             HubIcon("more", "Действия с записью «$title»", { menu = true }, modifier = Modifier.testTag("material-edit-${entry.id}"))
-            DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Редактировать заметку") }, onClick = { menu = false; onEdit() })
+            HubMenu(menu, onDismissRequest = { menu = false }) {
+                HubMenuAction("Редактировать заметку", onClick = { menu = false; onEdit() })
                 if (entry.authoredNote) DropdownMenuItem(text = { Text("Открыть материал") },
                     onClick = { menu = false; onOpen(entry.id, null) })
-                DropdownMenuItem(text = { Text(if (entry.notePinned) "Открепить" else "Закрепить") }, onClick = {
+                HubMenuAction(if (entry.notePinned) "Открепить" else "Закрепить", onClick = {
                     menu = false
                     scope.launch {
                         try {
@@ -513,6 +513,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             }
         }
     }
+    val keyboard = LocalSoftwareKeyboardController.current
     val content: @Composable () -> Unit = {
         Column(Modifier.then(if (fullscreen) Modifier.fillMaxSize().testTag("note-editor-screen") else Modifier.fillMaxWidth())
             .navigationBarsPadding().imePadding().padding(horizontal = HubDimensions.PagePadding)) {
@@ -522,56 +523,55 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                     HubIcon("back", if (chooser) "Назад к заметке" else "Закрыть заметку", ::close, enabled = ready && !busy)
                 }, supporting = folder.takeIf { authored && it.isNotBlank() && !chooser }) {
                     if (ready && !chooser) Box {
-                        HubIcon("more", "Действия редактора", { actions = true }, enabled = !busy)
-                        DropdownMenu(actions, onDismissRequest = { actions = false }) {
-                            if (noteVersions.isNotEmpty()) DropdownMenuItem(text = { Text("История версий") }, onClick = {
+                        HubIcon("more", "Действия редактора", { keyboard?.hide(); actions = true }, enabled = !busy)
+                        HubMenu(actions, onDismissRequest = { actions = false }) {
+                            if (noteVersions.isNotEmpty()) HubMenuAction("История версий", onClick = {
                                 actions = false
                                 showVersions = true
                             })
-                            DropdownMenuItem(text = { Text("Вставить с форматированием") }, onClick = {
+                            HubMenuAction("Вставить с форматированием", onClick = {
                                 actions = false
                                 pasteFormatted()
                             })
-                            DropdownMenuItem(text = { Text("Автоматическая правка") }, enabled = body.isNotBlank(), onClick = {
+                            HubMenuAction("Корректура текста", enabled = body.isNotBlank(), onClick = {
                                 actions = false
                                 correctionOptions = true
                             })
-                            if (beforeCorrections != null) DropdownMenuItem(text = { Text("Отменить автоматическую правку") }, onClick = {
+                            if (beforeCorrections != null) HubMenuAction("Отменить корректуру", onClick = {
                                 actions = false
                                 beforeCorrections?.let { bodyValue = it }
                                 beforeCorrections = null
                             })
-                            if (body.isNotBlank()) DropdownMenuItem(text = { Text("Копировать текст") }, onClick = {
+                            if (body.isNotBlank()) HubMenuAction("Копировать текст", onClick = {
                                 actions = false
                                 runCatching { checkNotNull(context.getSystemService(ClipboardManager::class.java))
                                     .setPrimaryClip(ClipData.newPlainText("Заметка", body)) }
                                     .onFailure { error = "Не удалось скопировать текст" }
                             })
                             if (exportText.isNotBlank()) {
-                                DropdownMenuItem(text = { Text("Поделиться текстом") }, onClick = {
+                                HubMenuAction("Поделиться текстом", onClick = {
                                     actions = false
                                     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, exportText)
                                     runCatching { context.startActivity(Intent.createChooser(send, "Поделиться заметкой")) }
                                         .onFailure { error = "Не удалось открыть меню «Поделиться»" }
                                 })
-                                if (authored) DropdownMenuItem(text = { Text("Экспорт текста") }, onClick = {
+                                if (authored) HubMenuAction("Экспорт текста", onClick = {
                                     actions = false
                                     runCatching { export.launch("knowledge-hub-note.md") }
                                         .onFailure { error = "Не удалось открыть экспорт" }
                                 })
                             }
-                            if (authored) DropdownMenuItem(text = { Text("Папка и категория") }, onClick = {
+                            if (authored) HubMenuAction("Папка и категория", onClick = {
                                 actions = false
                                 properties = !properties
                             })
-                            if (authored) DropdownMenuItem(
-                                text = { Text(if (markdown) "Обычный текст" else "Включить Markdown") },
+                            if (authored) HubMenuAction(if (markdown) "Обычный текст" else "Включить Markdown",
                                 onClick = {
                                     actions = false
                                     markdown = !markdown
                                     preview = false
                                 })
-                            if (authored && entry != null) DropdownMenuItem(text = { Text("В корзину", color = HubPalette.Danger) }, onClick = {
+                            if (authored && entry != null) HubMenuAction("В корзину", destructive = true, onClick = {
                                 actions = false
                                 confirmDelete = true
                             })
@@ -715,14 +715,14 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box {
-                        HubIcon("attach", "Добавить вложение", { attachmentsMenu = true }, enabled = !busy)
-                        DropdownMenu(attachmentsMenu, onDismissRequest = { attachmentsMenu = false }) {
-                            DropdownMenuItem(text = { Text("Файлы с устройства") }, onClick = {
+                        HubIcon("attach", "Добавить вложение", { keyboard?.hide(); attachmentsMenu = true }, enabled = !busy)
+                        HubMenu(attachmentsMenu, onDismissRequest = { attachmentsMenu = false }) {
+                            HubMenuAction("Файлы с устройства", onClick = {
                                 attachmentsMenu = false
                                 runCatching { pick.launch(arrayOf("image/*", "video/*", "application/pdf")) }
                                     .onFailure { error = "Не удалось открыть выбор файлов" }
                             })
-                            DropdownMenuItem(text = { Text("Материал из библиотеки") }, onClick = {
+                            HubMenuAction("Материал из библиотеки", onClick = {
                                 attachmentsMenu = false
                                 search = ""
                                 chooser = true

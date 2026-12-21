@@ -102,7 +102,7 @@ private fun CollectionRuleChoice(label: String, value: String, options: List<Str
         OutlinedButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (value.isBlank()) label else "$label · ${caption(value)}")
         }
-        DropdownMenu(open, { open = false }, modifier = Modifier.heightIn(max = 320.dp)) {
+        HubMenu(open, { open = false }, modifier = Modifier.heightIn(max = 320.dp)) {
             DropdownMenuItem(text = { Text("Любой вариант") }, onClick = { onSelect(""); open = false })
             options.forEach { item -> DropdownMenuItem(text = { Text(caption(item)) }, onClick = { onSelect(item); open = false }) }
         }

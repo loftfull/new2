@@ -261,7 +261,7 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                             Glyph("down", HubPalette.Muted, 16.dp)
                         }
                     }
-                    DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
+                    HubMenu(expanded = choose, onDismissRequest = { choose = false }) {
                         RecoveryAiProvider.entries.forEach { provider ->
                             DropdownMenuItem(text = { Text(provider.label) }, onClick = {
                                 val saved = session.savedConfig(provider)
@@ -331,7 +331,7 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                                 Glyph("down", HubPalette.Muted, 16.dp)
                             }
                         }
-                        DropdownMenu(expanded = chooseModel, onDismissRequest = { chooseModel = false }) {
+                        HubMenu(expanded = chooseModel, onDismissRequest = { chooseModel = false }) {
                             presets.forEach { option ->
                                 val listing = catalog?.models?.firstOrNull { it.id == option }
                                 DropdownMenuItem(text = {

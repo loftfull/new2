@@ -752,7 +752,7 @@ private fun CenterAttachmentChoice(label: String, assets: List<JSONObject>, id: 
         OutlinedButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
             Text("$label · ${assets.indexOfFirst { it.text("id") == id } + 1} из ${assets.size}")
         }
-        DropdownMenu(open, { open = false }) {
+        HubMenu(open, { open = false }) {
             assets.forEachIndexed { index, asset ->
                 DropdownMenuItem(text = { Text("$label ${index + 1}") }, onClick = { onSelect(asset.text("id")); open = false })
             }

@@ -285,7 +285,7 @@ internal fun RecoveryAiChat(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box {
                         HubIcon("attach", "Добавить вложение", { attachMenu = true }, enabled = !busy && !reading, glyphSize = 19.dp)
-                        DropdownMenu(attachMenu, { attachMenu = false }) {
+                        HubMenu(attachMenu, { attachMenu = false }) {
                             if (context?.available == true) DropdownMenuItem(text = { Text("Открытый материал") }, onClick = {
                                 attachMenu = false; attachSource(context)
                             })
@@ -304,7 +304,7 @@ internal fun RecoveryAiChat(
                     }
                     Box {
                         HubIcon("emoji", "Вставить эмодзи", { emojiMenu = true }, enabled = !busy, glyphSize = 19.dp)
-                        DropdownMenu(emojiMenu, { emojiMenu = false }) {
+                        HubMenu(emojiMenu, { emojiMenu = false }) {
                             ComposerEmojis.chunked(4).forEach { batch ->
                                 Row { batch.forEach { emoji ->
                                     TextButton(onClick = { emojiMenu = false; insert(emoji) },

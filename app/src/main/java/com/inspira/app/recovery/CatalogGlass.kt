@@ -129,7 +129,7 @@ internal fun CatalogMoreMenu(
 ) {
     Box {
         CatalogBareIcon("more", label, glyphSize = 16.dp, glyphEndInset = 8.dp) { onExpanded(true) }
-        DropdownMenu(expanded, { onExpanded(false) }, content = content)
+        HubMenu(expanded, { onExpanded(false) }, content = content)
     }
 }
 

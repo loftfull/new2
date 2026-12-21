@@ -77,7 +77,7 @@ private const val CollectionCoverRatio = 1.7f
             HubIcon("add", "Создать коллекцию", onCreate)
             if (onSettings != null || onSearch != null) Box {
                 HubIcon("more", "Действия с коллекциями", { menu = true })
-                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                HubMenu(menu, onDismissRequest = { menu = false }) {
                     onSearch?.let { open -> DropdownMenuItem(text = { Text("Поиск в библиотеке") },
                         onClick = { menu = false; open() }) }
                     onSettings?.let { open -> DropdownMenuItem(text = { Text("Настройки и архивы") },

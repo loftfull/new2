@@ -287,7 +287,7 @@ internal fun LibrarySearchSheet(
                     CompactChip(format ?: "Формат", format != null, filterChoiceIcons[format] ?: "stack") {
                         changeScope { formatMenu = true }
                     }
-                    DropdownMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
+                    HubMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
                         (listOf(null) + materialFormats).forEach { option ->
                                 DropdownMenuItem(text = { Text(option ?: "Любой формат") },
                                     leadingIcon = { Glyph(filterChoiceIcons[option] ?: "stack", HubPalette.Accent, 18.dp) }, onClick = {

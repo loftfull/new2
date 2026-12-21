@@ -142,14 +142,14 @@ class NotesRuntimeTest {
         editorAction("Вставить с форматированием")
         compose.waitUntil(10_000) { compose.onAllNodes(hasText("зделать сайт")).fetchSemanticsNodes().isNotEmpty() }
         fun applyCorrection() {
-            editorAction("Автоматическая правка")
+            editorAction("Корректура текста")
             compose.onNodeWithText("Проверить текст").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Предлагаемые правки").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Применить правки").performClick()
         }
         applyCorrection()
         field.assertTextContains("сделать сайт")
-        editorAction("Отменить автоматическую правку")
+        editorAction("Отменить корректуру")
         field.assertTextContains("зделать сайт")
         applyCorrection()
         compose.onNodeWithText("Сохранить заметку").performClick()

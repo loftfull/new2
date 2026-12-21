@@ -605,7 +605,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                 var open by remember { mutableStateOf(false) }
                 Box {
                     TextButton(onClick = { open = true }, enabled = !locked) { Text("Версии OCR · ${versions.size}") }
-                    DropdownMenu(open, { open = false }) {
+                    HubMenu(open, { open = false }) {
                         versions.drop(1).asReversed().forEachIndexed { index, version ->
                             DropdownMenuItem(text = {
                                 Column {
@@ -672,7 +672,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                     var menu by remember { mutableStateOf(false) }
                     Box {
                         HubIcon("more", "Другие действия с текстом", { menu = true }, enabled = !locked)
-                        DropdownMenu(menu, { menu = false }, containerColor = HubPalette.Surface) {
+                        HubMenu(menu, { menu = false }, containerColor = HubPalette.Surface) {
                             DropdownMenuItem(text = { Text("Сбросить правки") }, onClick = { menu = false; onSave(null) })
                         }
                     }
