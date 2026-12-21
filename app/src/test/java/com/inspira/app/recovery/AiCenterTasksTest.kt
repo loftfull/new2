@@ -14,6 +14,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiCenterTasksTest {
+    @Test fun videoFrameSamplingUsesBoundedDistinctPositionsWithoutOverflow() {
+        assertEquals(emptyList<Long>(), aiVideoFramePositions(0))
+        assertEquals(listOf(0L), aiVideoFramePositions(1))
+        assertEquals(listOf(1000L, 3000L, 4999L), aiVideoFramePositions(6000))
+        assertTrue(aiVideoFramePositions(Long.MAX_VALUE).all { it in 0 until Long.MAX_VALUE })
+    }
+
     @Test fun scopedResearchFindsAnExcerptLateInTheTextWithoutUsingPersonalAnnotations() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(app).use { store ->

@@ -286,6 +286,7 @@ class AiCenterRuntimeTest {
             compose.onNodeWithText("Проверить подключение").performScrollTo().performClick()
             compose.onNodeWithText("Проверить подключение?").onParent().onParent().captureRoboImage("recovery-ai-probe.png")
             compose.onNodeWithText(AiProbeQuestion, substring = true).assertExists()
+            compose.onNodeWithText("Проверить", useUnmergedTree = false).assertIsNotEnabled()
             compose.onNodeWithText("Отмена").performClick()
             compose.onNodeWithText("sample-model").performTextReplacement("another-model")
             compose.onNodeWithText("Проверить подключение").assertIsNotEnabled()

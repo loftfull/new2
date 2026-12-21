@@ -129,19 +129,16 @@ internal class RecoveryAiChatSession(
         stopped = false
     }
 
-    private suspend fun credential(chosen: RecoveryAiConfig): String {
-        val key = try { withContext(Dispatchers.IO) { settings.credential(chosen) } }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { throw RecoveryAiServiceException("Ключ на устройстве недоступен. Сохраните его заново.") }
-        if (key.isBlank() && chosen.provider != RecoveryAiProvider.Custom) {
-            throw RecoveryAiServiceException("Добавьте ключ в настройках провайдера.")
-        }
-        return key
+    fun prepareConnectionProbe(chosen: RecoveryAiConfig): AiModelRoute? {
+        if (config != chosen || chosen.provider != RecoveryAiProvider.OpenRouter) return null
+        return AiModelRoute(chosen, settings.connectionRevision(), frozenText = aiConnectionProbe(chosen).apply {
+            put("provider", org.json.JSONObject().put("allow_fallbacks", false).put("require_parameters", true)
+                .put("max_price", org.json.JSONObject().put("prompt", 0).put("completion", 0).put("request", 0)))
+        }.toString())
     }
 
-    suspend fun testConnection(chosen: RecoveryAiConfig) {
-        check(config == chosen)
-        client.send(chosen, credential(chosen), aiConnectionProbe(chosen))
+    suspend fun testConnection(route: AiModelRoute) {
+        ai.execute(route, ::aiConnectionProbe)
     }
 
     suspend fun refreshOpenRouterCatalog(): OpenRouterCatalog = client.openRouterFreeCatalog()
@@ -495,12 +492,14 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
         }
     }
     probe?.let { chosen ->
+        val route = remember(chosen) { session.prepareConnectionProbe(chosen) }
         AlertDialog(onDismissRequest = { probe = null }, title = { Text("Проверить подключение?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(chosen.model + " · " + chosen.endpoint?.host.orEmpty(), fontWeight = FontWeight.SemiBold)
                     Text("Отправится только тестовый вопрос «$AiProbeQuestion» без переписки и материалов.")
-                    Text("Запрос может расходовать лимит или средства по тарифу сервиса.", color = HubPalette.Muted)
+                    Text(if (route != null) "OpenRouter получит предел цены 0. Запрос может расходовать бесплатную квоту."
+                        else "Тестовая отправка пока доступна только для OpenRouter с пределом цены 0.", color = HubPalette.Muted)
                 }
             },
             confirmButton = { TextButton(onClick = {
@@ -509,14 +508,14 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                 verified = false
                 probeJob = scope.launch {
                     try {
-                        session.testConnection(chosen)
+                        session.testConnection(checkNotNull(route))
                         verified = true
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (problem: RecoveryAiServiceException) { failure = problem.message }
                     catch (_: Exception) { failure = "Не удалось проверить соединение. Проверьте настройки и сеть." }
                     finally { probeJob = null }
                 }
-            }) { Text("Проверить") } },
+            }, enabled = route != null) { Text("Проверить") } },
             dismissButton = { TextButton(onClick = { probe = null }) { Text("Отмена") } })
     }
 }

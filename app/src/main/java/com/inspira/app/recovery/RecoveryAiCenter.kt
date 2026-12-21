@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -329,6 +331,7 @@ private fun AiCenterWorkspace(
     var videoId by rememberSaveable { mutableStateOf<String?>(null) }
     var addTranscript by rememberSaveable { mutableStateOf(false) }
     var transcriptOpen by rememberSaveable { mutableStateOf(false) }
+    var videoTab by rememberSaveable { mutableStateOf("Главное") }
     var speechOptions by rememberSaveable { mutableStateOf(false) }
     var speechLanguage by rememberSaveable { mutableStateOf(LocalSpeechLanguage.Russian) }
     val speechPrefs = remember(app, store.projectId) { topicCatalogPreferences(app, store.projectId) }
@@ -372,6 +375,10 @@ private fun AiCenterWorkspace(
     val transcriptDraft = workspace.transcripts[transcriptKey].orEmpty()
     val transcript = remember(only, video) { only?.availableVideoTranscript(video?.text("id")) }
     val localVideo = remember(video, store) { video?.let { store.usableVideoFile(it) } }
+    val videoDuration by produceState(video?.optLong("durationMs")?.takeIf { it > 0 }, video, localVideo) {
+        value = video?.optLong("durationMs")?.takeIf { it > 0 } ?: withContext(Dispatchers.IO) { localVideo?.let(::readAiVideoDuration) }
+    }
+    var sampledFrames by remember(localVideo, video?.text("sha256")) { mutableStateOf<AiFrameScan?>(null) }
     val minSources = if (mode == AiCenterMode.Research) 2 else 1
     val maxSources = if (mode in setOf(AiCenterMode.Recognition, AiCenterMode.Video)) 1 else AiCenterSourceLimit
 
@@ -479,12 +486,87 @@ private fun AiCenterWorkspace(
             if (photo != null) LocalPicture(photo.file, "Выбранное изображение", Modifier.fillMaxWidth().height(158.dp),
                 fit = true, target = 440)
             else Text("Сначала сохраните изображение в приложении", color = HubPalette.Muted)
+            if (task == AiCenterTask.Text && photos.size > 1) OutlinedButton(enabled = !busy && !editedAnswer, onClick = {
+                val batch = photos.take(AiResearchSourceLimit)
+                perform("Распознаём сохранённые изображения") {
+                    val found = mutableListOf<Pair<Int, MediaOcrResult>>()
+                    var failures = 0
+                    for ((index, item) in batch.withIndex()) {
+                        try {
+                            val answer = scanAiCenterPhoto(app, item.file)
+                            if (answer.text.isNotBlank()) found += index to answer
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { failures++ }
+                    }
+                    val failed = if (failures > 0) " · ошибок обработки: $failures" else ""
+                    if (found.isEmpty()) error = "Текст не распознан на ${batch.size} из ${photos.size} изображений$failed"
+                    else {
+                        val sources = found.map { (index, _) -> batch[index].let { aiCenterSource(it.entry, "Изображение", "", it.asset) } }
+                        val text = found.joinToString("\n\n") { (index, answer) ->
+                            "## Изображение ${index + 1}\n${recoveryAiPrefix(answer.text, 2200)}"
+                        }
+                        showResult(AiCenterResult(task, text, sources, "Локальный OCR · текст: ${found.size} из ${batch.size}$failed"))
+                    }
+                }
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) {
+                Text(if (photos.size > AiResearchSourceLimit) "Распознать первые $AiResearchSourceLimit из ${photos.size}"
+                    else "Распознать сохранённые изображения · ${photos.size}")
+            }
         }
         if (mode == AiCenterMode.Video && only != null) {
             if (videos.size > 1) CenterAttachmentChoice("Видео", videos, video?.text("id"), !busy) {
                 videoId = it
                 addTranscript = false
                 speechOptions = false
+            }
+            val duration = videoDuration
+            Text(listOfNotNull(only.sourceLabel(), duration?.let(::playbackTime),
+                if (localVideo != null) "Исходник на устройстве" else "Доступны сохранённые данные").joinToString(" · "),
+                style = HubType.Metadata, color = HubPalette.Muted)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Главное", "Главы", "Текст", "Кадры").forEach { tab ->
+                    CompactChip(tab, videoTab == tab) { videoTab = tab }
+                }
+            }
+            when (videoTab) {
+                "Главное" -> if (localVideo != null) {
+                    val preview by produceState<android.graphics.Bitmap?>(null, localVideo) {
+                        value = withContext(Dispatchers.IO) { videoThumbnail(localVideo, 480) }
+                    }
+                    preview?.let { frame ->
+                        androidx.compose.foundation.Image(frame.asImageBitmap(), "Превью видео",
+                            Modifier.fillMaxWidth().height(132.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                    }
+                }
+                "Текст" -> Text(transcript?.let(::formatCenterTranscript)?.let { recoveryAiPrefix(it, 12_000) }
+                    ?: "Транскрипции пока нет", style = HubType.Body)
+                "Главы" -> Text(transcript?.takeIf { it.cues.any { cue -> cue.startMs != null } }?.let(::localTranscriptOutline)
+                    ?: "Для глав нужна транскрипция с таймкодами", style = HubType.Body)
+                "Кадры" -> {
+                    if (localVideo == null || duration == null) Text("Для кадров нужен сохранённый видеофайл с известной продолжительностью",
+                        style = HubType.Metadata, color = HubPalette.Muted)
+                    else OutlinedButton(enabled = !busy, onClick = {
+                        perform("Распознаём текст выбранных кадров") {
+                            sampledFrames = scanAiVideoFrames(app, localVideo, duration)
+                        }
+                    }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) { Text("Проверить три точки видео") }
+                    sampledFrames?.let { scan ->
+                        val failed = if (scan.failures > 0) " · ошибок обработки: ${scan.failures}" else ""
+                        Text("Локальный OCR · текст: ${scan.frames.size} из ${scan.attempted} кадров$failed",
+                            style = HubType.Metadata, color = HubPalette.Muted)
+                        scan.frames.forEach { frame ->
+                            Text("Около ${playbackTime(frame.timeMs)}", style = HubType.CardTitle)
+                            SelectionContainer { Text(frame.text, style = HubType.Body) }
+                        }
+                        if (scan.frames.isNotEmpty() && video != null) TextButton(enabled = !busy && !editedAnswer, onClick = {
+                            val text = scan.frames.joinToString("\n\n") { frame ->
+                                "## Около ${playbackTime(frame.timeMs)}\n${frame.text}"
+                            }
+                            val source = aiCenterSource(only, "Кадры видео", text, video)
+                            showResult(AiCenterResult(AiCenterTask.Text, text, listOf(source), "Локальный OCR кадров"))
+                        }) { Text("Открыть текст кадров в результате") }
+                    }
+                }
             }
             Text(if (transcript != null) "Транскрипция доступна" else "Добавьте доступную транскрипцию или субтитры",
                 fontSize = 14.sp, color = HubPalette.Muted)
