@@ -4,10 +4,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,12 +45,15 @@ class PostProofreadingRuntimeTest {
             }
         }
         compose.onNodeWithText(original).assertIsDisplayed()
-        compose.onNodeWithText("AI редактор").performClick()
+        compose.onNodeWithText("Корректура текста").performClick()
         compose.onNodeWithTag("post-proofread-run").performClick()
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("post-proofread-accept").fetchSemanticsNodes().isNotEmpty() }
+        check(store.find(id)?.json?.has(POST_PROOFREAD_KEY) == false)
+        compose.onNodeWithTag("post-proofread-accept").performScrollTo().performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText(corrected).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Версия автора").performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText(original).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Авторедактор").performClick()
+        compose.onNodeWithText("Исправленная версия").performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText(corrected).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(corrected).assertIsDisplayed()
     }

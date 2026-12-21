@@ -48,6 +48,7 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var confirmBatch by remember { mutableStateOf<List<LibrarianBatchProposal>?>(null) }
+    var excludedBatchIds by remember { mutableStateOf(setOf<String>()) }
     var lastBatch by remember { mutableStateOf<LibrarianBatchReceipt?>(null) }
     val unclassified = remember(entries) { entries.filter(LibraryEntry::canApplyLibrarianSuggestion) }
     val page = remember(unclassified, limit) { unclassified.take(limit) }
@@ -73,7 +74,7 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
             Modifier.padding(bottom = 8.dp), color = HubPalette.Muted, fontSize = 13.sp)
         feedback?.let { Text(it, Modifier.padding(bottom = 6.dp), color = HubPalette.Accent, fontSize = 13.sp) }
         if (group.isNotEmpty()) HubPrimaryButton("Применить предложения · ${group.size}",
-            onClick = { confirmBatch = group }, enabled = !busy, modifier = Modifier.testTag("librarian-apply-batch"))
+            onClick = { excludedBatchIds = emptySet(); confirmBatch = group }, enabled = !busy, modifier = Modifier.testTag("librarian-apply-batch"))
         lastBatch?.let { receipt ->
             TextButton(enabled = !busy, onClick = {
                 busy = true
@@ -114,14 +115,17 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
         }
     }
     confirmBatch?.let { pending ->
+        val selectedProposals = pending.filterNot { it.id in excludedBatchIds }
         AlertDialog(onDismissRequest = { confirmBatch = null }, title = { Text("Применить темы?") },
             text = {
                 Column(Modifier.heightIn(max = 240.dp)) {
-                    Text(materialCount(pending.size), style = HubType.Metadata, color = HubPalette.Muted)
+                    Text("Выбрано ${selectedProposals.size} из ${pending.size}", style = HubType.Metadata, color = HubPalette.Muted)
                     LazyColumn {
                         items(pending, key = LibrarianBatchProposal::id) { proposal ->
                             val title = unclassified.firstOrNull { it.id == proposal.id }?.readerTitle.orEmpty()
-                            Text("$title · ${proposal.topic}", Modifier.padding(vertical = 4.dp), style = HubType.Body)
+                            CollectionCheck("$title · ${proposal.topic}", proposal.id !in excludedBatchIds, true) { included ->
+                                excludedBatchIds = if (included) excludedBatchIds - proposal.id else excludedBatchIds + proposal.id
+                            }
                         }
                     }
                 }
@@ -131,16 +135,16 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
                 busy = true
                 scope.launch {
                     try {
-                        val receipt = withContext(Dispatchers.IO) { store.applyLibrarianBatch(pending) }
+                        val receipt = withContext(Dispatchers.IO) { store.applyLibrarianBatch(selectedProposals) }
                         val count = receipt.appliedPayloads.size
                         if (count > 0) lastBatch = receipt
-                        feedback = if (count == pending.size) "Темы назначены · ${materialCount(count)}"
-                            else "Темы назначены · ${materialCount(count)}. Пропущено ${pending.size - count} изменённых материалов."
+                        feedback = if (count == selectedProposals.size) "Темы назначены · ${materialCount(count)}"
+                            else "Темы назначены · ${materialCount(count)}. Пропущено ${selectedProposals.size - count} изменённых материалов."
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { feedback = "Не удалось применить предложения" }
                     finally { busy = false }
                 }
-            }) { Text("Применить") } },
+            }, enabled = selectedProposals.isNotEmpty()) { Text("Применить") } },
             dismissButton = { TextButton(onClick = { confirmBatch = null }) { Text("Отмена") } })
     }
     val entry = unclassified.find { it.id == selected }

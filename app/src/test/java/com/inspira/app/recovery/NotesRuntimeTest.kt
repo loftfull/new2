@@ -128,6 +128,7 @@ class NotesRuntimeTest {
         compose.onNodeWithContentDescription("Заметки").performClick()
         compose.onNodeWithTag("material-edit-$note", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Редактировать заметку").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
         val field = compose.onNodeWithTag("notes-body-field")
         field.performTextClearance()
         compose.runOnIdle {

@@ -839,14 +839,14 @@ internal fun displayText(raw: String): String =
                 }
                 if (proofreading.runs.isNotEmpty()) item(key = "post-proofreading") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { proofreadText = e.id }) { Text("AI редактор") }
+                        TextButton(onClick = { proofreadText = e.id }) { Text("Корректура текста") }
                         if (editedText != null) {
                             CompactChip("Версия автора", !showsProofreading) {
                                 if (showsProofreading) perform("Переключение версии", work = {
                                     store.selectPostProofreading(e.id, false)
                                 })
                             }
-                            CompactChip("Авторедактор", showsProofreading) {
+                            CompactChip("Исправленная версия", showsProofreading) {
                                 if (!showsProofreading) perform("Переключение версии", work = {
                                     store.selectPostProofreading(e.id, true)
                                 })
