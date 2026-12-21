@@ -13,6 +13,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.net.URI
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -726,6 +727,40 @@ internal class LibraryStore(
         return true
     }
 
+    @Synchronized internal fun applyLibrarianBatch(proposals: List<LibrarianBatchProposal>): LibrarianBatchReceipt {
+        val db = writableDatabase
+        val applied = linkedMapOf<String, String>()
+        db.beginTransaction()
+        try {
+            for (proposal in proposals.distinctBy(LibrarianBatchProposal::id)) {
+                val current = find(proposal.id) ?: continue
+                if (!current.canApplyLibrarianSuggestion || current.json.toString() != proposal.expectedPayload) continue
+                if (!applyLibrarianTopic(proposal.id, proposal.topic)) continue
+                applied[proposal.id] = checkNotNull(find(proposal.id)).json.toString()
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        if (applied.isNotEmpty()) refreshMaterials(applied.keys)
+        return LibrarianBatchReceipt(applied)
+    }
+
+    @Synchronized internal fun undoLibrarianBatch(receipt: LibrarianBatchReceipt): Int {
+        val db = writableDatabase
+        val restored = mutableListOf<String>()
+        db.beginTransaction()
+        try {
+            for ((id, payload) in receipt.appliedPayloads) {
+                val current = find(id) ?: continue
+                if (current.json.toString() != payload) continue
+                setMaterialTopic(id, null)
+                restored += id
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        if (restored.isNotEmpty()) refreshMaterials(restored)
+        return restored.size
+    }
+
     @Synchronized fun setMaterialTopicAndSection(id: String, topic: String?, sectionName: String?) =
         updateMaterialMetadata(id, null, MaterialOrganizationEdit(topic, sectionName))
 
@@ -1215,8 +1250,13 @@ internal class LibraryStore(
             terms, limit, checkCancelled)
     }
 
+    internal fun researchCandidates(terms: List<String>, allowedIds: Set<String>, checkCancelled: () -> Unit): Sequence<LibraryEntry> =
+        if (terms.isEmpty() || allowedIds.isEmpty()) emptySequence()
+        else searchCandidates(terms, allowedIds, matchAny = true, checkCancelled = checkCancelled)
+
     private fun searchCandidates(terms: List<String>, allowedIds: Set<String>?, titleOnly: Boolean = false,
         aliases: TagAliases = TagAliases(),
+        matchAny: Boolean = false,
         checkCancelled: () -> Unit): Sequence<LibraryEntry> {
         val (catalog, rows) = synchronized(this) {
             checkCancelled()
@@ -1241,7 +1281,9 @@ internal class LibraryStore(
                     terms.indices.all { entry.id in matchesByWord[it] || keys.any(groups[it]::contains) }
                 }
             }
-            val matches = db.rawQuery("SELECT $fields ${searchRows(index)}", arrayOf(searchMatchExpression(terms))).use { cursor ->
+            val expression = if (matchAny) terms.joinToString(" OR ") { searchMatchExpression(listOf(it)) }
+                else searchMatchExpression(terms)
+            val matches = db.rawQuery("SELECT $fields ${searchRows(index)}", arrayOf(expression)).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
                         checkCancelled()
@@ -1311,7 +1353,7 @@ internal class LibraryStore(
             }.distinct()
             ids.forEach { id -> targets.forEach { setMembership(it, id, true) } }
             if (importEdits.capturePlacement.inNotes) {
-                saveCaptureNote(ids, importEdits.capturePlacement.noteId)
+                saveCaptureNote(ids, importEdits.capturePlacement.noteId, importEdits.capturePlacement.newNote)
             }
             if (retryIncomplete) ids.forEach { markImportRetry(it, includeReady = false) }
             db.setTransactionSuccessful()
@@ -1540,7 +1582,10 @@ internal class LibraryStore(
             require(LibraryEntry(record).noteMaterialIds.isNotEmpty()) { "Добавьте текст, файл или материал" }
             if (importEdits.title.isBlank()) record.put("title", "Заметка")
         }
-        if (topicSection != null) applyTopicSection(record, topic, topicSection)
+        if (topicSection != null) {
+            val inferred = LibraryEntry(record).topic.takeIf { it in importEdits.knownTopics.orEmpty() }
+            applyTopicSection(record, topic ?: inferred, topicSection, manual = topic != null)
+        }
         val db = writableDatabase
         val nested = db.inTransaction()
         db.beginTransaction()
@@ -1549,7 +1594,9 @@ internal class LibraryStore(
                 ?: if (generalCollection && collectionIds.isEmpty()) generalCollectionId() else null
             upsert(LibraryEntry(record))
             (collectionIds + listOfNotNull(target)).forEach { setMembership(it, id, true) }
-            if (importEdits.capturePlacement.inNotes) saveCaptureNote(listOf(id), importEdits.capturePlacement.noteId)
+            if (importEdits.capturePlacement.inNotes) {
+                saveCaptureNote(listOf(id), importEdits.capturePlacement.noteId, importEdits.capturePlacement.newNote)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -1562,7 +1609,7 @@ internal class LibraryStore(
         return id
     }
 
-    private fun saveCaptureNote(ids: List<String>, noteId: String? = null): String {
+    private fun saveCaptureNote(ids: List<String>, noteId: String?, draft: CaptureNoteDraft?): String {
         check(writableDatabase.inTransaction())
         val materials = ids.distinct().map { checkNotNull(find(it)) }
         require(materials.isNotEmpty())
@@ -1580,18 +1627,24 @@ internal class LibraryStore(
             .put("savedAt", System.currentTimeMillis()).put("recoverySavedInNotes", true)
             .put("recoverySharedContent", true).put("recoveryTopicEdited", true)
             .put("attachments", JSONArray())
+        if (draft != null) {
+            record.put("originalText", draft.body.trim().take(32_000))
+            val folder = noteFolders.value.firstOrNull { noteFolderKey(it) == noteFolderKey(draft.folder) }.orEmpty()
+            record.applyNoteOrganization(folder, draft.pinned, null)
+        }
         record.putNoteMaterials(ids)
         upsert(LibraryEntry(record))
         return id
     }
 
-    @Synchronized fun addImportNote(id: String, noteId: String? = null) = addImportNote(listOf(id), noteId)
+    @Synchronized fun addImportNote(id: String, noteId: String? = null, draft: CaptureNoteDraft? = null) =
+        addImportNote(listOf(id), noteId, draft)
 
-    @Synchronized fun addImportNote(ids: List<String>, noteId: String? = null) {
+    @Synchronized fun addImportNote(ids: List<String>, noteId: String? = null, draft: CaptureNoteDraft? = null) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            saveCaptureNote(ids, noteId)
+            saveCaptureNote(ids, noteId, draft)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         refresh()
@@ -1744,17 +1797,20 @@ internal class LibraryStore(
             val valid = collectionRecords().filter { it.settings.rule == null }.mapTo(hashSetOf(), LibraryCollection::id)
             val targets = draft.collections.intersect(valid)
             val placement = draft.edits.capturePlacement
-            val general = draft.generalCollection || !placement.inLibrary && !placement.inNotes && targets.isEmpty()
+            val general = draft.generalCollection
+            val effectiveEdits = if (!general && !placement.inLibrary && !placement.inNotes && targets.isEmpty()) {
+                draft.edits.copy(capturePlacement = placement.copy(inLibrary = true))
+            } else draft.edits
             val result = try {
                 val material = saveSharedContent(draft.text, assets, draft.topic, draft.tags,
                     collectionIds = targets, topicSection = draft.section,
-                    importEdits = draft.edits, preventDuplicateFiles = true,
+                    importEdits = effectiveEdits, preventDuplicateFiles = true,
                     generalCollection = general)
                 job.copy(state = ImportFileState.READY, materialId = material)
             } catch (duplicate: DuplicateImportException) {
                 if (targets.isNotEmpty()) targets.forEach { setMembership(it, duplicate.materialId, true) }
                 else if (general) setMembership(generalCollectionId(), duplicate.materialId, true)
-                if (placement.inNotes) saveCaptureNote(listOf(duplicate.materialId), placement.noteId)
+                if (placement.inNotes) saveCaptureNote(listOf(duplicate.materialId), placement.noteId, placement.newNote)
                 job.copy(state = ImportFileState.DUPLICATE, materialId = duplicate.materialId)
             }
             updateFileJob(result)
@@ -1890,6 +1946,11 @@ internal class LibraryStore(
             val archivedCollectionSettings = newCollections.associate { row ->
                 require(!row.has("settings") || row.opt("settings") is String) { "Неверные настройки коллекции" }
                 row.text("id") to CollectionSettings.parse(row.text("settings"))
+            }
+            val orderedArchiveMembers = members.groupBy({ it.text("collectionId") }, { it.text("materialId") })
+                .mapValues { it.value.toHashSet() }
+            require(archivedCollectionSettings.all { (id, settings) -> settings.materialOrder.all { it in orderedArchiveMembers[id].orEmpty() } }) {
+                "Ручной порядок содержит материал вне коллекции"
             }
             validateArchiveCollectionParents(archivedCollectionSettings.mapValues { it.value.parentId })
             require(members.none { archivedCollectionSettings[it.text("collectionId")]?.rule != null }) {
@@ -2127,7 +2188,7 @@ internal class LibraryStore(
                     if (target !in insertedCollections) continue // Existing local hierarchy/rules/order always win.
                     val settings = archivedCollectionSettings.getValue(collection.text("id"))
                     val parent = settings.parentId?.let { collectionMap.getValue(it) }
-                    val remapped = settings.copy(parentId=parent)
+                    val remapped = settings.copy(parentId=parent, materialOrder = settings.materialOrder.mapNotNull(materialMap::get).distinct())
                     check(db.update("collections",ContentValues().apply { put("settings",remapped.encode()) },"id=?",arrayOf(target)) == 1)
                 }
                 val effectiveSettings = db.rawQuery("SELECT id,settings FROM collections",null).use { cursor ->
@@ -2181,7 +2242,12 @@ internal class LibraryStore(
                         temp.delete()
                     }
                 }
-                root.optJSONArray("recoveryReceipts")?.strings()?.filter{it in setOf("requested-library.zip","requested-library-2026-11-23.zip")}?.forEach { name->db.insertWithOnConflict("receipts",null,ContentValues().apply{put("name",name)},SQLiteDatabase.CONFLICT_IGNORE) }
+                root.optJSONArray("recoveryReceipts")?.strings()?.filter { it in setOf("requested-library.zip", "requested-library-2026-11-23.zip", StarterCollectionsReceipt) }?.forEach { name ->
+                    db.insertWithOnConflict("receipts", null, ContentValues().apply { put("name", name) }, SQLiteDatabase.CONFLICT_IGNORE)
+                }
+                if (portable) db.insertWithOnConflict("receipts", null, ContentValues().apply {
+                    put("name", StarterCollectionsReceipt)
+                }, SQLiteDatabase.CONFLICT_IGNORE)
                 archivedNoteFolders.forEach { insertNoteFolder(db, it) }
                 if (topicPlan != null && !repeatedTopicPlan) {
                     db.insertOrThrow("pending_topic_restore", null, ContentValues().apply {
@@ -2210,6 +2276,13 @@ internal class LibraryStore(
 
     /** Compatibility entry point. SAF callers should prepare before launching the document picker. */
     fun exportArchive(out: OutputStream) = prepareArchiveExport().writeTo(out)
+
+    @Synchronized fun canRestoreStartupSnapshot(): Boolean {
+        val db = readableDatabase
+        return listOf("materials", "collections", "receipts", "local_import_jobs", "note_folders", "tag_policy").all { table ->
+            db.rawQuery("SELECT 1 FROM $table LIMIT 1", null).use { !it.moveToFirst() }
+        }
+    }
 
     private fun validateArchiveCollectionParents(parents: Map<String,String?>) {
         val complete = hashSetOf<String>()
@@ -2277,8 +2350,11 @@ internal class LibraryStore(
                     require(savedCollections.size < 10000) { "В архиве более 10000 коллекций" }
                     val row = JSONObject().put("id",cursor.getString(0)).put("name",cursor.getString(1))
                     cursor.getString(2).takeIf(String::isNotBlank)?.let { row.put("cover", it) }
-                    val settings = cursor.getString(3)
-                    CollectionSettings.parse(settings)
+                    val storedSettings = CollectionSettings.parse(cursor.getString(3))
+                    val settings = if (storedSettings.materialOrder.isEmpty()) storedSettings.encode() else {
+                        val linked = memberIds(row.text("id"))
+                        storedSettings.copy(materialOrder = storedSettings.materialOrder.filter(linked::contains)).encode()
+                    }
                     settings.takeIf(String::isNotBlank)?.let { row.put("settings",it) }
                     require(row.text("id").isNotBlank() && row.text("name").isNotBlank() && row.text("name").length <= 120) { "Неверная коллекция" }
                     budget(row.toString()); savedCollections += row
@@ -2548,6 +2624,30 @@ internal class LibraryStore(
         }
     }
 
+    @Synchronized fun ensureStarterCollections() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val marked = db.rawQuery("SELECT 1 FROM receipts WHERE name=?", arrayOf(StarterCollectionsReceipt)).use { it.moveToFirst() }
+            if (marked) return
+            val existing = collectionRecords()
+            val existingNames = existing.mapTo(hashSetOf()) { it.name.trim().lowercase(Locale.ROOT) }
+            val starterBoard = existing.all { it.name == GENERAL_COLLECTION_NAME }
+            starterCollections.forEachIndexed { index, starter ->
+                if (starter.name.lowercase(Locale.ROOT) !in existingNames) {
+                    db.insertOrThrow("collections", null, ContentValues().apply {
+                        put("id", UUID.randomUUID().toString())
+                        put("name", starter.name)
+                        if (starterBoard) put("settings", CollectionSettings(position = index + 1L).encode())
+                    })
+                }
+            }
+            db.insertOrThrow("receipts", null, ContentValues().apply { put("name", StarterCollectionsReceipt) })
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        refreshCollections()
+    }
+
     @Synchronized fun createCollection(name: String, materialId: String? = null, parentId: String? = null,
         rule: CollectionRule? = null, selectedCollections: Set<String> = emptySet(), shownCollections: Set<String> = emptySet()): String {
         require(name.trim().isNotBlank() && name.length <= 120) { "Введите название до 120 символов" }
@@ -2669,11 +2769,56 @@ internal class LibraryStore(
     }
 
     @Synchronized fun setMembership(collectionId:String,materialId:String,member:Boolean) {
+        if (!member) {
+            removeCollectionMembers(collectionId, setOf(materialId))
+            return
+        }
         require(materialExists(materialId))
         requireManualCollection(collectionId)
-        if(member)writableDatabase.insertWithOnConflict("collection_members",null,ContentValues().apply { put("collection_id",collectionId);put("material_id",materialId) },SQLiteDatabase.CONFLICT_IGNORE)
-        else writableDatabase.delete("collection_members","collection_id=? AND material_id=?",arrayOf(collectionId,materialId))
-        if (!writableDatabase.inTransaction()) refreshCollections()
+        val db = writableDatabase
+        db.insertWithOnConflict("collection_members", null, ContentValues().apply {
+            put("collection_id", collectionId); put("material_id", materialId)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        if (!db.inTransaction()) refreshCollections()
+    }
+
+    @Synchronized fun removeCollectionMembers(collectionId: String, materialIds: Set<String>) {
+        val settings = requireCollectionSettings(collectionId)
+        require(settings.rule == null) { "Умная коллекция заполняется по правилам" }
+        if (materialIds.isEmpty()) return
+        val db = writableDatabase
+        val nested = db.inTransaction()
+        db.beginTransaction()
+        try {
+            for (id in materialIds) db.delete("collection_members", "collection_id=? AND material_id=?", arrayOf(collectionId, id))
+            if (settings.materialOrder.any { it in materialIds }) updateCollectionSettings(collectionId,
+                settings.copy(materialOrder = settings.materialOrder.filterNot(materialIds::contains)))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        if (!nested) refreshCollections()
+    }
+
+    @Synchronized fun moveCollectionMaterial(collectionId: String, materialId: String, direction: Int) {
+        require(direction == -1 || direction == 1)
+        val settings = requireCollectionSettings(collectionId)
+        require(settings.rule == null) { "Умная коллекция заполняется по правилам" }
+        val members = memberIds(collectionId)
+        val active = manualCollectionOrder(entries.value.filter { it.id in members }, settings.materialOrder).map(LibraryEntry::id).toMutableList()
+        val from = active.indexOf(materialId)
+        val to = from + direction
+        if (from < 0 || to !in active.indices) return
+        active.add(to, active.removeAt(from))
+        val activeIds = active.toHashSet()
+        val reordered = active.iterator()
+        val order = buildList {
+            for (id in settings.materialOrder) if (id in members) {
+                if (id !in activeIds) add(id) else if (reordered.hasNext()) add(reordered.next())
+            }
+            reordered.forEachRemaining(::add)
+        }
+        require(order.size <= 10000) { "В ручном порядке коллекции может быть до 10 000 материалов" }
+        updateCollectionSettings(collectionId, settings.copy(materialOrder = order))
+        refreshCollections()
     }
 
     private fun materialExists(id: String): Boolean = readableDatabase.rawQuery(

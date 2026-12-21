@@ -154,10 +154,16 @@ internal fun portableArchiveConflicts(
             if(c.moveToFirst())Triple(c.getString(0),CollectionCover.parse(c.getString(1)),CollectionSettings.parse(c.getString(2)))else null
         }?:continue
         val settings=CollectionSettings.parse(incoming.text("settings"));val parent=settings.parentId?.let{collectionMap[it]?:it}
+        val localOrder = if (local.third.materialOrder.isEmpty()) emptyList() else {
+            val linked = db.rawQuery("SELECT material_id FROM collection_members WHERE collection_id=?", arrayOf(id)).use { cursor ->
+                buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+            }
+            local.third.materialOrder.filter(linked::contains)
+        }
         val fields=buildList{
             if(local.first!=incoming.text("name"))add("name")
             if(local.second!=CollectionCover.parse(incoming.text("cover")))add("cover")
-            if(local.third!=settings.copy(parentId=parent))add("settings")
+            if(local.third.copy(materialOrder=localOrder)!=settings.copy(parentId=parent, materialOrder=settings.materialOrder.mapNotNull(materialMap::get).distinct()))add("settings")
         }
         if(fields.isNotEmpty())conflicts+=ArchiveMergeConflict("collection",incoming.text("id"),id,incoming.text("name").take(120),fields)
     }

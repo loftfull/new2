@@ -417,7 +417,7 @@ internal fun LibrarySearchSheet(
                             val hit = matched[entry.id]
                             MaterialTile(entry, store, columns = 1,
                                 cardTag = "search-hit-${entry.id}",
-                                searchHint = hit?.let { "${it.field.label} · ${entry.sourceLabel()}" },
+                                searchHint = hit?.field?.let { "${it.label} · ${entry.sourceLabel()}" },
                                 searchExcerpt = hit?.snippet?.takeIf { it.isNotBlank() }?.let { searchHighlight(it, query) }) {
                                 rememberQuery()
                                 onOpen(entry, materials)

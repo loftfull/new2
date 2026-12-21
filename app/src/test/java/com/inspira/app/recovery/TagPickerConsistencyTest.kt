@@ -51,6 +51,17 @@ class TagPickerConsistencyTest {
         assertEquals(listOf("#prompt", "#ПРОМПТЫ"), visibleSourceHashtags(listOf("#prompt", "#Prompt", "#ПРОМПТЫ"), ""))
     }
 
+    @Test fun captureSuggestionGroupsDoNotRepeatVisibleHashtagsOrContextTags() {
+        val groups = tagSuggestionGroups(emptyList(), listOf("Промпты", "Linux", "Обучение"),
+            TagSuggestionSources(ai = listOf("Промпты", "Linux"), local = listOf("Обучение"),
+                recent = listOf("Linux"), contextual = listOf("Обучение")),
+            TagAliases(mapOf("prompt" to "Промпты")), "", displayedHashtags = listOf("#prompt"))
+        assertEquals(listOf(
+            TagSuggestionGroup(TagSuggestionOrigin.Contextual, listOf("Обучение")),
+            TagSuggestionGroup(TagSuggestionOrigin.Ai, listOf("Linux")),
+        ), groups)
+    }
+
     @Test fun localRulesSuggestSemanticTagsWithoutWritingCatalogOrChangingLegacyValues() {
         val url = "https://www.instagram.com/reel/Example/"
         val description = "DeepSeek и искусственный интеллект. #Linux #Prompt"

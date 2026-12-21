@@ -81,6 +81,9 @@ internal fun MaterialFiltersSheet(
     scopeLabel: String = "",
     today: LocalDate = LocalDate.now(),
     error: String? = null,
+    manualOrderActive: Boolean = false,
+    onChangeSort: (String) -> Unit = { onChange(draft.copy(sort = it)) },
+    onResetFilters: () -> Unit = { onChange(MaterialFilters()) },
 ) {
     var panel by rememberSaveable { mutableStateOf(FilterPanel.Format) }
     var tagQuery by rememberSaveable { mutableStateOf("") }
@@ -96,7 +99,7 @@ internal fun MaterialFiltersSheet(
                     style = HubType.SheetTitle.copy(fontWeight = FontWeight.Bold), color = HubPalette.Ink)
                 HubIcon("close", "Закрыть фильтры", onClose, glyphSize = 22.dp)
             }
-            FilterTabBar(panel, draft) {
+            FilterTabBar(panel, draft, manualOrderActive) {
                 if (it != panel) focus.clearFocus()
                 panel = it
             }
@@ -108,7 +111,7 @@ internal fun MaterialFiltersSheet(
                     FilterPanelContent(panel, draft, evaluation, tagQuery, { tagQuery = it }, aliases, periodReset,
                         sectionLabel, onOpenSections, scopeLabel, today, showZeroFormats,
                         { showZeroFormats = !showZeroFormats }, onChange,
-                        Modifier.graphicsLayer { alpha = opacity.value })
+                        Modifier.graphicsLayer { alpha = opacity.value }, manualOrderActive, onChangeSort)
                 }
             }
             if (error != null) Text(error, Modifier.padding(horizontal = 16.dp), color = HubPalette.Danger, style = HubType.Metadata)
@@ -116,8 +119,8 @@ internal fun MaterialFiltersSheet(
                 tagQuery = ""
                 periodReset++
                 showZeroFormats = false
-                onChange(MaterialFilters())
-            }, onApply = onApply)
+                onResetFilters()
+            }, onApply = onApply, manualOrderActive = manualOrderActive)
         }
     }
 }
@@ -139,6 +142,8 @@ private fun FilterPanelContent(
     onToggleZeroFormats: () -> Unit,
     onChange: (MaterialFilters) -> Unit,
     modifier: Modifier = Modifier,
+    manualOrderActive: Boolean,
+    onChangeSort: (String) -> Unit,
 ) {
     val listState = rememberLazyListState()
     val mode = if (panel == FilterPanel.Notes || panel == FilterPanel.Sort) Modifier.selectableGroup() else Modifier
@@ -204,7 +209,8 @@ private fun FilterPanelContent(
                         .semantics { stateDescription = if (showZeroFormats) "Развёрнуто" else "Свёрнуто" }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (formatCounts == null) "Другие форматы" else "Другие форматы · ${hidden.size}",
+                        val label = if (showZeroFormats) "Скрыть пустые форматы" else "Показать пустые форматы"
+                        Text(if (formatCounts == null) label else "$label · ${hidden.size}",
                             Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Muted)
                         Glyph(if (showZeroFormats) "up" else "down", HubPalette.Muted, 18.dp)
                     }
@@ -240,6 +246,10 @@ private fun FilterPanelContent(
                 }
             }
             FilterPanel.Sort -> {
+                if (manualOrderActive) item(key = "manual-order-active") {
+                    Text("Действует ручной порядок коллекции", Modifier.padding(vertical = 6.dp),
+                        style = HubType.Metadata, color = HubPalette.Muted)
+                }
                 filterOptionList(filterSortOptions) { order ->
                     val icon = when (order) {
                         SortNewest -> "calendar-down"
@@ -247,8 +257,8 @@ private fun FilterPanelContent(
                         SortTitleAscending -> "alphabet-down"
                         else -> "alphabet-up"
                     }
-                    FilterOptionRow(order, icon, order == draft.sort, modifier = Modifier.testTag("filter-sort-$order")) {
-                        onChange(draft.copy(sort = order))
+                    FilterOptionRow(order, icon, !manualOrderActive && order == draft.sort, modifier = Modifier.testTag("filter-sort-$order")) {
+                        onChangeSort(order)
                     }
                 }
             }
@@ -257,7 +267,7 @@ private fun FilterPanelContent(
 }
 
 @Composable
-private fun FilterTabBar(panel: FilterPanel, draft: MaterialFilters, onSelect: (FilterPanel) -> Unit) {
+private fun FilterTabBar(panel: FilterPanel, draft: MaterialFilters, manualOrderActive: Boolean, onSelect: (FilterPanel) -> Unit) {
     val scrollState = rememberScrollState()
     val haptics = LocalHapticFeedback.current
     val trackShape = RoundedCornerShape(16.dp)
@@ -290,7 +300,7 @@ private fun FilterTabBar(panel: FilterPanel, draft: MaterialFilters, onSelect: (
                         FilterPanel.Notes -> if (draft.notes.isNotEmpty()) 1 else 0
                         FilterPanel.Sort -> 0
                     }
-                    FilterTabItem(tab, panel == tab, total, tab == FilterPanel.Sort && draft.sort != SortNewest,
+                    FilterTabItem(tab, panel == tab, total, tab == FilterPanel.Sort && (draft.sort != SortNewest || manualOrderActive),
                         scrolling, Modifier.width(tabWidth)) {
                         if (panel != tab) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                         onSelect(tab)
@@ -387,7 +397,7 @@ private fun FilterOptionRow(
 }
 
 @Composable
-private fun FilterFooter(draft: MaterialFilters, count: Int?, onReset: () -> Unit, onApply: () -> Unit) {
+private fun FilterFooter(draft: MaterialFilters, count: Int?, onReset: () -> Unit, onApply: () -> Unit, manualOrderActive: Boolean) {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val amount = draft.conditionCount
@@ -414,7 +424,7 @@ private fun FilterFooter(draft: MaterialFilters, count: Int?, onReset: () -> Uni
                 style = HubType.Metadata.copy(color = HubPalette.Muted, textAlign = TextAlign.Center))
         }
         val reset: @Composable () -> Unit = {
-            TextButton(onClick = onReset, enabled = draft.hasOptions,
+            TextButton(onClick = onReset, enabled = draft.hasOptions || manualOrderActive,
                 modifier = Modifier.width(resetWidth).heightIn(min = HubDimensions.TouchTarget),
                 contentPadding = PaddingValues(horizontal = 4.dp)) {
                 BasicText("Сбросить", style = HubType.Body.copy(color = LocalContentColor.current))

@@ -81,7 +81,7 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
             RecoverySheetHeader(when (page) {
                 "topic" -> "Тема по умолчанию"
                 "collection" -> "Коллекция по умолчанию"
-                "rules" -> "Правила сохранения"
+                    "rules" -> "Сохранённые правила"
                 "vk" -> "Импорт из VK"
                 "max" -> "Импорт из MAX"
                 else -> "Импорт материалов"
@@ -91,8 +91,9 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
                 verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
                 when (page) {
                     "rules" -> {
-                        if (rules.isEmpty()) HubScreenState("tune", "Правил пока нет",
-                            detail = "Выберите направление при добавлении материала и сохраните правило для его источника.")
+                        val explanation = "При добавлении направление определяется по содержимому или выбирается вручную."
+                        if (rules.isEmpty()) HubScreenState("tune", "Сохранённых правил нет", detail = explanation)
+                        else Text(explanation, style = HubType.Metadata, color = HubPalette.Muted)
                         rules.entries.sortedBy { catalogSourceLabel(it.key) }.forEach { (source, target) ->
                             Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget),
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -158,8 +159,8 @@ internal fun ImportSettingsSheet(projectId: String, topics: List<String>, collec
                         val collectionLabel = manualCollections.firstOrNull { it.id == policy.defaultCollection }
                             ?.let { collectionPath(it, collectionsById) } ?: "Не выбрана"
                         ImportActionRow("stack", "Коллекция по умолчанию", collectionLabel) { changeDestination("collection") }
-                        ImportActionRow("tune", "Правила сохранения",
-                            if (rules.isEmpty()) "Не настроены" else "Действующих правил: ${rules.size}") { changeDestination("rules") }
+                        ImportActionRow("tune", "Сохранённые правила",
+                            if (rules.isEmpty()) "Нет сохранённых правил" else "Сохранено ранее: ${rules.size}") { changeDestination("rules") }
                         ImportPreference("Загрузка через нетарифицируемые сети", "Получать медиа из интернета через Wi-Fi или другую сеть без учёта трафика.",
                             policy.unmeteredOnly) { update(policy.copy(unmeteredOnly = it)) }
                         ImportActionRow("link", "Импорт из VK", "Подключить VK API") { changeDestination("vk") }

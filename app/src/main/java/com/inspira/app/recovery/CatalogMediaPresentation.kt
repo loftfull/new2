@@ -90,6 +90,9 @@ internal fun catalogPlacements(
     return entries.map { CatalogPlacement(it, CatalogSpan / columns, ratio) }
 }
 
+internal fun LibraryEntry.isOfficialYouTubePlayback(): Boolean =
+    youtubeVideoId(url) != null && error == "YouTube воспроизводит ролик в источнике."
+
 internal fun LibraryEntry.catalogProjectReason(): String? {
     if (collectionOnly) return null
     if (savedInNotes) {
@@ -99,6 +102,7 @@ internal fun LibraryEntry.catalogProjectReason(): String? {
     }
     if (isNotesLink()) return "Только ссылка"
     if (needsImport) return if (state == "QUEUED") "Ожидает загрузки" else "Получаем содержимое"
+    if (isOfficialYouTubePlayback()) return null
     if (state == "CANCELLED") return "Загрузка отменена".takeIf { attachments.isEmpty() && sourceReaderBody.isBlank() }
     if (state !in setOf("FAILED", "ERROR", "PARTIAL")) return null
     val hasContent = sourceReaderBody.isNotBlank() || readerBlocks.any { it.readerBlockText().isNotBlank() } ||
@@ -107,9 +111,72 @@ internal fun LibraryEntry.catalogProjectReason(): String? {
 }
 
 internal data class CatalogCoverCheck(val entry: LibraryEntry, val reason: String?)
+internal data class ProjectOriginals(val expected: Int, val available: Int, val missingVideo: Boolean = false) {
+    val reason get() = when {
+        missingVideo -> "Видео не загружено"
+        available < expected -> "Загружено оригиналов: $available из $expected"
+        else -> null
+    }
+}
+
+/** A local poster or a caption alone cannot complete the import of a known media publication. */
+internal fun LibraryEntry.projectOriginals(store: LibraryStore): ProjectOriginals? {
+    if (collectionOnly || savedInNotes || needsImport || hiddenMedia.isNotEmpty() || url.isBlank()) return null
+    val failed = state in setOf("FAILED", "ERROR", "PARTIAL", "CANCELLED")
+    if (!failed && state != "READY") return null
+    if (isOfficialYouTubePlayback()) return null
+    val metadata = web
+    val instagram = instagramPostIdentity(url) != null
+    val pinterestExpected = metadata?.optInt("pinterestExpectedAssets") ?: 0
+    val expected = maxOf(
+        metadata?.optInt("instagramExpectedAssets")?.takeIf { instagram } ?: 0,
+        pinterestExpected,
+        metadata?.optInt("xExpectedAssets") ?: 0,
+    )
+    val expectsVideo = expectsInstagramVideo() || isDirectVideoUrl(url)
+    if (!expectsVideo && expected <= 0) return null
+    val originals = visualAttachments.filter { it.text("role") in setOf("CONTENT", "ORIGINAL", "") && !isMaxServiceCover(it) }
+    val hasVideoEvidence = failed || expected > 0 || originals.any { it.text("mimeType").startsWith("video/") }
+    if (expectsVideo && hasVideoEvidence) {
+        val hasVideo = originals.any { store.usableVideoFile(it) != null }
+        if (!hasVideo || expected <= 1) return ProjectOriginals(1, if (hasVideo) 1 else 0, missingVideo = !hasVideo)
+    }
+    if (expected <= 0) return null
+
+    val blocks = metadata?.optJSONArray("readerBlocks")?.objects().orEmpty()
+        .filter { it.text("kind") == "IMAGE" || pinterestExpected <= 0 && it.text("kind") == "VIDEO" }
+    val orderedIds = if (instagram) {
+        metadata?.optJSONArray("instagramOriginalIds")?.strings().orEmpty().ifEmpty {
+            blocks.map { it.text("attachmentId") }
+        }
+    } else blocks.map { it.text("attachmentId") }
+    val linkedIds = orderedIds.filter(String::isNotBlank)
+    // In a publication with known slots, only linked originals can fill those slots.
+    // A single-photo import with no order can be recovered using the attached photo.
+    val candidates = if (linkedIds.isNotEmpty()) {
+        val byId = originals.associateBy { it.text("id") }
+        linkedIds.mapNotNull(byId::get)
+    } else if (expected == 1) {
+        val kind = blocks.singleOrNull()?.text("kind")
+        originals.filter { asset -> kind == null || asset.text("mimeType").startsWith(if (kind == "VIDEO") "video/" else "image/") }
+    } else emptyList()
+    val count = candidates.count { asset ->
+        if (asset.text("mimeType").startsWith("video/")) {
+            pinterestExpected <= 0 && metadata?.text("instagramKind") != "PHOTO" && store.usableVideoFile(asset) != null
+        }
+        else if (asset.text("mimeType").startsWith("image/")) store.localFile(asset)?.let { file ->
+            if (file.length() == 0L || (asset.has("byteSize") && asset.optLong("byteSize", -1L) != file.length())) false
+            else android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }.also {
+                android.graphics.BitmapFactory.decodeFile(file.path, it)
+            }.let { it.outWidth > 0 && it.outHeight > 0 }
+        } == true else false
+    }
+    return ProjectOriginals(expected, count)
+}
 
 internal fun LibraryEntry.catalogCoverIssue(store: LibraryStore): String? {
-    if (collectionOnly || savedInNotes || needsImport || hiddenMedia.isNotEmpty()) return null
+    if (collectionOnly || savedInNotes || needsImport || hiddenMedia.isNotEmpty() || isOfficialYouTubePlayback()) return null
+    projectOriginals(store)?.reason?.let { return it }
     val kind = format
     val isMedia = kind in setOf("Фото", "Видео", "Карусель", "Скан")
     if (!isMedia && (sourceReaderBody.isNotBlank() || readerBlocks.any { it.readerBlockText().isNotBlank() })) return null

@@ -1,9 +1,17 @@
 package com.inspira.app.recovery
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -83,6 +91,7 @@ class NotesRuntimeTest {
         compose.onNodeWithTag("notes-screen").assertIsDisplayed()
         compose.onNodeWithContentDescription("Новая заметка").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("note-editor-screen").assertDoesNotExist()
         compose.onNode(hasSetTextAction() and hasText("Название")).performTextInput("План поездки")
         compose.onNodeWithTag("notes-body-field").performTextInput("Билеты и маршрут")
         compose.onNodeWithText("Сохранить заметку").performClick()
@@ -91,6 +100,8 @@ class NotesRuntimeTest {
         compose.onNodeWithTag("material-edit-$id", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Редактировать заметку").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("note-editor-screen").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Библиотека").assertDoesNotExist()
         compose.onNodeWithTag("notes-body-field").performTextReplacement("Маршрут обновлён")
         compose.onNodeWithText("Сохранить заметку").performClick()
         compose.waitUntil(15_000) { store.entries.value.any { it.id == id && "Маршрут обновлён" in it.readerBody } }
@@ -106,6 +117,81 @@ class NotesRuntimeTest {
         compose.onRoot().captureRoboImage("notes-tab.png")
         compose.onNodeWithContentDescription("Библиотека").performClick()
         compose.onNodeWithTag("material-$id").assertDoesNotExist()
+    }
+
+    @Test fun formattedPasteAndProofreadingCanBeAppliedUndoneAndSaved() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = LibraryStore.get(context)
+        val note = store.saveSharedContent("Старая заметка", JSONArray(), saveInNotes = true)
+        compose.setContent { RecoveryApp() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Заметки").performClick()
+        compose.onNodeWithTag("material-edit-$note", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Редактировать заметку").performClick()
+        val field = compose.onNodeWithTag("notes-body-field")
+        field.performTextClearance()
+        compose.runOnIdle {
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                ClipData.newHtmlText("Текст", "зделать сайт", "<b>зделать</b> сайт"),
+            )
+        }
+        fun editorAction(label: String) {
+            compose.onNodeWithContentDescription("Действия редактора").performClick()
+            compose.onNodeWithText(label).performClick()
+        }
+        editorAction("Вставить с форматированием")
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("зделать сайт")).fetchSemanticsNodes().isNotEmpty() }
+        fun applyCorrection() {
+            editorAction("Автоматическая правка")
+            compose.onNodeWithText("Проверить текст").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Предлагаемые правки").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Применить правки").performClick()
+        }
+        applyCorrection()
+        field.assertTextContains("сделать сайт")
+        editorAction("Отменить автоматическую правку")
+        field.assertTextContains("зделать сайт")
+        applyCorrection()
+        compose.onNodeWithText("Сохранить заметку").performClick()
+        compose.waitUntil(15_000) { store.find(note)?.readerBody == "сделать сайт" }
+        val saved = checkNotNull(store.find(note))
+        val span = formattedNoteText(saved.readerBody, saved.json.text(NoteFormattingKey)).spanStyles.single()
+        assertEquals(FontWeight.Bold, span.item.fontWeight)
+        assertEquals("сделать", saved.readerBody.substring(span.start, span.end))
+    }
+
+    @Test fun aiNoteHistoryPreviewsPastTextAndRestoresOnlyAfterSaving() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val origin = store.saveSharedContent("Материал", JSONArray())
+        val source = aiCenterSource(checkNotNull(store.find(origin)), "Текст", "Материал")
+        val result = AiCenterResult(AiCenterTask.Summary, "Исходный конспект", listOf(source), "test")
+        val id = store.saveAiCenterResult(result, result.text)
+        compose.setContent { RecoveryApp() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Заметки").performClick()
+        fun editNote() {
+            compose.onNodeWithTag("material-edit-$id", useUnmergedTree = true).performClick()
+            compose.onNodeWithText("Редактировать заметку").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
+        }
+        editNote()
+        compose.onNodeWithTag("notes-body-field").performTextReplacement("Мои уточнения")
+        compose.onNodeWithText("Сохранить заметку").performClick()
+        compose.waitUntil(15_000) { store.find(id)?.readerBody == "Мои уточнения" &&
+            compose.onAllNodesWithTag("note-editor-screen").fetchSemanticsNodes().isEmpty() }
+        editNote()
+        compose.onNodeWithContentDescription("Действия редактора").performClick()
+        compose.onNodeWithText("История версий").performClick()
+        compose.onNodeWithTag("ai-note-version-0").performClick()
+        compose.onNodeWithText("Выбранная версия").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Восстановить в черновик").performClick()
+        compose.onNodeWithTag("notes-body-field").assertTextContains(result.text)
+        assertEquals("Мои уточнения", store.find(id)?.readerBody)
+        compose.onNodeWithText("Сохранить заметку").performClick()
+        compose.waitUntil(15_000) { store.find(id)?.readerBody == result.text }
+        val restored = checkNotNull(store.find(id))
+        assertEquals(listOf("Мои уточнения", result.text), restored.aiNoteVersions().map { it.text.body })
+        assertEquals(listOf(origin), restored.noteMaterialIds)
     }
 
     @Test fun editorKeepsDraftAndBuildsMarkdownChecklistAndMaterialLinks() {
@@ -132,12 +218,12 @@ class NotesRuntimeTest {
         compose.waitUntil(10_000) { store.find(note)?.notePinned == true }
         editNote()
         compose.onNodeWithTag("notes-body-field").assertTextContains("- [ ] Проверить документы")
-        compose.onNodeWithText("Папка и оформление").performScrollTo().performClick()
-        compose.onNodeWithText("Предпросмотр").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Предпросмотр").performClick()
         compose.onNodeWithText("Проверить документы").performScrollTo().performClick()
         compose.onNodeWithTag("note-markdown-preview").performScrollTo()
         compose.onRoot().captureRoboImage("workspace-note-editor.png")
-        compose.onNodeWithText("Прикрепить материал библиотеки").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Добавить вложение").performClick()
+        compose.onNodeWithText("Материал из библиотеки").performClick()
         compose.onNodeWithText("Руководство к выпуску").performClick()
         compose.onNodeWithText("Готово").performClick()
         compose.onNodeWithText("Сохранить заметку").performClick()
@@ -145,9 +231,61 @@ class NotesRuntimeTest {
         assertEquals("- [x] Проверить документы", store.find(note)?.readerBody)
         assertTrue(store.find(note)?.notePinned == true)
         assertEquals("Работа", store.find(note)?.noteFolder)
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("note-markdown-preview").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-screen").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Закреплённые").assertIsDisplayed()
+        compose.onNodeWithText("Проверить документы").assertIsDisplayed()
+        compose.onNodeWithText("- [x] Проверить документы").assertDoesNotExist()
         compose.onRoot().captureRoboImage("workspace-notes.png")
+        editNote()
+        compose.onNodeWithContentDescription("Действия редактора").performClick()
+        compose.onNodeWithText("В корзину").performClick()
+        compose.onNodeWithText("Переместить заметку в корзину?").assertIsDisplayed()
+        compose.onNodeWithText("В корзину").performClick()
+        compose.waitUntil(15_000) { store.find(note) == null }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("note-editor-screen").fetchSemanticsNodes().isEmpty() }
+        assertNotNull(store.find(reference))
+        assertTrue(store.deletedEntries().any { it.entry.id == note })
+        compose.onNodeWithTag("notes-screen").assertIsDisplayed()
+        compose.onNodeWithTag("material-$note").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun quickNoteExpandsWithItsDraftAndCanUseTheFullscreenToolbar() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val fontScale = mutableFloatStateOf(1f)
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale.floatValue)) { RecoveryApp() }
+        }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Заметки").performClick()
+        compose.onNodeWithTag("notes-category-Documents").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Новая заметка").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasSetTextAction() and hasText("Название")).performTextInput("Важная запись")
+        compose.onNodeWithTag("notes-body-field").performTextInput("Проверить вложения")
+        compose.onNodeWithText("Открыть редактор").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("note-editor-screen").fetchSemanticsNodes().isNotEmpty() &&
+            compose.onAllNodesWithTag("notes-body-field").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("notes-body-field").assertTextContains("Проверить вложения")
+        compose.onNodeWithContentDescription("Название").assertTextContains("Важная запись")
+        compose.onRoot().captureRoboImage("workspace-note-editor-320.png")
+        compose.runOnIdle { fontScale.floatValue = 2f }
+        compose.onNodeWithContentDescription("Добавить вложение").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Форматирование").performClick()
+        compose.onNodeWithText("Заголовок").assertIsDisplayed()
+        compose.onNodeWithText("Список").assertIsDisplayed()
+        compose.onNodeWithText("Чек-лист").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("notes-body-field").assertTextContains("- [ ] Проверить вложения")
+        compose.onNodeWithContentDescription("Закрепить заметку").performClick()
+        compose.onRoot().captureRoboImage("workspace-note-editor-320-large.png")
+        compose.onNodeWithText("Сохранить заметку").assertIsDisplayed().performClick()
+        compose.waitUntil(15_000) { store.entries.value.any { it.savedInNotes && it.title == "Важная запись" } }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("notes-screen").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(store.entries.value.single { it.title == "Важная запись" }.notePinned)
+        compose.onNodeWithTag("notes-screen").assertIsDisplayed()
+        compose.onNodeWithText("Закреплённые").assertIsDisplayed()
     }
 
     @Test fun maxAndVkReferencesHaveTheirOwnTabAndKeepOriginalRecords() {

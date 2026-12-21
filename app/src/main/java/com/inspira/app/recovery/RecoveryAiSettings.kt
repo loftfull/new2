@@ -10,6 +10,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val AiKeyAlias = "recovery_ai_credentials_v1"
 private const val AiCipher = "AES/GCM/NoPadding"
@@ -26,6 +30,7 @@ internal fun validAiCredential(value: String): Boolean = value.length <= AiCrede
 
 /** Metadata and encrypted credentials stay in an app-private preference outside library exports. */
 internal class RecoveryAiSettings(context: Context) {
+    private val catalog = OpenRouterCatalogCache(context)
     private val prefs = context.applicationContext.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE)
 
     fun config(): RecoveryAiConfig {
@@ -48,13 +53,57 @@ internal class RecoveryAiSettings(context: Context) {
 
     fun connectionRevision(): String = prefs.getString("connection_revision", "").orEmpty()
 
-    fun save(config: RecoveryAiConfig, replacement: String, clearCredential: Boolean) {
+    fun autoOpenRouter(): Boolean = prefs.getBoolean("auto_openrouter_text", false)
+    private fun routePolicyRevision(): String = prefs.getString("route_policy_revision", "").orEmpty()
+
+    fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?): AiModelRoute {
+        val revision = connectionRevision()
+        verifyConnection(config, revision)
+        val policy = routePolicyRevision().takeIf { config.provider == RecoveryAiProvider.OpenRouter && textPayload != null }
+        val auto = policy != null && autoOpenRouter()
+        return planAiModelRoute(config, revision, auto, if (auto) catalog.read() else null,
+            System.currentTimeMillis(), textPayload, policy).also(::verifyRoute)
+    }
+
+    fun verifyConnection(base: RecoveryAiConfig, revision: String) {
+        if (revision != connectionRevision() || base != config()) {
+            throw RecoveryAiServiceException("Настройки AI изменились. Подтвердите запрос заново.")
+        }
+    }
+
+    fun verifyRoute(route: AiModelRoute) {
+        verifyConnection(route.base, route.revision)
+        if (route.policyRevision != null && route.policyRevision != routePolicyRevision()) {
+            throw RecoveryAiServiceException("Автовыбор модели изменился. Подтвердите запрос заново.")
+        }
+        if (route.automatic && !route.matchesCatalog(catalog.read(), System.currentTimeMillis())) {
+            throw RecoveryAiServiceException("Каталог моделей изменился. Подтвердите запрос заново.")
+        }
+    }
+
+    suspend fun credentialForRoute(route: AiModelRoute): String = withContext(Dispatchers.IO) {
+        verifyRoute(route)
+        val access = try { credential(route.base) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { throw RecoveryAiServiceException("Ключ на устройстве недоступен. Сохраните его заново.") }
+        verifyConnection(route.base, route.revision)
+        if (access.isBlank() && route.base.provider != RecoveryAiProvider.Custom) {
+            throw RecoveryAiServiceException("Добавьте ключ в настройках провайдера.")
+        }
+        access
+    }
+
+    fun save(config: RecoveryAiConfig, replacement: String, clearCredential: Boolean, autoText: Boolean? = null) {
         require(config.error == null && validAiCredential(replacement))
         val provider = config.provider
         val binding = requireNotNull(config.credentialBinding())
         val secretName = "secret_${provider.name}"
         val bindingName = "binding_${provider.name}"
         val editor = prefs.edit().putString("active", provider.name).putString("model_${provider.name}", config.model)
+        if (autoText != null && autoText != autoOpenRouter()) {
+            editor.putBoolean("auto_openrouter_text", autoText)
+                .putString("route_policy_revision", java.util.UUID.randomUUID().toString())
+        }
         if (config != this.config() || clearCredential || replacement.isNotEmpty()) {
             editor.putString("connection_revision", java.util.UUID.randomUUID().toString())
         }

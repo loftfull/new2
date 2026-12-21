@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -44,8 +45,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -172,6 +176,8 @@ internal fun catalogTitleFontSize(title: String, columns: Int): Float {
 
 internal fun catalogTitleMaxLines(columns: Int): Int = if (columns == 1) 2 else 3
 
+internal data class CatalogScrollPosition(val key: String?, val index: Int, val offset: Int) : java.io.Serializable
+
 private val catalogShortDate = java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.forLanguageTag("ru-RU"))
 
 internal fun relativeMaterialDate(savedAt: Long): String {
@@ -238,6 +244,9 @@ internal fun LibraryCatalog(
     onBrowseTags: (() -> Unit)? = null,
     onBackToSearch: (() -> Unit)? = null,
     sourceEntries: List<LibraryEntry> = all,
+    grid: LazyGridState = rememberLazyGridState(),
+    restorePosition: CatalogScrollPosition? = null,
+    onPositionRestored: () -> Unit = {},
 ) {
     val topicGroups = remember(all, savedTopics) { catalogTopicGroups(all, savedTopics) }
     fun topicTitle(name: String): String = topicLabels[name] ?: when (name) {
@@ -250,7 +259,6 @@ internal fun LibraryCatalog(
     val sources = remember(sourceEntries) { orbitCatalogSources(sourceEntries) }
     val sourceDock = remember(projectId) { SourceDockState() }
     BackHandler(sourceDock.expanded, sourceDock::close)
-    val grid = rememberLazyGridState()
     val androidContext = androidx.compose.ui.platform.LocalContext.current
     val sourcePreferences = remember(androidContext, projectId) { CatalogSourcePreferences(androidContext, projectId) }
     var sourcePins by remember(sourcePreferences) { mutableStateOf(sourcePreferences.pinned) }
@@ -303,11 +311,34 @@ internal fun LibraryCatalog(
     }
     val fingerprint = listOf(selectedSources.sorted(), topic, topicSection, filters, filterToken).toString()
     var previous by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(fingerprint) }
-    LaunchedEffect(fingerprint) {
-        if (previous != fingerprint) {
-            grid.scrollToItem(if (grid.firstVisibleItemIndex == 0) 0 else 1)
-            previous = fingerprint
+    LaunchedEffect(fingerprint, restorePosition, filtering, orderedIds) {
+        if (restorePosition == null) {
+            if (previous != fingerprint) {
+                grid.scrollToItem(if (grid.firstVisibleItemIndex == 0) 0 else 1)
+                previous = fingerprint
+            }
+            return@LaunchedEffect
         }
+        if (filtering) return@LaunchedEffect
+        val leading = buildList {
+            add("catalog-topics-and-sources")
+            add("catalog-controls")
+            if (onBackToSearch != null) add("catalog-back-to-search")
+        }
+        val itemCount = orderedIds.size + leading.size
+        snapshotFlow { grid.layoutInfo }.first { it.viewportSize.height > 0 && it.totalItemsCount >= itemCount }
+        val index = when (val key = restorePosition.key) {
+            in leading -> leading.indexOf(key)
+            in orderedIds -> leading.size + orderedIds.indexOf(key)
+            else -> restorePosition.index.coerceIn(0, grid.layoutInfo.totalItemsCount - 1)
+        }
+        previous = fingerprint
+        // The lookahead layout can report the incoming size before the grid has
+        // been placed at that size. Restore against the settled viewport.
+        withFrameNanos { }
+        withFrameNanos { }
+        grid.scrollToItem(index, restorePosition.offset)
+        onPositionRestored()
     }
     val density = when (selectedLayout) {
         CatalogLayout.Feed -> CatalogDensity.Feed
@@ -346,8 +377,8 @@ internal fun LibraryCatalog(
         ) {
             item(key = "catalog-topics-and-sources", span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.testTag("catalog-topics-and-sources")) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("library-brand")
-                        .padding(start = 3.dp, top = 4.dp, bottom = 4.dp),
+                    Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("library-brand")
+                        .padding(start = 3.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         androidx.compose.foundation.Image(
                             androidx.compose.ui.res.painterResource(com.inspira.app.R.drawable.knowledge_hub_mark),
@@ -362,7 +393,8 @@ internal fun LibraryCatalog(
                             Text("Knowledge Hub", Modifier.semantics { heading() }, fontSize = 20.sp,
                                 lineHeight = 23.sp, fontWeight = FontWeight.Bold, color = HubPalette.Ink)
                             if (fontScale < 1.5f) {
-                                Text("Ваша интеллектуальная медиатека", fontSize = 11.sp, lineHeight = 14.sp, color = HubPalette.Muted)
+                                Text("Ваша интеллектуальная медиатека", fontSize = 11.sp, lineHeight = 14.sp,
+                                    color = HubPalette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         onSearch?.let { HubIcon("search", "Поиск в библиотеке", it) }
@@ -386,7 +418,8 @@ internal fun LibraryCatalog(
             }
             stickyHeader(key = "catalog-controls") {
                 Column(Modifier.fillMaxWidth().background(catalogFrost).testTag("catalog-controls")) {
-                    CatalogLayoutBar(columns, feedView, activeFilterCount, onFilters, onLayoutSelect)
+                    CatalogLayoutBar(columns, feedView, activeFilterCount, onFilters, onLayoutSelect,
+                        singleColumn = fontScale >= 1.5f, onChooseLayout = onChooseLayout)
                     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         val label = when {
@@ -414,14 +447,13 @@ internal fun LibraryCatalog(
                                 filters.notes.takeIf { it.isNotEmpty() }?.joinToString(", "),
                                 "Период".takeIf { filters.hasPeriod },
                                 filters.sort.takeIf { it != SortNewest },
+                                selectedLayout.displayLabel(fontScale >= 1.5f).takeUnless { projectView },
                             ).joinToString(" · ")
                             if (criteria.isNotBlank()) Text("· $criteria", Modifier.weight(1f, fill = false)
                                 .testTag("catalog-active-criteria"),
                                 fontSize = 10.sp, lineHeight = 13.sp, color = HubPalette.Muted,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        CatalogLayoutOptions(selectedLayout, fontScale >= 1.5f, onChooseLayout,
-                            Modifier.widthIn(min = 48.dp, max = 116.dp))
                     }
                 }
             }
@@ -435,7 +467,7 @@ internal fun LibraryCatalog(
             }
             when {
                 filtering -> item(key = "search-progress", span = { GridItemSpan(maxLineSpan) }) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    HubLoadingState("Обновляем каталог", Modifier.padding(vertical = HubDimensions.ItemGap))
                 }
                 projectView && visible.isEmpty() -> item(key = "empty-project", span = { GridItemSpan(maxLineSpan) }) {
                     if (all.isEmpty()) HubScreenState("folder", "Нет материалов для восстановления",
@@ -444,11 +476,12 @@ internal fun LibraryCatalog(
                         detail = "Измените фильтры проекта, чтобы увидеть другие записи.")
                 }
                 visible.isEmpty() -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(filterError ?: if (all.isEmpty()) "Библиотека пока пуста" else "Нет подходящих материалов",
-                            fontWeight = FontWeight.SemiBold)
-                        if (all.isEmpty()) TextButton(onClick = onAdd) { Text("Добавить материал") }
+                    when {
+                        filterError != null -> HubScreenState("search", filterError, error = true)
+                        all.isEmpty() -> HubScreenState("library", "Библиотека пока пуста",
+                            action = "Добавить материал", onAction = onAdd)
+                        else -> HubScreenState("filter", "Нет подходящих материалов",
+                            action = "Фильтры материалов", onAction = onFilters)
                     }
                 }
                 else -> items(placements, key = { it.entry.id }, span = { GridItemSpan(it.span) }) { placement ->
@@ -587,7 +620,8 @@ private fun CatalogProjectRow(entry: LibraryEntry, reason: String, onEdit: (() -
             Text(title, style = HubType.CardTitle, color = HubPalette.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val status = if (reason == "Содержимое недоступно" && !entry.needsImport) issueStatus ?: reason else reason
             if (status.isNotBlank()) Text(status, style = HubType.Metadata, color = HubPalette.Muted)
-            if (issueStatus != null && issueStatus != status && !entry.needsImport) {
+            if (issueStatus != null && issueStatus != status && !entry.needsImport &&
+                !(status.startsWith("Загружено оригиналов:") && issueStatus.startsWith("Сохранено медиа:"))) {
                 Text(issueStatus, style = HubType.Metadata, color = HubPalette.Muted)
             }
         }
@@ -595,7 +629,8 @@ private fun CatalogProjectRow(entry: LibraryEntry, reason: String, onEdit: (() -
             if (onSource != null) HubIcon("link", "Открыть исходную ссылку", onSource)
             if (onAttach != null) HubIcon("attach", "Прикрепить файл к материалу", onAttach)
         }
-        if (entry.url.isNotBlank() && !entry.needsImport && onRetry != null) {
+        if (entry.url.isNotBlank() && !entry.needsImport && onRetry != null &&
+            !(entry.source == "Instagram" && unsupportedInstagramLink(entry.url))) {
             HubIcon("reset", "Повторить загрузку", onRetry)
         } else if (entry.savedInNotes && onEdit != null) {
             HubIcon("edit", "Редактировать заметку", onEdit)
@@ -744,7 +779,7 @@ private fun TopicRails(
         } else if (illustrated) with(density) {
             ((constraints.maxWidth - gap.roundToPx() * 3) / 4).coerceAtLeast(1).toDp().coerceAtMost(138.dp)
         } else if (scale > 1.3f) 132.dp else 114.dp
-        val tileHeight = if (scale >= 1.5f) 112.dp else (tileWidth * 1.13f).coerceIn(74.dp, 124.dp)
+        val tileHeight = if (scale >= 1.5f) 112.dp else (tileWidth * .93f).coerceIn(68.dp, 124.dp)
         LazyRow(Modifier.fillMaxWidth().testTag("topics-row-0"), state = rail,
             horizontalArrangement = Arrangement.spacedBy(gap),
             contentPadding = PaddingValues(vertical = 1.dp)) {
@@ -821,6 +856,8 @@ internal fun MaterialTile(
     fixedCoverRatio: Float? = null,
     fixedCoverHeight: Dp? = null,
     catalogLayout: CatalogLayout? = null,
+    onSelectMaterial: (() -> Unit)? = null,
+    selectionState: Boolean? = null,
     onClick: () -> Unit,
 ) {
     val catalogRow = catalogLayout == CatalogLayout.Rows
@@ -932,7 +969,7 @@ internal fun MaterialTile(
             local?.let { asset to it }
         }
     }
-    val swipeSlides = slides.size > 1
+    val swipeSlides = slides.size > 1 && selectionState == null
     val initialSlide = slides.indexOfFirst { it.first.text("id") == (media.video.takeIf { media.preferVideo } ?: cover)?.text("id") }
         .coerceAtLeast(0)
     val carouselPager = if (swipeSlides) rememberPagerState(
@@ -960,7 +997,13 @@ internal fun MaterialTile(
             if (status != null) stateDescription = status
         } else Modifier)
         .catalogGlass(cardRadius, 1.dp, HubPalette.Surface)
-        .clickable(role = Role.Button, onClickLabel = "Открыть материал", onClick = ::open).testTag(cardTag)
+        .then(if (onSelectMaterial == null) Modifier.clickable(role = Role.Button, onClickLabel = "Открыть материал", onClick = ::open)
+        else Modifier.combinedClickable(role = if (selectionState != null) Role.Checkbox else Role.Button,
+            onClickLabel = if (selectionState == null) "Открыть материал" else "Изменить выбор",
+            onClick = if (selectionState == null) ::open else onSelectMaterial,
+            onLongClickLabel = "Выбрать материал", onLongClick = onSelectMaterial)
+            .semantics { if (selectionState != null) toggleableState = if (selectionState) ToggleableState.On else ToggleableState.Off })
+        .testTag(cardTag)
 
     @Composable
     fun Metadata(showDate: Boolean = feedView, modifier: Modifier = Modifier) {
@@ -1015,7 +1058,7 @@ internal fun MaterialTile(
     fun Preview(modifier: Modifier) {
         val previewShape = if (row) RoundedCornerShape(minOf(HubDimensions.FieldRadius, cardRadius))
             else RoundedCornerShape(topStart = cardRadius, topEnd = cardRadius)
-        val gestures = if (allowCoverFraming && !swipeSlides && cover != null && file != null) Modifier.combinedClickable(
+        val gestures = if (onSelectMaterial == null && allowCoverFraming && !swipeSlides && cover != null && file != null) Modifier.combinedClickable(
             onClick = ::open, onLongClickLabel = "Настроить кадр обложки", onLongClick = { framingAttachment = cover.text("id") },
         ) else Modifier
         Box(modifier.onSizeChanged { size ->
@@ -1047,8 +1090,8 @@ internal fun MaterialTile(
                             .semantics { contentDescription = "$slideType, слайд ${page + 1} из ${slides.size}" }
                             .combinedClickable(onClickLabel = "Открыть слайд",
                                 onClick = { onOpenSlide?.invoke(asset.text("id")) ?: open() },
-                                onLongClickLabel = "Настроить кадр изображения",
-                                onLongClick = if (isVideoSlide || !allowCoverFraming) null else { { framingAttachment = asset.text("id") } }),
+                                onLongClickLabel = if (onSelectMaterial != null) "Выбрать материал" else "Настроить кадр изображения",
+                                onLongClick = onSelectMaterial ?: if (isVideoSlide || !allowCoverFraming) null else { { framingAttachment = asset.text("id") } }),
                         fit = !fillCover, target = if (naturalCover) 768 else 512,
                         onPictureReady = if (!isVideoSlide && settledSlide?.first == asset) ({ image ->
                             if (image != null) decodedSlideRatio = image.width.toFloat() / image.height
@@ -1130,7 +1173,9 @@ internal fun MaterialTile(
             Title(style, catalogTitleMaxLines(columns))
             val excerpt = cardDescription.takeUnless { sameReaderText(it, title) }.orEmpty()
             if (searchExcerpt != null) {
-                Text(searchExcerpt, Modifier.testTag("material-search-excerpt-${entry.id}"),
+                Text(searchExcerpt, Modifier.testTag("material-search-excerpt-${entry.id}").semantics {
+                    if (searchHint?.substringBefore(" · ") == LibrarySearchField.Source.label) contentDescription = searchHint
+                },
                     style = HubType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Ink)
             } else if (!compactList && (row || title.isBlank()) && excerpt.isNotBlank()) {
                 Text(excerpt, Modifier.testTag("material-excerpt-${entry.id}"),
@@ -1138,10 +1183,12 @@ internal fun MaterialTile(
                     maxLines = if (row) 2 else 3, overflow = TextOverflow.Ellipsis, color = HubPalette.Muted)
             }
             searchHint?.takeIf(String::isNotBlank)?.let {
-                val visibleHint = it.removeSuffix(" · ${entry.sourceLabel()}")
-                Text(visibleHint, Modifier.semantics { contentDescription = it },
-                    fontSize = 12.sp, lineHeight = 15.sp, color = HubPalette.Muted,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val label = it.removeSuffix(" · ${entry.sourceLabel()}")
+                if (label != LibrarySearchField.Source.label || searchExcerpt == null) {
+                    Text(label, Modifier.semantics { contentDescription = it },
+                        style = HubType.Metadata, color = HubPalette.Muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             Metadata()
         }

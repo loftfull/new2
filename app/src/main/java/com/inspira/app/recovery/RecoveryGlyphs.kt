@@ -63,6 +63,9 @@ internal fun glyphResource(kind: String, active: Boolean = false): Int = when (k
     "download" -> R.drawable.ic_fluent_arrow_download_24_regular
     "edit" -> R.drawable.ic_fluent_edit_24_regular
     "emoji" -> R.drawable.ic_chat_emoji
+    "music" -> R.drawable.ic_collection_music
+    "palette" -> R.drawable.ic_collection_palette
+    "travel" -> R.drawable.ic_collection_palm
     "erase" -> R.drawable.ic_fluent_eraser_24_regular
     "favorite" -> if (active) R.drawable.ic_fluent_star_24_filled else R.drawable.ic_fluent_star_24_regular
     "feed" -> if (active) R.drawable.ic_fluent_news_24_filled else R.drawable.ic_fluent_news_24_regular

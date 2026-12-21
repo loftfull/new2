@@ -35,6 +35,7 @@ jobs:
       - name: Critical source import contract
         run: >-
           ./gradlew --no-daemon :app:testDebugUnitTest
+          --tests '*AndroidShellContractTest.launcherAndAndroidSharesResolveToOneNonDocumentTask'
           --tests '*SourceImportProtectionTest'
           --tests '*ImportQueueRegressionTest'
           --tests '*ReelImportReliabilityTest'

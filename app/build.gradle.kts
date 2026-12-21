@@ -36,8 +36,8 @@ android {
         applicationId = "com.inspira.app.recovery"
         minSdk = 26
         targetSdk = 37
-        versionCode = 128
-        versionName = "0.101.1-recovery"
+        versionCode = 130
+        versionName = "0.101.3-recovery"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (providers.gradleProperty("recoveryArmOnly").orNull == "true") {
             ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -139,6 +139,9 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 
 // Portable override for restricted/offline runners; no machine path in source.
 tasks.withType<Test>().configureEach {
+    providers.gradleProperty("publicPostAiBenchmarkDir").orNull?.let {
+        systemProperty("kh.ai.publicPostBenchmark", file(it).absolutePath)
+    }
     providers.gradleProperty("robolectricSdkDir").orNull?.let {
         systemProperty("robolectric.offline", "true")
         systemProperty("robolectric.dependency.dir", it)

@@ -471,11 +471,22 @@ internal fun displayText(raw: String): String =
             val videoHidden = e.attachments.any { it.text("mimeType").startsWith("video/") && e.hidesMedia(it) }
             val sourcePlayback = onlineVideo && video == null && !videoHidden
             val isLoadingMedia = e.state in setOf("QUEUED", "PROCESSING")
-            val importIssue = remember(e.error, offlineMedia) {
-                importIssuePresentation(e.error.takeUnless {
-                    offlineMedia && it == "YouTube воспроизводит ролик в источнике."
-                }.orEmpty())
+            val youtubeSourcePlayback = e.isOfficialYouTubePlayback()
+            val importIssue = remember(e.error, offlineMedia, youtubeSourcePlayback) {
+                importIssuePresentation(e.error.takeUnless { offlineMedia && youtubeSourcePlayback }.orEmpty())
             }
+            val originals by key(e, store) {
+                produceState<ProjectOriginals?>(null) {
+                    value = withContext(Dispatchers.IO) { e.projectOriginals(store) }
+                }
+            }
+            val originalsMissing = originals?.reason
+            val missingVideo = sourcePlayback && (e.error.isNotBlank() || e.state in setOf("FAILED", "ERROR", "CANCELLED"))
+            val missingContent = e.catalogProjectReason() != null
+            val needsRecovery = originalsMissing != null ||
+                (e.url.isNotBlank() && e.state in setOf("FAILED", "ERROR", "PARTIAL", "CANCELLED") &&
+                    !videoHidden && !youtubeSourcePlayback && (missingContent || missingVideo))
+            val restoredLocally = originals?.let { it.reason == null } == true && e.state in setOf("FAILED", "ERROR", "PARTIAL", "CANCELLED")
             fun openSource(url: String = e.url) = openSourceUrl(url)
             fun openMedia(id: String?, playback: VideoPlayback? = null) {
                 mediaAttachment = id
@@ -499,17 +510,21 @@ internal fun displayText(raw: String): String =
                     catalogCover = catalogCoverKey(e, asset).takeIf { isCover }, coverShape = RectangleShape)
             }
             @Composable
+            fun ImportAiDetails() {
+                importAiResultLabel(e)?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
+                if (e.importAiApproval != null) TextButton(onClick = {
+                    scope.launch { withContext(Dispatchers.IO) { store.cancelMaterialImportAi(context, e.id) } }
+                }) { Text("Отменить AI-анализ") }
+                if (e.backgroundAiSuggestion != null) TextButton(onClick = { importSuggestionId = e.id }) {
+                    Text("Посмотреть предложение AI")
+                }
+            }
+            @Composable
             fun Header() {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val title = catalogTitle(e)
                     if (title.isNotBlank()) Text(title, Modifier.semantics { heading() }, style = HubType.ReaderTitle)
-                    importAiResultLabel(e)?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
-                    if (e.importAiApproval != null) TextButton(onClick = {
-                        scope.launch { withContext(Dispatchers.IO) { store.cancelMaterialImportAi(context, e.id) } }
-                    }) { Text("Отменить AI-анализ") }
-                    if (e.backgroundAiSuggestion != null) TextButton(onClick = { importSuggestionId = e.id }) {
-                        Text("Посмотреть предложение AI")
-                    }
+                    if (!needsRecovery) ImportAiDetails()
                     val format = e.filterFormat()
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SourceIcon(e.catalogSourceKey(), Modifier.size(16.dp), originUrl = e.url.takeIf(String::isNotBlank),
@@ -658,6 +673,30 @@ internal fun displayText(raw: String): String =
                 contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (needsRecovery) item(key = "import-recovery-${e.id}") {
+                    val linkOnly = instagram && unsupportedInstagramLink(e.url)
+                    Column(Modifier.fillMaxWidth().testTag("material-import-recovery")) {
+                        val title = when {
+                            originals?.missingVideo == true -> "Видео не загружено"
+                            e.state == "CANCELLED" -> "Загрузка отменена"
+                            originalsMissing != null && originals?.available == 0 -> "Оригиналы не загружены"
+                            originalsMissing != null -> "Медиа загружены частично"
+                            missingVideo && !missingContent -> "Видео не загружено"
+                            else -> "Не удалось загрузить материал"
+                        }
+                        Text(title,
+                            style = HubType.CardTitle, modifier = Modifier.semantics { heading() })
+                        val summary = (originalsMissing ?: importIssue?.summary)?.takeUnless { it == title }
+                        Text(summary ?: "Ссылка сохранена", style = HubType.Body, color = HubPalette.Muted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!linkOnly) TextButton(onClick = { onRetry(e.id) }) { Text("Повторить загрузку") }
+                            TextButton(onClick = { openSource() }) {
+                                Text(if (e.source in setOf("Internet", "Файлы")) "Открыть оригинал" else "Открыть в ${e.source}")
+                            }
+                            if (onAttach != null) TextButton(onClick = { onAttach(e.id) }) { Text("Прикрепить файл") }
+                        }
+                    }
+                }
                 if (!article && (heroAssets.isNotEmpty() || file != null || heroVideo != null)) item {
                     if (singleHeroVideo) Box(Modifier.layout { measurable, constraints ->
                         val inset = 16.dp.roundToPx()
@@ -687,7 +726,10 @@ internal fun displayText(raw: String): String =
                 val showImportStatus = e.url.isNotBlank() && (e.state == "CANCELLED" || !videoHidden &&
                     (e.state in setOf("PARTIAL", "FAILED", "ERROR") ||
                         (!isLoadingMedia && onlineVideo && video == null && (e.isReel() || file == null))))
-                if (showImportStatus) {
+                if (restoredLocally && !needsRecovery) item {
+                    Text("Медиа доступны офлайн", style = HubType.Metadata, color = HubPalette.Muted)
+                }
+                if (showImportStatus && !needsRecovery && !restoredLocally) {
                     item {
                         val linkOnly = instagramPartialMessage && unsupportedInstagramLink(e.url)
                         val status = when {
@@ -725,7 +767,7 @@ internal fun displayText(raw: String): String =
                     HubLoadingState(if (e.state == "QUEUED") "Ссылка сохранена · загрузка в очереди" else "Получаем содержимое")
                 }
                 if (!isLoadingMedia && importIssue != null) {
-                    if (!showImportStatus && (!onlineVideo || importIssue.kind != ImportIssueKind.Notice)) {
+                    if (!needsRecovery && !restoredLocally && !showImportStatus && (!onlineVideo || importIssue.kind != ImportIssueKind.Notice)) {
                         item { Text(importIssue.summary, fontSize = 13.sp, color = HubPalette.Muted, lineHeight = 19.sp) }
                     }
                     if (importIssue.kind != ImportIssueKind.Notice || importIssue.summary != importIssue.diagnostic.trim()) {
@@ -734,6 +776,7 @@ internal fun displayText(raw: String): String =
                         }
                     }
                 }
+                if (needsRecovery) item { Column { ImportAiDetails() } }
                 val documents = e.attachments.filter {
                     !e.hidesMedia(it) && it.text("role") != "ICON" &&
                         !it.text("mimeType").startsWith("image/") && !it.text("mimeType").startsWith("video/")
@@ -911,7 +954,7 @@ internal fun displayText(raw: String): String =
                         } else linkedUrl = address
                     })
                 }
-                else if (e.readerBody.isBlank() && e.visualAttachments.isEmpty() && !onlineVideo &&
+                else if (!needsRecovery && e.readerBody.isBlank() && e.visualAttachments.isEmpty() && !onlineVideo &&
                     e.web?.optJSONArray("readerBlocks")?.length() in listOf(null, 0) && e.error.isBlank()) {
                     item { HubScreenState("link", "Содержимое пока недоступно офлайн",
                         action = "Открыть источник".takeIf { e.url.isNotBlank() }, onAction = { openSource() }) }

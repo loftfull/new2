@@ -38,6 +38,55 @@ class PortableArchiveMergeTest {
         return JSONObject().put("id",id).put("fileName","$id.png").put("mimeType","image/png").put("displayName","photo.png").put("role","CONTENT").put("sha256",sha).put("byteSize",file.length())
     }
     private fun archive(store:LibraryStore)=ByteArrayOutputStream().also(store::exportArchive).toByteArray()
+
+    @Test fun starterCollectionsAreSeededOncePerProfileAndKeepExistingNames() {
+        val source = project()
+        val existing = source.createCollection("ЮМОР")
+        source.ensureStarterCollections()
+        assertEquals(4, source.collections.value.size)
+        assertEquals(existing, source.collections.value.single { it.name.equals("Юмор", true) }.id)
+        assertTrue(source.collections.value.all { it.count == 0 })
+        source.ensureStarterCollections()
+        val restored = project()
+        restored.importPortableArchive(archive(source).inputStream())
+        restored.ensureStarterCollections()
+        assertEquals(source.collections.value.map { it.id }.toSet(), restored.collections.value.map { it.id }.toSet())
+        val independent = project()
+        independent.ensureStarterCollections()
+        assertEquals(starterCollections.map { it.name }, independent.collections.value.map { it.name })
+        assertTrue(source.collections.value.none { row -> independent.collections.value.any { it.id == row.id } })
+        val blank = project()
+        blank.importPortableArchive(archive(project()).inputStream())
+        blank.ensureStarterCollections()
+        assertTrue(blank.collections.value.isEmpty())
+    }
+
+    @Test fun materialOrderRetainsTrashPositionAndRemapsArchiveAliases() {
+        val source = project()
+        val collection = source.createCollection("Ручная подборка")
+        val ids = (1..3).map { number ->
+            source.saveUrl("https://example.org/ordered/$number").also { id ->
+                source.edit(id) { it.put("savedAt", number) }
+                source.setMembership(collection, id, true)
+            }
+        }
+        fun order() = source.collections.value.single().settings.materialOrder
+        source.moveCollectionMaterial(collection, ids[0], -1)
+        source.moveCollectionMaterial(collection, ids[0], -1)
+        assertEquals(listOf(ids[0], ids[2], ids[1]), order())
+        source.setDeleted(ids[0], true)
+        source.moveCollectionMaterial(collection, ids[1], -1)
+        source.setDeleted(ids[0], false)
+        assertEquals(ids, order())
+        val target = project()
+        val alias = target.saveUrl("https://example.org/ordered/2")
+        target.edit(alias) { it.put("savedAt", 2) }
+        target.importPortableArchive(archive(source).inputStream())
+        assertEquals(listOf(ids[0], alias, ids[2]), target.collections.value.single().settings.materialOrder)
+        target.removeCollectionMembers(collection, setOf(alias))
+        assertEquals(listOf(ids[0], ids[2]), target.collections.value.single().settings.materialOrder)
+        assertNotNull(target.find(alias))
+    }
     @Test fun conflictingPrivateNotesAbortWholeMergeAndCanBeRetainedInSeparateProject(){
         val source=project();val id=source.saveUrl("https://example.org/portable-note");source.edit(id){it.put("note","Archive private note")};val extra=source.saveUrl("https://example.org/unrelated-new")
         val bytes=archive(source);val target=project();val local=target.saveUrl("https://example.org/portable-note");target.edit(local){it.put("note","Local private note")};val before=target.find(local)!!.json.toString()

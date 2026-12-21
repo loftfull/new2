@@ -1,5 +1,7 @@
 package com.inspira.app.recovery
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -18,6 +20,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -185,12 +191,31 @@ internal fun CollectionGallery(
     onAnalyze: (() -> Unit)? = null,
     tagAliases: TagAliases = TagAliases(),
     onWatchVideos: ((String, String, List<String>) -> Unit)? = null,
+    manualOrder: List<String> = emptyList(),
+    onMoveMember: ((String, Int) -> Unit)? = null,
+    onRemoveMembers: ((Set<String>) -> Unit)? = null,
 ) {
     var view by rememberSaveable { mutableStateOf(CollectionView.Wall) }
     var showOptions by rememberSaveable { mutableStateOf(false) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
     var appliedFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
     var draftFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
+    var manual by rememberSaveable { mutableStateOf(false) }
+    var draftManual by rememberSaveable { mutableStateOf(false) }
+    var editingOrder by rememberSaveable { mutableStateOf(false) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable { mutableStateOf(ArrayList<String>()) }
+    var confirmRemove by rememberSaveable { mutableStateOf(false) }
+    val directIds = remember(entries) { entries.mapTo(hashSetOf(), LibraryEntry::id) }
+    val selectedMembers = remember(selectedIds, directIds) { selectedIds.intersect(directIds) }
+    val directOrder = remember(entries, manualOrder) { manualCollectionOrder(entries, manualOrder) }
+    fun endSelection() { selecting = false; selectedIds = arrayListOf() }
+    fun toggleMember(id: String) {
+        if (onRemoveMembers == null || id !in directIds) return
+        selecting = true
+        selectedIds = ArrayList(if (id in selectedIds) selectedIds - id else selectedIds + id)
+    }
+    BackHandler(selecting || editingOrder) { if (editingOrder) editingOrder = false else endSelection() }
     val filters = remember(appliedFilters, tagAliases) { appliedFilters.normalized(tagAliases) }
     val filterDate = rememberFilterDate()
     val scopeEntries = remember(folders, entries, children, collectionsByParent, materialById) {
@@ -212,12 +237,12 @@ internal fun CollectionGallery(
     val sortDate = filterDate.takeIf { filters.hasPeriod }
     val buildResults = {
         val matching = appliedEngine?.matching(filters, filterDate.zone, filterDate.today) ?: filterEntries
-        filters.ordered(matching)
+        if (manual && onMoveMember != null) manualCollectionOrder(matching, manualOrder) else filters.ordered(matching)
     }
     val sorted = when {
         filtered && appliedEngine == null -> null
-        filterEntries.size < 400 -> remember(filterEntries, filters, sortDate, appliedEngine, calculation = buildResults)
-        else -> key(filterEntries, filters, sortDate, appliedEngine) {
+        filterEntries.size < 400 -> remember(filterEntries, filters, sortDate, appliedEngine, manual, manualOrder, onMoveMember != null, calculation = buildResults)
+        else -> key(filterEntries, filters, sortDate, appliedEngine, manual, manualOrder, onMoveMember != null) {
             produceState<List<LibraryEntry>?>(null) {
                 value = withContext(Dispatchers.Default) { buildResults() }
             }.value
@@ -250,6 +275,7 @@ internal fun CollectionGallery(
         (shownMedia.map { it.entry.id } + shownText.map(LibraryEntry::id)).distinct()
     }
     var framingTarget by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
+    var collectionMenu by remember { mutableStateOf(false) }
     val framingTile = current?.tiles?.firstOrNull { tile ->
         tile.entry.id == framingTarget?.entryId && tile.asset.text("id") == framingTarget?.attachmentId
     }
@@ -266,18 +292,74 @@ internal fun CollectionGallery(
         rule != null -> "Пока нет материалов по этим правилам"
         else -> "В коллекции пока нет материалов"
     }
+    if (editingOrder && onMoveMember != null) {
+        Column(Modifier.fillMaxSize().testTag("collection-manual-order")) {
+            HubPageHeader("Ручной порядок", Modifier.padding(horizontal = 6.dp), back = { editingOrder = false },
+                supporting = "Материалы этой коллекции")
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(directOrder.size, key = { directOrder[it].id }) { index ->
+                    val entry = directOrder[index]
+                    Row(Modifier.animateItem(placementSpec = tween(SelectionMotionMs)).fillMaxWidth()
+                        .clip(RoundedCornerShape(HubDimensions.FieldRadius)).background(HubPalette.Surface),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        val label = entry.readerTitle.ifBlank { entry.catalogSourceName() }
+                        Text(label, Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp),
+                            style = HubType.Body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        HubIcon("up", "Выше: $label", { onMoveMember(entry.id, -1) }, enabled = index > 0)
+                        HubIcon("down", "Ниже: $label", { onMoveMember(entry.id, 1) }, enabled = index < directOrder.lastIndex)
+                    }
+                }
+                if (directOrder.isEmpty()) item { HubScreenState("folder", "В коллекции пока нет материалов") }
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().background(HubPalette.Background).testTag("collection-gallery")) {
         val visibleCount = if (sorted == null || current == null) null else shownMaterials.size
-        HubPageHeader(name, Modifier.padding(horizontal = 6.dp), back = onBack, backLabel = "К коллекциям",
+        if (selecting) HubPageHeader("Выбрано: ${selectedMembers.size}", Modifier.padding(horizontal = 6.dp),
+            back = ::endSelection, backLabel = "Завершить выбор") {
+            HubIcon("check", "Выбрать все показанные", {
+                selectedIds = ArrayList(selectedMembers + shownMaterials.mapNotNull { it.id.takeIf(directIds::contains) })
+            })
+            HubIcon("trash", "Убрать из коллекции", { confirmRemove = true }, enabled = selectedMembers.isNotEmpty())
+        } else HubPageHeader(name, Modifier.padding(horizontal = 6.dp), back = onBack, backLabel = "К коллекциям",
             supporting = visibleCount?.takeIf { it > 0 || filtered }?.let(::materialCount)) {
-            HubIcon("tune", "Фильтры коллекции", { draftFilters = filters; showFilters = true },
+            HubIcon("tune", "Фильтры коллекции", { draftFilters = filters; draftManual = manual; showFilters = true },
                 selected = filters.hasOptions, enabled = !loading && current != null && error == null,
                 accessibilityState = filters.conditionCount.takeIf { it > 0 }?.let { "Выбрано: $it" },
                 badgeCount = filters.conditionCount)
             HubIcon(view.icon, "Вид и сортировка коллекции", { showOptions = true }, accessibilityState = view.label)
-            HubIcon("add", "Создать вложенную коллекцию", onCreateChild)
+            Box {
+                HubIcon("more", "Действия в коллекции", { collectionMenu = true })
+                DropdownMenu(collectionMenu, onDismissRequest = { collectionMenu = false }) {
+                    if (onRemoveMembers != null && directIds.isNotEmpty()) DropdownMenuItem(text = { Text("Выбрать материалы") }, onClick = {
+                        collectionMenu = false
+                        selecting = true
+                    })
+                    if (onMoveMember != null && directIds.isNotEmpty()) DropdownMenuItem(text = { Text("Изменить ручной порядок") }, onClick = {
+                        collectionMenu = false
+                        manual = true
+                        view = CollectionView.List
+                        editingOrder = true
+                    })
+                    DropdownMenuItem(text = { Text("Создать вложенную коллекцию") }, onClick = {
+                        collectionMenu = false
+                        onCreateChild()
+                    })
+                    if (onAnalyze != null && scopeEntries.isNotEmpty()) DropdownMenuItem(text = { Text("Анализ коллекции") }, onClick = {
+                        collectionMenu = false
+                        onAnalyze()
+                    })
+                    if (onWatchVideos != null && playableVideos.isNotEmpty()) DropdownMenuItem(text = { Text("Видео на весь экран") }, onClick = {
+                        collectionMenu = false
+                        val first = playableVideos.first()
+                        onWatchVideos(first.entry.id, first.asset.text("id"), playableVideos.map { it.entry.id })
+                    })
+                }
+            }
         }
-        LazyRow(
+        if (!selecting) LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxWidth().testTag("collection-filters"),
@@ -301,6 +383,17 @@ internal fun CollectionGallery(
             HubScreenState("info", error, Modifier.padding(HubDimensions.PagePadding), error = true)
         } else if (loading || current == null || sorted == null) {
             HubLoadingState("Открываем коллекцию", Modifier.padding(HubDimensions.PagePadding))
+        } else if (selecting) {
+            val visible = shownMaterials.filter { it.id in directIds }
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (visible.isEmpty()) item { HubScreenState("folder", "Нет материалов этой коллекции в текущем виде") }
+                items(visible.size, key = { visible[it].id }) { index ->
+                    val entry = visible[index]
+                    HubSelectionRow(entry.readerTitle.ifBlank { entry.catalogSourceName() }, entry.id in selectedMembers, { toggleMember(entry.id) },
+                        Modifier.testTag("collection-select-${entry.id}"), multiple = true)
+                }
+            }
         } else if (wall) LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(if (singleColumn) 1 else 2),
             state = gridState,
@@ -309,9 +402,6 @@ internal fun CollectionGallery(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalItemSpacing = 8.dp,
         ) {
-            if (onAnalyze != null && scopeEntries.isNotEmpty()) item(span = StaggeredGridItemSpan.FullLine) {
-                CollectionAnalyzeAction(onAnalyze)
-            }
             if (rule != null) item(span = StaggeredGridItemSpan.FullLine) {
                 Text("По правилам · ${rule.summary()}", Modifier.padding(vertical = 8.dp), color = HubPalette.Muted)
             }
@@ -326,6 +416,7 @@ internal fun CollectionGallery(
             }
             items(shownMedia, key = CollectionMediaTile::key) { tile ->
                 val entry = tile.entry
+                var mediaMenu by remember { mutableStateOf(false) }
                 val origin = entry.json.optJSONObject("recoveryPartOrigin")
                 val linked = origin?.text("materialId")?.let(materialById::get)
                 val title = linked?.readerTitle ?: entry.readerTitle
@@ -344,7 +435,8 @@ internal fun CollectionGallery(
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                     .background(HubPalette.Surface).combinedClickable(role = Role.Button,
                         onClickLabel = actionLabel, onClick = onClick,
-                        onLongClickLabel = "Настроить кадр", onLongClick = attachment?.takeUnless { tile.video }?.let {
+                        onLongClickLabel = if (onRemoveMembers != null && entry.id in directIds) "Выбрать материал" else "Настроить кадр",
+                        onLongClick = if (onRemoveMembers != null && entry.id in directIds) ({ toggleMember(entry.id) }) else attachment?.takeUnless { tile.video }?.let {
                             { framingTarget = MediaTarget(entry.id, it) }
                         })) {
                     Box(Modifier.fillMaxWidth().aspectRatio(collectionRatio(tile))
@@ -362,6 +454,17 @@ internal fun CollectionGallery(
                                 duration?.let { "Продолжительность $it" },
                                 Modifier.align(Alignment.BottomEnd).padding(5.dp), compact = true,
                                 contentTag = "collection-${tile.asset.text("id")}")
+                        }
+                        if (onRemoveMembers != null && entry.id in directIds && !tile.video && attachment != null) {
+                            Box(Modifier.align(Alignment.TopEnd)) {
+                                CatalogBareIcon("more", "Действия с изображением", glyphSize = 16.dp) { mediaMenu = true }
+                                DropdownMenu(mediaMenu, onDismissRequest = { mediaMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Настроить кадр") }, onClick = {
+                                        mediaMenu = false
+                                        framingTarget = MediaTarget(entry.id, attachment)
+                                    })
+                                }
+                            }
                         }
                     }
                     if (folders) {
@@ -384,7 +487,9 @@ internal fun CollectionGallery(
             items(shownText, key = { "material-${it.id}" },
                 span = { if (wideText) StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane }) { entry ->
                 MaterialTile(entry, store, if (wideText) 1 else 2, false, compactList = wideText,
-                    showTypeLabel = wideText) { onOpen(entry.id, null, ids) }
+                    showTypeLabel = wideText, onSelectMaterial = if (onRemoveMembers != null && entry.id in directIds) ({ toggleMember(entry.id) }) else null) {
+                    onOpen(entry.id, null, ids)
+                }
             }
         } else {
             val columns = when {
@@ -397,9 +502,6 @@ internal fun CollectionGallery(
                 .testTag(if (view == CollectionView.List) "collection-list" else "collection-cards"),
                 contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onAnalyze != null && scopeEntries.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                    CollectionAnalyzeAction(onAnalyze)
-                }
                 if (rule != null) item(span = { GridItemSpan(maxLineSpan) }) {
                     Text("По правилам · ${rule.summary()}", Modifier.padding(vertical = 8.dp), color = HubPalette.Muted)
                 }
@@ -412,35 +514,44 @@ internal fun CollectionGallery(
                 }
                 items(shownMaterials, key = { it.id }) { entry ->
                     MaterialTile(entry, store, columns, feedView = view == CollectionView.Cards && columns == 1,
-                        compactList = view == CollectionView.List, showTypeLabel = true) { onOpen(entry.id, null, materialIds) }
+                        compactList = view == CollectionView.List, showTypeLabel = true,
+                        onSelectMaterial = if (onRemoveMembers != null && entry.id in directIds) ({ toggleMember(entry.id) }) else null) {
+                        onOpen(entry.id, null, materialIds)
+                    }
                 }
             }
         }
     }
-    if (showOptions) RecoverySheet(onDismiss = { showOptions = false }) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = HubDimensions.PagePadding)) {
+    if (showOptions) {
+        var sorting by rememberSaveable { mutableStateOf(false) }
+        KnowledgeBottomSheet({ showOptions = false }, busy = false, page = sorting) {
             RecoverySheetHeader("Вид коллекции", "Закрыть вид коллекции", { showOptions = false })
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                CollectionFilterChip("Вид", "grid2", !sorting, Modifier.weight(1f).selectable(!sorting, role = Role.Tab) { sorting = false })
+                CollectionFilterChip("Порядок", "list", sorting, Modifier.weight(1f).selectable(sorting, role = Role.Tab) { sorting = true })
+            }
+            val scroll = key(sorting) { rememberScrollState() }
+            Column(Modifier.weight(1f, fill = false).captureFade(sorting).verticalScroll(scroll).navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    CollectionView.entries.forEach { option ->
-                        HubSelectionRow(option.label, option == view, onClick = { view = option; showOptions = false },
+                    if (!sorting) CollectionView.entries.forEach { option ->
+                        HubSelectionRow(option.label, option == view, onClick = {
+                            view = option
+                            if (option == CollectionView.Wall) manual = false
+                            showOptions = false
+                        },
                             leading = { Glyph(option.icon, HubPalette.Accent, 20.dp) })
                     }
-                }
-                if (onWatchVideos != null && playableVideos.isNotEmpty()) {
-                    ImportActionRow("play", "Видео на весь экран") {
-                        val first = playableVideos.first()
-                        showOptions = false
-                        onWatchVideos(first.entry.id, first.asset.text("id"), playableVideos.map { it.entry.id })
+                    else filterSortOptions.forEach { option ->
+                        HubSelectionRow(option, !manual && option == filters.sort,
+                            onClick = { manual = false; appliedFilters = filters.copy(sort = option); showOptions = false })
                     }
-                }
-                Text("Сортировка", Modifier.padding(top = HubDimensions.ItemGap), style = HubType.CardTitle)
-                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    filterSortOptions.forEach { option ->
-                        HubSelectionRow(option, option == filters.sort,
-                            onClick = { appliedFilters = filters.copy(sort = option); showOptions = false })
-                    }
+                    if (sorting && onMoveMember != null) HubSelectionRow("Ручной порядок", manual,
+                        supporting = "Доступен в списке или карточках", onClick = {
+                            manual = true
+                            if (view == CollectionView.Wall) view = CollectionView.List
+                            showOptions = false
+                        })
                 }
                 Spacer(Modifier.height(HubDimensions.ItemGap))
             }
@@ -452,19 +563,25 @@ internal fun CollectionGallery(
         val scope = if (folders) "Только эта папка" else "С вложенными папками"
         val quickFilter = filter.takeUnless { it == CollectionMediaFilter.All }?.let { " · ${it.label}" }.orEmpty()
         MaterialFiltersSheet(draft, evaluation, tagAliases, onChange = { draftFilters = it },
-            onApply = { if (evaluation != null) { appliedFilters = draft; showFilters = false } },
+            onApply = { if (evaluation != null) { manual = draftManual; appliedFilters = draft; showFilters = false } },
             onClose = { showFilters = false },
-            scopeLabel = "$name · $scope$quickFilter", today = filterDate.today)
+            scopeLabel = "$name · $scope$quickFilter", today = filterDate.today, manualOrderActive = draftManual,
+            onChangeSort = { sort -> draftManual = false; draftFilters = draftFilters.copy(sort = sort) },
+            onResetFilters = { draftManual = false; draftFilters = MaterialFilters() })
     }
     if (framingTile != null) {
         ImageFramingSheet(framingTile.entry, framingTile.asset, framingTile.file, store,
             collectionRatio(framingTile), onDismiss = { framingTarget = null }, fillByDefault = false)
     }
-}
-
-@Composable
-private fun CollectionAnalyzeAction(onAnalyze: () -> Unit) {
-    PostAction("star", "Анализ коллекции", onAnalyze)
+    if (confirmRemove && onRemoveMembers != null) AlertDialog(onDismissRequest = { confirmRemove = false },
+        title = { Text("Убрать из коллекции?") },
+        text = { Text("Выбрано: ${selectedMembers.size}. Материалы сохранятся в профиле и останутся доступны через поиск и связанные заметки.") },
+        dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Отмена") } },
+        confirmButton = { TextButton(onClick = {
+            onRemoveMembers(selectedMembers)
+            confirmRemove = false
+            endSelection()
+        }, enabled = selectedMembers.isNotEmpty()) { Text("Убрать") } })
 }
 
 @Composable

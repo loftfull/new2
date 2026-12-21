@@ -81,7 +81,9 @@ internal fun HubPageHeader(
     title: String, modifier: Modifier = Modifier,
     back: (() -> Unit)? = null, backLabel: String = "Назад", supporting: String? = null,
     titleSemantics: Modifier = Modifier,
-    leading: @Composable (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
+    leading: @Composable (() -> Unit)? = null,
+    announceSupporting: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -90,7 +92,9 @@ internal fun HubPageHeader(
         Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
             Text(title, titleSemantics.semantics { heading() }, style = HubType.PageTitle,
                 color = HubPalette.Ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            if (supporting != null) Text(supporting, style = HubType.Metadata, color = HubPalette.Muted)
+            if (supporting != null) Text(supporting, Modifier.semantics {
+                if (announceSupporting) liveRegion = LiveRegionMode.Polite
+            }, style = HubType.Metadata, color = HubPalette.Muted)
         }
         actions()
     }

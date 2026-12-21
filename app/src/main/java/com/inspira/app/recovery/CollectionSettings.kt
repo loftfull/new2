@@ -1,6 +1,7 @@
 package com.inspira.app.recovery
 
 import org.json.JSONObject
+import org.json.JSONArray
 import java.util.Locale
 
 internal data class CollectionRule(
@@ -48,9 +49,11 @@ internal data class CollectionSettings(
     val pinned: Boolean = false,
     val position: Long = 0,
     val rule: CollectionRule? = null,
+    val materialOrder: List<String> = emptyList(),
 ) {
     fun encode(): String = if (this == CollectionSettings()) "" else JSONObject()
-        .put("parentId", parentId).put("pinned", pinned).put("position", position).put("rule", rule?.toJson()).toString()
+        .put("parentId", parentId).put("pinned", pinned).put("position", position).put("rule", rule?.toJson())
+        .apply { if (materialOrder.isNotEmpty()) put("materialOrder", JSONArray(materialOrder)) }.toString()
 
     companion object {
         fun parse(value: String): CollectionSettings {
@@ -65,9 +68,33 @@ internal data class CollectionSettings(
             val position = json.optLong("position")
             require(position in 0..100_000_000L && (parent == null || parent.length <= 200)) { "Повреждены настройки коллекции" }
             val rule = if (json.has("rule") && !json.isNull("rule")) CollectionRule.parse(json.getJSONObject("rule")) else null
-            return CollectionSettings(parent, json.optBoolean("pinned"), position, rule)
+            val order = if (json.has("materialOrder")) json.getJSONArray("materialOrder").let { array ->
+                require(rule == null && array.length() <= 10000) { "Повреждён порядок коллекции" }
+                List(array.length()) { index ->
+                    val id = array.get(index)
+                    require(id is String && id.isNotBlank() && id.length <= 200) { "Повреждён порядок коллекции" }
+                    id
+                }.distinct()
+            } else emptyList()
+            return CollectionSettings(parent, json.optBoolean("pinned"), position, rule, order)
         }
     }
+}
+
+internal data class StarterCollection(val name: String, val color: TopicColor, val icon: String)
+
+internal val starterCollections = listOf(
+    StarterCollection("Юмор", TopicColor.Amber, "emoji"),
+    StarterCollection("Музыка и танцы", TopicColor.Violet, "music"),
+    StarterCollection("Вдохновение", TopicColor.Blue, "palette"),
+    StarterCollection("Путешествия", TopicColor.Teal, "travel"),
+)
+internal const val StarterCollectionsReceipt = "starter-collections-v1"
+
+internal fun manualCollectionOrder(entries: List<LibraryEntry>, order: List<String>): List<LibraryEntry> {
+    val ranks = order.withIndex().associate { (index, id) -> id to index }
+    return entries.sortedWith(compareBy<LibraryEntry> { ranks[it.id] ?: Int.MAX_VALUE }
+        .thenByDescending(LibraryEntry::savedAt).thenBy(LibraryEntry::id))
 }
 
 internal val collectionOrder = compareByDescending<LibraryCollection> { it.settings.pinned }

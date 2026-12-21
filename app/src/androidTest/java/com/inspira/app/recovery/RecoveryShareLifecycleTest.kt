@@ -1,13 +1,17 @@
 package com.inspira.app.recovery
 
+import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.core.content.FileProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -21,6 +25,45 @@ import org.json.JSONObject
 @RunWith(AndroidJUnit4::class)
 class RecoveryShareLifecycleTest {
     @get:Rule val compose=createAndroidComposeRule<MainActivity>()
+
+    @Test fun fiveExternalSharesUseOneTaskAndSaveInOrder() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val activityManager = checkNotNull(context.getSystemService(ActivityManager::class.java))
+        val store = LibraryStore.get(context)
+        val run = UUID.randomUUID()
+        val urls = (1..5).map { "https://example.invalid/one-task-$run-$it" }
+        val activity = ComponentName(context, MainActivity::class.java).flattenToShortString()
+        val flags = Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+        val original = compose.activity
+        val taskId = original.taskId
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        fun appTaskIds() = activityManager.appTasks.map { checkNotNull(it.taskInfo).persistentId }
+        fun shell(command: String): String =
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+                .bufferedReader().use { it.readText() }
+        try {
+            shell("input keyevent KEYCODE_HOME")
+            for (url in urls) {
+                val result = shell("am start -W -f $flags -a android.intent.action.SEND " +
+                    "-t text/plain --es android.intent.extra.TEXT $url -n $activity")
+                assertTrue(result, result.contains("Status: ok") || result.contains("delivered to currently running"))
+                assertEquals(listOf(taskId), appTaskIds())
+            }
+            assertSame(original, compose.activity)
+            for (url in urls) {
+                compose.waitUntil(15_000) { compose.onAllNodesWithText(url).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("import-url").assertTextContains(url)
+                compose.onNodeWithText("Сохранить").performClick()
+                compose.waitUntil(15_000) { store.entries.value.count { it.url == url } == 1 }
+            }
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("import-form").fetchSemanticsNodes().isEmpty() }
+            assertEquals(listOf(taskId), appTaskIds())
+            assertEquals(urls.size, store.entries.value.count { it.url in urls })
+        } finally {
+            store.entries.value.filter { it.url in urls }.forEach { store.setDeleted(it.id, true) }
+        }
+    }
 
     @Test fun inboundShareWaitsForManualDraftAndSurvivesRecreation() {
         val manual = "https://example.invalid/manual-draft"
@@ -51,7 +94,7 @@ class RecoveryShareLifecycleTest {
         compose.onNodeWithTag("paste-link").performClick()
         compose.onNodeWithText("Ссылка").performTextReplacement(url)
         compose.onNodeWithText("Маршруты", substring = true).assertExists()
-        compose.onNodeWithText("Сохранить материал").performClick()
+        compose.onNodeWithText("Сохранить").performClick()
         compose.waitUntil(20_000) {
             store.entries.value.firstOrNull { it.url == url }?.id?.let { id in store.collectionsFor(it) } == true
         }
@@ -62,7 +105,7 @@ class RecoveryShareLifecycleTest {
         compose.waitUntil(15000){compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty()}
         compose.activityRule.scenario.onActivity { it.startActivity(Intent(it,MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,"https://example.invalid/recovery-lifecycle")) }
         compose.onNodeWithText("Добавить материал").assertExists()
-        compose.onNodeWithText("Сохранить материал").performClick()
+        compose.onNodeWithText("Сохранить").performClick()
         compose.waitUntil(15000){compose.onAllNodesWithText("Добавить материал").fetchSemanticsNodes().isEmpty()}
         val store = LibraryStore.get(InstrumentationRegistry.getInstrumentation().targetContext)
         assertTrue(store.entries.value.any { it.url == "https://example.invalid/recovery-lifecycle" })
@@ -96,7 +139,7 @@ class RecoveryShareLifecycleTest {
             compose.waitUntil(15000) {
                 compose.onAllNodesWithText("Передано файлов: 2").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Сохранить материал").performClick()
+            compose.onNodeWithText("Сохранить").performClick()
             compose.waitUntil(30000) {
                 store.entries.value.any { it.title.startsWith(prefix) } ||
                     compose.onAllNodesWithText("Результат операции").fetchSemanticsNodes().isNotEmpty()

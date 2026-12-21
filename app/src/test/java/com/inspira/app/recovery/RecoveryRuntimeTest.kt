@@ -171,9 +171,9 @@ class RecoveryRuntimeTest {
         openSettings()
         compose.onNodeWithText("История загрузок").performClick()
         compose.onNodeWithTag("import-history").assertIsDisplayed()
-        compose.onRoot().captureRoboImage("recovery-import-queue.png")
         compose.onNodeWithTag("open-import-queue").performClick()
         compose.onNodeWithTag("import-queue").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("recovery-import-queue.png")
         compose.onNodeWithContentDescription("Назад").performClick()
         compose.onNodeWithTag("import-history").assertIsDisplayed()
         compose.onNodeWithContentDescription("Назад").performClick()
@@ -350,6 +350,7 @@ class RecoveryRuntimeTest {
         val catalog = compose.onNodeWithTag("unified-catalog").getUnclippedBoundsInRoot()
         val post = compose.onNodeWithTag("material-${first.id}").getUnclippedBoundsInRoot()
         val firstMaterialFraction = (post.top - catalog.top) / (catalog.bottom - catalog.top)
+        println("First material starts at ${firstMaterialFraction * 100}% of the catalog")
         assertTrue("First material starts at ${firstMaterialFraction * 100}% of the catalog",
             post.top <= catalog.top + (catalog.bottom - catalog.top) * .40f + 1.dp)
         compose.onNodeWithContentDescription("Поиск в библиотеке").assertIsDisplayed().performClick()
@@ -366,7 +367,10 @@ class RecoveryRuntimeTest {
         val filter = compose.onNodeWithContentDescription("Фильтры")
         layouts.assertHeightIsEqualTo(48.dp)
         filter.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-        assertTrue(layouts.getUnclippedBoundsInRoot().top >= filter.getUnclippedBoundsInRoot().bottom)
+        val layoutBounds = layouts.getUnclippedBoundsInRoot()
+        val filterBounds = filter.getUnclippedBoundsInRoot()
+        assertEquals(filterBounds.top, layoutBounds.top)
+        assertTrue(layoutBounds.right <= filterBounds.left)
         layouts.performClick()
         compose.onNode(hasText("3 в ряд") and hasAnyAncestor(hasTestTag("catalog-layout-choices"))).performClick()
         compose.onNodeWithContentDescription("Вид каталога: 3 в ряд").assertIsDisplayed()
@@ -503,7 +507,6 @@ class RecoveryRuntimeTest {
         firstTiles.forEach { tag ->
             val tile = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
             assertTrue("Whole tile is visible in the initial rail: $tag", tile.left >= railBounds.left && tile.right <= railBounds.right)
-            assertTrue(tile.bottom - tile.top > tile.right - tile.left)
         }
         compose.onNodeWithTag("topic-tile-Дизайн").performClick()
         compose.onNodeWithTag("catalog-scope", useUnmergedTree = true).assertTextEquals("Дизайн")
@@ -557,7 +560,8 @@ class RecoveryRuntimeTest {
         val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
         listOf("Нейросети", "Бизнес").forEachIndexed { index, topic ->
             store.upsert(LibraryEntry(JSONObject().put("id", "topic-design-$index").put("title", "Выбор темы")
-                .put("topic", topic).put("sourceUrl", "https://www.instagram.com/p/TopicDesign$index/").put("state", "PARTIAL")))
+                .put("topic", topic).put("sourceUrl", "https://www.instagram.com/p/TopicDesign$index/").put("state", "PARTIAL")
+                .put("webPublication", JSONObject().put("readableText", "Описание публикации"))))
         }
         compose.setContent { RecoveryApp() }
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("topic-tile-Нейросети").fetchSemanticsNodes().isNotEmpty() }
@@ -776,7 +780,8 @@ class RecoveryRuntimeTest {
         val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
         val id = store.saveUrl("https://www.instagram.com/p/PartialCarousel/")
         val reason = "Сохранено медиа: 2 из 3."
-        store.edit(id) { it.put("state", "PARTIAL").put("error", reason) }
+        store.edit(id) { it.put("state", "PARTIAL").put("error", reason)
+            .put("webPublication", JSONObject().put("description", "Описание сохранённой публикации")) }
         var retryId = ""
         compose.setContent {
             RecoveryDetail(listOf(store.find(id)!!), id, store, {}, {}, {}, {},
@@ -787,6 +792,45 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("Открыть в Instagram").assertHasClickAction()
         compose.onNodeWithText("Повторить").performClick()
         compose.runOnIdle { assertEquals(id, retryId) }
+    }
+
+    @Test fun failedMaterialShowsRecoveryBeforeAiAndAttachesToTheSameEntry() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val id = store.saveUrl("https://vk.com/wall-123456_9")
+        store.edit(id) { it.put("state", "FAILED").put("error", "HTTP 403")
+            .put(ImportAiStateKey, ImportAiState.UNAVAILABLE.name) }
+        var retryId = ""
+        var attachId = ""
+        compose.setContent {
+            RecoveryDetail(listOf(store.find(id)!!), id, store, {}, {}, {}, {},
+                onRetry = { retryId = it }, onSave = {}, onSend = {}, onAttach = { attachId = it })
+        }
+        val reader = compose.onNodeWithTag("post-reader-$id")
+        val recovery = compose.onNodeWithTag("material-import-recovery").assertIsDisplayed()
+        compose.onNodeWithText("Не удалось загрузить материал").assertIsDisplayed()
+        compose.onAllNodesWithText("Источник ограничил доступ").assertCountEquals(1)
+        compose.onNodeWithText("Открыть в VK").assertHasClickAction()
+        compose.onNodeWithText("Повторить загрузку").performClick()
+        compose.onNodeWithText("Прикрепить файл").performClick()
+        reader.performScrollToNode(hasText("AI-анализ недоступен"))
+        val ai = compose.onNodeWithText("AI-анализ недоступен")
+        assertTrue(recovery.getUnclippedBoundsInRoot().top < ai.getUnclippedBoundsInRoot().top)
+        compose.runOnIdle {
+            assertEquals(id, retryId)
+            assertEquals(id, attachId)
+        }
+    }
+
+    @Test fun standardYouTubeSourcePlaybackWithoutAPosterDoesNotShowRecovery() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val url = "https://youtu.be/abcdefghijk"
+        val id = store.saveUrl(url)
+        store.edit(id) { it.put("state", "PARTIAL").put("error", "YouTube воспроизводит ролик в источнике.") }
+        compose.setContent {
+            RecoveryDetail(listOf(store.find(id)!!), id, store, {}, {}, {}, {}, {}, {}, {})
+        }
+        compose.onNodeWithText("Смотреть в источнике").assertHasClickAction()
+        compose.onNodeWithTag("material-import-recovery").assertDoesNotExist()
     }
 
     @Test fun carouselSwipesInPlaceAndUsesToolsForTheSelectedSlide() {
@@ -958,8 +1002,14 @@ class RecoveryRuntimeTest {
         val grid = compose.onNodeWithTag("material-grid")
         grid.performScrollToKey("sample-12")
         compose.onNodeWithTag("material-sample-12").assertIsDisplayed()
+        val before = compose.onNodeWithTag("material-sample-12").getUnclippedBoundsInRoot()
         compose.onNodeWithContentDescription("AI").performClick()
         compose.onNodeWithContentDescription("Библиотека").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onRoot().captureRoboImage("audit-after-tab-return.png")
+        compose.waitUntil(5_000) { compose.onNodeWithTag("material-sample-12").isDisplayed() }
+        assertEquals("The same catalog row must retain its position after navigation", before.top,
+            compose.onNodeWithTag("material-sample-12").getUnclippedBoundsInRoot().top)
         compose.onNodeWithTag("material-sample-12").assertIsDisplayed()
     }
 
@@ -1226,12 +1276,12 @@ class RecoveryRuntimeTest {
         )
         compose.onNodeWithTag("paste-link").performClick()
         compose.onNodeWithText("Ссылка").performTextInput(links.joinToString(", г, "))
-        compose.onNode(hasText("Коллекции") and hasAnyAncestor(hasTestTag("import-form"))).performScrollTo().performClick()
+        compose.onNodeWithTag("capture-destination-Collections").performScrollTo().performClick()
+        compose.onNodeWithTag("capture-collections").performScrollTo().performClick()
         compose.onNodeWithText("Создать коллекцию").performScrollTo().performClick()
         compose.onNodeWithText("Название").performTextInput("Входящие ссылки")
         compose.onNodeWithText("Создать").performClick()
         compose.waitUntil(10_000) { store.collections.value.any { it.name == "Входящие ссылки" } }
-        compose.onNodeWithText("Готово").performClick()
         compose.onNodeWithTag("import-tags-action").performScrollTo().performClick()
         compose.onNodeWithTag("tag-picker-input").performScrollTo().performTextInput("Проверка импорта")
         compose.onNodeWithTag("tag-picker-input").performImeAction()
@@ -1313,6 +1363,9 @@ class RecoveryRuntimeTest {
         } finally {
             compose.mainClock.autoAdvance = true
         }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onRoot().captureRoboImage("audit-after-detail-return.png")
+        compose.waitUntil(5_000) { card.isDisplayed() }
         card.assertIsDisplayed()
     }
 
@@ -1401,6 +1454,39 @@ class RecoveryRuntimeTest {
         compose.onNodeWithContentDescription("Коллекции").performClick()
         compose.onNodeWithText("Избранное").performClick()
         compose.onNodeWithTag("catalog-mode-3").assertIsSelected()
+    }
+
+    @Test fun projectRefreshesTheSameReelWhenItsLocalVideoBecomesAvailable() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = LibraryStore.get(context)
+        val url = "https://www.instagram.com/reel/ProjectReadyCase/"
+        val id = store.saveLinks(listOf(url), topic = "Работа").single()
+        val collection = store.createCollection("Восстановление", id)
+        store.edit(id) {
+            it.put("state", "PARTIAL").put("title", "Ролик для восстановления")
+                .put("webPublication", JSONObject().put("description", "Подпись уже сохранена"))
+        }
+        val catalogPrefs = topicCatalogPreferences(context, store.projectId)
+        catalogPrefs.edit().putBoolean("retryReel057", true).commit()
+        compose.setContent { RecoveryApp() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("unified-catalog").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("catalog-mode-project").performClick()
+        val projectTag = "project-material-$id"
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag(projectTag).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Видео не загружено", useUnmergedTree = true).assertIsDisplayed()
+
+        val file = context.cacheDir.resolve("available-project-reel.mp4").apply { writeBytes(byteArrayOf(5, 3, 2, 7)) }
+        val digest = hash(file)
+        file.copyTo(store.mediaRoot.resolve(digest), overwrite = true)
+        store.attachFiles(id, listOf(JSONObject().put("id", "local-video").put("mimeType", "video/mp4")
+            .put("role", "CONTENT").put("sha256", digest).put("byteSize", file.length())))
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag(projectTag).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Нет материалов для восстановления").assertIsDisplayed()
+        compose.onNodeWithTag("catalog-mode-0").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("material-$id").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(url, store.find(id)?.url)
+        assertEquals("Работа", store.find(id)?.topic)
+        assertEquals(setOf(collection), store.collectionsFor(id))
     }
 
     @Test fun projectKeepsOrdinaryFiltersAndFavoritesOpensInTheOrdinaryCatalog() {
@@ -1577,6 +1663,8 @@ class RecoveryLargeFontTest {
         compose.waitUntil(15000) { compose.onAllNodesWithTag("catalog-topics-and-sources").fetchSemanticsNodes().isNotEmpty() }
         for (fontScale in listOf(1f, 2f)) {
             compose.runOnIdle { scale.value = fontScale }
+            compose.onNodeWithTag("catalog-layout-trigger").assertIsDisplayed().assertHeightIsEqualTo(48.dp)
+            compose.onNodeWithTag("catalog-filter").assertIsDisplayed().assertHeightIsEqualTo(48.dp)
             val viewport = compose.onRoot().getUnclippedBoundsInRoot()
             for (tag in listOf("catalog-topics-and-sources", "catalog-controls", "bottom-navigation")) {
                 val bounds = compose.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()

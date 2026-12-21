@@ -41,7 +41,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -132,7 +131,11 @@ internal fun RecoveryAiChat(
             return
         }
         feedback = null
-        consent = RecoveryChatRequest(config, session.draft.text.trim(), attached, aiChatHistory(turns))
+        try {
+            consent = session.prepareRequest(config, session.draft.text.trim(), attached)
+        } catch (problem: RecoveryAiServiceException) {
+            feedback = problem.message
+        }
     }
 
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -150,14 +153,13 @@ internal fun RecoveryAiChat(
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp).testTag("ai-chat")) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-            onBack?.let { HubIcon("back", "К AI-центру", it) }
-            Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
-                Text("AI-помощник", Modifier.semantics { heading() }, style = HubType.Section, color = HubPalette.Ink)
-                Text(when { busy -> "Ожидаем ответ"; needsSetup -> "Нужно подключить модель"; else -> "Модель настроена" },
-                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = HubType.Metadata, color = HubPalette.Muted)
-            }
+    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = HubDimensions.PagePadding).testTag("ai-chat")) {
+        HubPageHeader("AI-помощник", back = onBack, backLabel = "К AI-центру",
+            supporting = when {
+                busy -> "Ожидаем ответ"
+                needsSetup -> "Нужно подключить модель"
+                else -> "Модель настроена"
+            }, announceSupporting = true) {
             if (turns.isNotEmpty()) HubIcon("add", "Новый диалог", { clear = true }, enabled = !busy)
             HubIcon("settings", "Настройки AI", { settings = true }, enabled = !busy)
         }
@@ -187,6 +189,9 @@ internal fun RecoveryAiChat(
                                         app.getSystemService(ClipboardManager::class.java)
                                             ?.setPrimaryClip(ClipData.newPlainText("Ответ AI", turn.answer))
                                     }, glyphSize = 17.dp)
+                                }
+                                turn.requestedModel?.let {
+                                    Text("Модель запроса · $it", style = HubType.Metadata, color = HubPalette.Muted)
                                 }
                                 SelectionContainer { Text(turn.answer, style = HubType.Body, color = HubPalette.Ink) }
                             }
@@ -319,7 +324,12 @@ internal fun RecoveryAiChat(
                     Box(Modifier.weight(4f, fill = false)) {
                         TextButton(onClick = { focus.clearFocus(); settings = true }, enabled = !busy,
                             modifier = Modifier.heightIn(min = 48.dp).testTag("ai-provider-settings"), contentPadding = PaddingValues(4.dp)) {
-                            Text(if (config.model.isBlank()) "Модель" else config.model,
+                            val modelLabel = when {
+                                config.provider == RecoveryAiProvider.OpenRouter && session.automaticTextModel -> "Автовыбор модели"
+                                config.model.isBlank() -> "Модель"
+                                else -> config.model
+                            }
+                            Text(modelLabel,
                                 Modifier.weight(1f, fill = false), style = HubType.Metadata,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Glyph("down", HubPalette.Muted, 13.dp)
@@ -361,7 +371,7 @@ internal fun RecoveryAiChat(
         AlertDialog(onDismissRequest = { consent = null }, title = { Text("Отправить в ${request.config.provider.label}?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(listOfNotNull(request.config.model, request.config.endpoint?.host).joinToString(" · "), style = HubType.CardTitle)
+                    AiModelRouteConsent(request.route)
                     ChatConsentHistory(request.history)
                     SelectionContainer {
                         Text(aiChatQuestion(request.question, (request.attachment as? RecoveryChatAttachment.Source)?.context),
@@ -389,7 +399,8 @@ internal fun RecoveryAiChat(
                         }
                         null -> Unit
                     }
-                    Text(request.config.provider.tariffFor(request.config.model), style = HubType.Metadata, color = HubPalette.Muted)
+                    if (!request.route.automatic) Text(request.config.provider.tariffFor(request.config.model),
+                        style = HubType.Metadata, color = HubPalette.Muted)
                 }
             }, confirmButton = { TextButton(onClick = {
                 consent = null

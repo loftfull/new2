@@ -25,6 +25,17 @@ class LocalImportQueueTest {
     private fun assets() = JSONArray().put(JSONObject().put("id", "attachment")
         .put("sha256", "1".repeat(64)).put("mimeType", "image/png").put("role", "CONTENT").put("byteSize", 500))
 
+    @Test fun missingCollectionKeepsQueuedMaterialAccessibleInLibrary() = LibraryStore(context).use { store ->
+        val initial = draft(setOf("missing-collection"))
+        val job = store.putFileJob(initial.copy(edits = initial.edits.copy(capturePlacement = CapturePlacement(inLibrary = false))))
+        assertEquals(ImportFileState.COPYING, store.claimFileJob(job.id, job.revision)?.state)
+        val result = checkNotNull(store.finishFileJob(job.id, job.revision, assets()))
+        assertEquals(ImportFileState.READY, result.state)
+        val entry = checkNotNull(store.find(checkNotNull(result.materialId)))
+        assertFalse(entry.captureOutsideLibrary)
+        assertTrue(store.collections.value.isEmpty())
+    }
+
     @Test fun reopenedProfileCommitsMaterialAndQueueStateOnlyOnce() {
         val id = LibraryStore(context, projectId = profile).use { store ->
             val a = store.createCollection("Наблюдения")

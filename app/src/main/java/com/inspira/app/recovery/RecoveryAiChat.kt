@@ -44,6 +44,8 @@ internal class RecoveryAiChatSession(
         private set
     var hasCredential by mutableStateOf(settings.hasCredential(config))
         private set
+    var automaticTextModel by mutableStateOf(settings.autoOpenRouter())
+        private set
     var draft by mutableStateOf(TextFieldValue())
     var attachment by mutableStateOf<RecoveryChatAttachment?>(null)
     var turns by mutableStateOf(emptyList<RecoveryAiTurn>())
@@ -60,6 +62,14 @@ internal class RecoveryAiChatSession(
     fun savedConfig(provider: RecoveryAiProvider) = settings.config(provider)
     fun hasSavedCredential(config: RecoveryAiConfig) = settings.hasCredential(config)
 
+    fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?): RecoveryChatRequest {
+        val history = aiChatHistory(turns)
+        val text = if (attached is RecoveryChatAttachment.Photo) null else {
+            aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context)
+        }
+        return RecoveryChatRequest(settings.prepareRoute(chosen, text), question, attached, history)
+    }
+
     fun reloadSettings() {
         val saved = settings.config()
         val revision = settings.connectionRevision()
@@ -72,15 +82,16 @@ internal class RecoveryAiChatSession(
         config = saved
         connectionRevision = revision
         hasCredential = settings.hasCredential(saved)
+        automaticTextModel = settings.autoOpenRouter()
     }
 
-    suspend fun save(newConfig: RecoveryAiConfig, replacement: String, erase: Boolean) {
+    suspend fun save(newConfig: RecoveryAiConfig, replacement: String, erase: Boolean, autoText: Boolean? = null) {
         val storedCredential = withContext(Dispatchers.IO) {
-            settings.save(newConfig, replacement, erase)
+            settings.save(newConfig, replacement, erase, autoText)
             settings.hasCredential(newConfig)
         }
         // Settings can also open outside the chat while a response is in flight.
-        if (newConfig != config || erase || replacement.isNotEmpty()) {
+        if (newConfig != config || settings.connectionRevision() != connectionRevision) {
             active?.cancel()
             turns = emptyList()
             stopped = false
@@ -88,6 +99,7 @@ internal class RecoveryAiChatSession(
         config = newConfig
         connectionRevision = settings.connectionRevision()
         hasCredential = storedCredential
+        automaticTextModel = settings.autoOpenRouter()
         error = null
     }
 
@@ -113,6 +125,8 @@ internal class RecoveryAiChatSession(
         client.send(chosen, credential(chosen), aiConnectionProbe(chosen))
     }
 
+    suspend fun refreshOpenRouterCatalog(): OpenRouterCatalog = client.openRouterFreeCatalog()
+
     fun send(request: RecoveryChatRequest) {
         if (pending != null || request.config != config || config.error != null) return
         val chosen = request.config
@@ -126,10 +140,14 @@ internal class RecoveryAiChatSession(
         stopped = false
         active = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val key = credential(chosen)
-                val payload = withContext(Dispatchers.Default) { aiChatPayload(chosen, question, request.history, source, photo?.jpeg) }
-                val answer = client.send(chosen, key, payload)
-                turns = (turns + RecoveryAiTurn(question, answer, source?.copy(text = ""), photo?.title)).takeLast(50)
+                val key = settings.credentialForRoute(request.route)
+                val answer = withContext(Dispatchers.Default) {
+                    executeAiModelRoute(request.route, { settings.verifyRoute(request.route) }, { target ->
+                        aiChatPayload(target, question, request.history, source, photo?.jpeg)
+                    }) { target, payload -> client.send(target, key, payload) }
+                }
+                turns = (turns + RecoveryAiTurn(question, answer.text, source?.copy(text = ""), photo?.title,
+                    answer.requestedModel.takeIf { request.route.automatic })).takeLast(50)
                 draft = TextFieldValue()
                 attachment = null
             } catch (cancelled: CancellationException) {
@@ -152,9 +170,11 @@ internal class RecoveryAiChatSession(
 }
 
 internal data class RecoveryChatRequest(
-    val config: RecoveryAiConfig, val question: String, val attachment: RecoveryChatAttachment?,
+    val route: AiModelRoute, val question: String, val attachment: RecoveryChatAttachment?,
     val history: List<RecoveryAiTurn>,
-)
+) {
+    val config: RecoveryAiConfig get() = route.base
+}
 
 @Composable
 internal fun rememberRecoveryAiChatSession(projectId: String = ""): RecoveryAiChatSession {
@@ -183,7 +203,25 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
     val context = LocalContext.current
+    val catalogCache = remember(context) { OpenRouterCatalogCache(context) }
+    val catalogDate = remember { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT) }
+    var catalog by remember(catalogCache) { mutableStateOf<OpenRouterCatalog?>(null) }
+    var automaticCatalog by remember(catalogCache) { mutableStateOf(catalogCache.automatic()) }
+    var updatingSchedule by remember { mutableStateOf(false) }
+    var catalogLoading by remember { mutableStateOf(false) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
+    var catalogRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(catalogCache) {
+        val observer = catalogCache.observe { catalogRevision++ }
+        onDispose { observer.close() }
+    }
+    LaunchedEffect(catalogCache, catalogRevision) {
+        val (saved, automatic) = withContext(Dispatchers.IO) { catalogCache.read() to catalogCache.automatic() }
+        if (saved != null && saved.updatedAt >= (catalog?.updatedAt ?: 0)) catalog = saved
+        automaticCatalog = automatic
+    }
     var selected by rememberSaveable { mutableStateOf(session.config.provider) }
+    var autoText by rememberSaveable { mutableStateOf(session.automaticTextModel) }
     var model by rememberSaveable { mutableStateOf(session.config.model) }
     var endpoint by rememberSaveable { mutableStateOf(session.config.customUrl) }
     var key by remember { mutableStateOf("") }
@@ -200,7 +238,8 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
     val candidate = RecoveryAiConfig(selected, model.trim(), endpoint.trim())
     var failure by remember(candidate, removeKey, key.isNotEmpty()) { mutableStateOf<String?>(null) }
     val hasCredential = session.hasSavedCredential(candidate)
-    val dirty = candidate != session.config || key.isNotEmpty() || removeKey
+    val dirty = candidate != session.config || key.isNotEmpty() || removeKey ||
+        (selected == RecoveryAiProvider.OpenRouter && autoText != session.automaticTextModel)
     val ready = candidate.error == null && (hasCredential || selected == RecoveryAiProvider.Custom)
     var probe by remember { mutableStateOf<RecoveryAiConfig?>(null) }
     var probeJob by remember { mutableStateOf<Job?>(null) }
@@ -276,8 +315,10 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                         placeholder = { Text("https://api.example.com/v1/chat/completions") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                 }
-                val presets = selected.modelPresets
-                if (presets.isNotEmpty() && !manualModel && model in presets) {
+                val presets = if (selected == RecoveryAiProvider.OpenRouter) {
+                    catalog?.modelIds ?: selected.modelPresets
+                } else selected.modelPresets
+                if (presets.isNotEmpty() && !manualModel) {
                     Box {
                         Surface(onClick = { chooseModel = true }, enabled = !busy, color = HubPalette.Surface,
                             shape = fieldShape, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
@@ -291,10 +332,23 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                             }
                         }
                         DropdownMenu(expanded = chooseModel, onDismissRequest = { chooseModel = false }) {
-                            presets.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = {
-                                model = option
-                                chooseModel = false
-                            }) }
+                            presets.forEach { option ->
+                                val listing = catalog?.models?.firstOrNull { it.id == option }
+                                DropdownMenuItem(text = {
+                                    if (listing != null && listing.name != option) {
+                                        Column {
+                                            Text(listing.name)
+                                            Text(option, style = HubType.Metadata, color = HubPalette.Muted)
+                                            listing.contextLength?.let { size ->
+                                                Text("Контекст · $size токенов", style = HubType.Metadata, color = HubPalette.Muted)
+                                            }
+                                        }
+                                    } else Text(option)
+                                }, onClick = {
+                                    model = option
+                                    chooseModel = false
+                                })
+                            }
                             DropdownMenuItem(text = { Text("Указать ID вручную") }, onClick = {
                                 manualModel = true
                                 chooseModel = false
@@ -308,6 +362,50 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                         model = selected.model
                         manualModel = false
                     }, enabled = !busy) { Text("Вернуться к вариантам моделей") }
+                }
+                if (selected == RecoveryAiProvider.OpenRouter) {
+                    HubSelectionRow("Автовыбор бесплатной модели для текста", autoText, { autoText = !autoText },
+                        enabled = !busy, multiple = true)
+                    if (autoText) Text("Чат и AI-центр подберут модель из свежего каталога. Ручная модель используется для проверки подключения.",
+                        style = HubType.Metadata, color = HubPalette.Muted)
+                    TextButton(onClick = {
+                        catalogLoading = true
+                        catalogError = null
+                        scope.launch {
+                            try {
+                                catalog = catalogCache.refresh(force = true, fetch = session::refreshOpenRouterCatalog)
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { catalogError = "Не удалось обновить каталог моделей" }
+                            finally { catalogLoading = false }
+                        }
+                    }, enabled = !busy && !catalogLoading, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)
+                        .testTag("ai-model-refresh")) {
+                        Text(if (catalogLoading) "Обновляем модели…" else "Обновить модели")
+                    }
+                    HubSelectionRow("Обновлять каталог раз в сутки", automaticCatalog, {
+                        val enabled = !automaticCatalog
+                        updatingSchedule = true
+                        scope.launch {
+                            try {
+                                catalogCache.setAutomatic(enabled)
+                                automaticCatalog = enabled
+                                catalogError = null
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { catalogError = "Не удалось изменить расписание" }
+                            finally { updatingSchedule = false }
+                        }
+                    }, enabled = !busy && !updatingSchedule, multiple = true)
+                    if (automaticCatalog) Text("Обновление при доступной сети. Запрашивается только публичный список моделей.",
+                        style = HubType.Metadata, color = HubPalette.Muted)
+                    catalog?.let { saved ->
+                        Text("Обновлено ${catalogDate.format(java.util.Date(saved.updatedAt))} · моделей ${saved.models.size}",
+                            style = HubType.Metadata, color = HubPalette.Muted)
+                        if (candidate == session.config && candidate.error == null && model !in saved.modelIds) {
+                            Text("Сохранённая модель отсутствует в каталоге. Можно выбрать другую.",
+                                style = HubType.Metadata, color = HubPalette.Muted)
+                        }
+                    }
+                    catalogError?.let { Text(it, style = HubType.Metadata, color = HubPalette.Danger) }
                 }
                 if (selected.modelsUrl.isNotEmpty()) TextButton(onClick = { openPage(selected.modelsUrl) }, enabled = !busy) {
                     Text("Каталог моделей")
@@ -365,7 +463,11 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
                     saving = true
                     failure = null
                     scope.launch {
-                        try { session.save(candidate, key.trim(), removeKey); key = ""; onClose() }
+                        try {
+                            session.save(candidate, key.trim(), removeKey, autoText.takeIf { selected == RecoveryAiProvider.OpenRouter })
+                            key = ""
+                            onClose()
+                        }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { failure = "Не удалось сохранить ключ на устройстве. Повторите попытку." }
                         finally { saving = false }
@@ -401,4 +503,16 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, onClose: ()
             }) { Text("Проверить") } },
             dismissButton = { TextButton(onClick = { probe = null }) { Text("Отмена") } })
     }
+}
+
+@Composable
+internal fun AiModelRouteConsent(route: AiModelRoute) {
+    Text(listOfNotNull(route.primary.model, route.primary.endpoint?.host).joinToString(" · "), style = HubType.CardTitle)
+    if (!route.automatic) return
+    route.reserve?.let { reserve ->
+        Text("При ответе сервиса о недоступности (HTTP 404) тот же запрос один раз получит ${reserve.model}.",
+            style = HubType.Body)
+    }
+    Text("OpenRouter может передать данные поставщику выбранной модели. Для этой отправки задана нулевая цена ввода, вывода и обращения. Действуют лимиты сервиса.",
+        style = HubType.Metadata, color = HubPalette.Muted)
 }

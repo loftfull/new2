@@ -136,6 +136,7 @@ internal fun CatalogMoreMenu(
 @Composable
 internal fun CatalogLayoutBar(
     columns: Int, feedView: Boolean, activeFilterCount: Int, onFilters: () -> Unit, onLayoutSelect: (Int, Boolean) -> Unit,
+    singleColumn: Boolean, onChooseLayout: () -> Unit,
 ) {
     val selectedLayout = CatalogLayout.selected(columns, feedView)
     Row(Modifier.fillMaxWidth().testTag("catalog-layout-bar"), verticalAlignment = Alignment.CenterVertically) {
@@ -164,6 +165,7 @@ internal fun CatalogLayoutBar(
                 }
             }
         }
+        CatalogLayoutOptions(selectedLayout, singleColumn, onChooseLayout)
         Box {
             CatalogBareIcon("filter", "Фильтры", active = activeFilterCount > 0, tag = "catalog-filter",
                 accessibilityState = if (activeFilterCount > 0) "Применено фильтров: $activeFilterCount" else null,
@@ -178,21 +180,15 @@ internal fun CatalogLayoutBar(
 }
 
 @Composable
-internal fun CatalogLayoutOptions(layout: CatalogLayout, singleColumn: Boolean, onChooseLayout: () -> Unit, modifier: Modifier) {
-    val adapted = singleColumn && layout in setOf(CatalogLayout.TwoColumns, CatalogLayout.ThreeColumns, CatalogLayout.Automatic)
-    val description = if (adapted) "Вид каталога: один столбец при крупном шрифте" else "Вид каталога: ${layout.label}"
-    Box(modifier.heightIn(min = 48.dp).clickable(role = Role.Button,
-        onClickLabel = "Открыть варианты отображения и Reels", onClick = onChooseLayout)
-        .testTag("catalog-layout-trigger").semantics { contentDescription = description },
-        contentAlignment = Alignment.CenterEnd) {
-        Row(Modifier.padding(start = 4.dp).clearAndSetSemantics {},
-            horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(layout.label, Modifier.weight(1f, fill = false), color = HubPalette.Muted,
-                fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Glyph("down", HubPalette.Muted, 12.dp)
-        }
-    }
+private fun CatalogLayoutOptions(layout: CatalogLayout, singleColumn: Boolean, onChooseLayout: () -> Unit) {
+    CatalogBareIcon("down", "Вид каталога: ${layout.displayLabel(singleColumn)}", tag = "catalog-layout-trigger", glyphSize = 16.dp,
+        actionLabel = "Открыть варианты отображения и Reels", onClick = onChooseLayout)
 }
+
+internal fun CatalogLayout.displayLabel(singleColumn: Boolean): String =
+    if (singleColumn && (this == CatalogLayout.TwoColumns || this == CatalogLayout.ThreeColumns || this == CatalogLayout.Automatic))
+        "один столбец при крупном шрифте"
+    else label
 
 @Composable
 internal fun CatalogIndexSheet(

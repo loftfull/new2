@@ -11,15 +11,23 @@ internal enum class CaptureDestination(val label: String) {
 internal const val CaptureOutsideLibraryKey = "recoveryCaptureOutsideLibrary"
 internal const val NoteMaterialsKey = "recoveryNoteMaterials"
 
+internal data class CaptureNoteDraft(val body: String = "", val folder: String = "", val pinned: Boolean = false) {
+    fun encode(): JSONObject = JSONObject().put("body", body).put("folder", folder).put("pinned", pinned)
+}
+
 internal data class CapturePlacement(val inLibrary: Boolean = true, val inNotes: Boolean = false,
-    val noteId: String? = null) {
+    val noteId: String? = null, val newNote: CaptureNoteDraft? = null) {
     fun encode(): JSONObject = JSONObject().put("library", inLibrary).put("notes", inNotes).put("noteId", noteId)
+        .put("newNote", newNote?.encode())
 
     companion object {
         fun decode(raw: JSONObject?): CapturePlacement = CapturePlacement(
             inLibrary = raw?.optBoolean("library", true) ?: true,
             inNotes = raw?.optBoolean("notes") ?: false,
             noteId = raw?.text("noteId")?.takeIf(String::isNotBlank),
+            newNote = raw?.optJSONObject("newNote")?.let {
+                CaptureNoteDraft(it.text("body"), it.text("folder"), it.optBoolean("pinned"))
+            },
         )
     }
 }
@@ -79,6 +87,12 @@ private val leisure = captureCue(
         "behind the scenes|music video|live performance|stand up comedy"
 )
 private val promotion = captureCue("giveaway|розыгрыш\\p{L}*|розыгрыш призов|win (?:our|a)|промокод\\p{L}*")
+private val starterCollectionCues = mapOf(
+    "Юмор" to captureCue("юмор\\p{L}*|мем(?:ы|чик|ов)?|пранк\\p{L}*|funny (?:clip|video|moments)|stand up comedy"),
+    "Музыка и танцы" to captureCue("танц(?:ы|евальн\\p{L}*|уют)|dance (?:clip|video|challenge)|music video|live performance"),
+    "Вдохновение" to captureCue("подборка идей|идеи для вдохновения|mood board|visual inspiration"),
+    "Путешествия" to captureCue("travel inspiration|красивые пейзажи|виды из путешествия"),
+)
 private val captureNoise = Regex("""https?://\S+|(?<!\w)[@#][\p{L}\p{N}_.-]+""")
 private val captureSeparators = Regex("[^\\p{L}\\p{N}]+")
 private val captureStopWords = setOf("мой", "моя", "мои", "для", "the", "and", "my", "new", "все", "общее")
@@ -126,7 +140,16 @@ internal fun suggestCaptureDestination(
         return CaptureRecommendation(CaptureDestination.Library, "Похоже на инструкцию или учебный материал",
             topic = topic, section = section)
     }
-    val collection = matchingCaptureTarget(text, collections.filter { it.settings.rule == null }, LibraryCollection::name)
+    val manual = collections.filter { it.settings.rule == null }
+    val cueMatches = manual.filter { candidate ->
+        starterCollectionCues.entries.any { (name, cue) -> candidate.name.equals(name, ignoreCase = true) && cue.containsMatchIn(text) }
+    }
+    val exactCollection = matchingCaptureTarget(text, manual, LibraryCollection::name)
+    val collection = when {
+        exactCollection != null && starterCollectionCues.keys.none { it.equals(exactCollection.name, true) } -> exactCollection
+        cueMatches.size > 1 -> null
+        else -> exactCollection ?: cueMatches.singleOrNull()
+    }
     if (!promotion.containsMatchIn(text) && (leisure.containsMatchIn(text) || collection != null)) {
         return CaptureRecommendation(CaptureDestination.Collections,
             if (collection == null) "Похоже на материал для подборки" else "Подходит к коллекции «${collection.name}»",

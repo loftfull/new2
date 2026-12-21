@@ -14,6 +14,50 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiCenterTasksTest {
+    @Test fun scopedResearchFindsAnExcerptLateInTheTextWithoutUsingPersonalAnnotations() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val first = store.saveSharedContent("Дневник работ\n" + "Подготовка мастера. ".repeat(700) + " Керамика для ремонта.", JSONArray())
+            val second = store.saveSharedContent("Керамика подходит для ремонта ванной", JSONArray())
+            val outOfScope = store.saveSharedContent("Керамика для ремонта и керамический ремонт", JSONArray())
+            val privateMatch = store.saveSharedContent("Путешествие на север", JSONArray())
+            store.edit(privateMatch) { it.put("note", "керамика ремонт") }
+            val sources = store.selectResearchSources("Сравни керамика ремонт", setOf(first, second, privateMatch))
+            assertEquals(setOf(first, second), sources.map { it.id }.toSet())
+            assertFalse(sources.any { it.id == outOfScope || it.id == privateMatch })
+            val late = sources.single { it.id == first }
+            assertTrue(late.excerpt.contains("Керамика для ремонта"))
+            assertTrue(checkNotNull(late.excerptStart) > 10_000)
+            val ref = late.reference()
+            assertEquals(first, resolveAiCenterReference(ref, listOf(checkNotNull(store.find(first)))))
+            store.edit(first) { it.put("recoveryReadingText", "Текст изменился") }
+            assertNull(resolveAiCenterReference(ref, listOf(checkNotNull(store.find(first)))))
+            assertTrue(store.selectResearchSources("керамика", emptySet()).isEmpty())
+        }
+    }
+
+    @Test fun batchTopicUndoRestoresOnlyUnchangedRecords() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val keep = store.saveSharedContent("Материал один", JSONArray())
+            val restore = store.saveSharedContent("Материал два", JSONArray())
+            val stale = store.saveSharedContent("Материал три", JSONArray())
+            val proposals = listOf(keep, restore, stale).map { id ->
+                LibrarianBatchProposal(id, "Керамика", checkNotNull(store.find(id)).json.toString())
+            }
+            store.setMaterialTopic(stale, "Без темы")
+            val receipt = store.applyLibrarianBatch(proposals)
+            assertEquals(setOf(keep, restore), receipt.appliedPayloads.keys)
+            assertEquals("Керамика", store.find(restore)?.topic)
+            store.setMaterialTopic(keep, "Ручная тема")
+            assertEquals(1, store.undoLibrarianBatch(receipt))
+            assertEquals("Ручная тема", store.find(keep)?.topic)
+            assertEquals("Без темы", store.find(restore)?.topic)
+            assertFalse(checkNotNull(store.find(restore)).json.optBoolean("recoveryTopicEdited"))
+            assertEquals(0, store.undoLibrarianBatch(receipt))
+        }
+    }
+
     @Test fun personalAnnotationNeverFillsMissingOrExplicitlyDeletedArticleText() {
         val post = LibraryEntry(JSONObject().put("id", "private").put("title", "Доклад")
             .put("note", "Личная пометка").put("sourceUrl", "https://example.org/private"))
@@ -86,6 +130,11 @@ class AiCenterTasksTest {
             assertEquals(resultId, store.saveAiCenterResult(result, "Исправленный конспект", resultId))
             val derived = store.find(resultId)!!
             assertEquals("Исправленный конспект", derived.readerBody)
+            assertTrue(derived.authoredNote)
+            assertTrue(derived.json.optBoolean(NoteMarkdownKey))
+            assertEquals(listOf(originalId), derived.noteMaterialIds)
+            assertTrue(derived.attachments.isEmpty())
+            assertEquals(listOf(result.text), derived.aiNoteVersions().map { it.text.body })
             assertEquals(original.readerBody, store.find(originalId)!!.readerBody)
             assertEquals(originalId, resolveAiCenterReference(derived.aiCenterReferences().single(), listOf(original)))
             store.exportArchive(archive)
@@ -95,7 +144,12 @@ class AiCenterTasksTest {
             store.importArchive(archive.toByteArray().inputStream())
             val derived = store.find(resultId)!!
             assertEquals("Исправленный конспект", derived.readerBody)
+            assertEquals(listOf(originalId), derived.noteMaterialIds)
             assertEquals(originalId, resolveAiCenterReference(derived.aiCenterReferences().single(), store.entries.value))
+            assertEquals(listOf("Краткий конспект"), derived.aiNoteVersions().map { it.text.body })
+            store.clearAiNoteVersions(resultId)
+            assertTrue(checkNotNull(store.find(resultId)).aiNoteVersions().isEmpty())
+            assertEquals("Исправленный конспект", store.find(resultId)?.readerBody)
         }
     }
 }

@@ -22,6 +22,145 @@ import org.robolectric.annotation.GraphicsMode
 class AiCenterRuntimeTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun researchPreviewsOnlyIncludedCollectionExcerptsBeforeSending() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val previous = settings.config()
+        val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "sample-model", "https://fixture.example.org/v1/chat/completions")
+        settings.save(custom, "", false)
+        try {
+            LibraryStore(app).use { store ->
+                fun material(title: String, body: String): LibraryEntry {
+                    val id = store.saveSharedContent(body, JSONArray())
+                    store.edit(id) { it.put("title", title) }
+                    return checkNotNull(store.find(id))
+                }
+                val first = material("Плитка для ванной", "Керамика при ремонте ванной")
+                val second = material("Выбор материала", "Керамика для кухонного фартука")
+                val third = material("Лишний источник", "Керамика для фасадов")
+                material("Другая коллекция", "Керамика и ремонт крыши")
+                compose.setContent {
+                    RecoveryTheme {
+                        RecoveryAiCenter(listOf(first, second, third), store, rememberRecoveryAiChatSession(),
+                            initialMode = AiCenterMode.Research, scopeName = "Коллекция ремонта", onOpenSaved = {})
+                    }
+                }
+                compose.onNodeWithTag("ai-center-parameter").performScrollTo().performTextInput("Сравни керамика ремонт")
+                compose.onNodeWithTag("ai-research-find").performScrollTo().performClick()
+                compose.waitUntil(10_000) { compose.onAllNodesWithText(third.readerTitle).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText(third.readerTitle).performScrollTo().performClick()
+                compose.onNodeWithTag("ai-center-run").performScrollTo().performClick()
+                val dialog = hasAnyAncestor(isDialog())
+                compose.onNode(hasText(first.readerTitle) and dialog).assertExists()
+                compose.onNode(hasText(second.readerTitle) and dialog).assertExists()
+                compose.onNode(hasText(third.readerTitle) and dialog).assertDoesNotExist()
+                compose.onNode(hasText("Другая коллекция") and dialog).assertDoesNotExist()
+                compose.onNodeWithText("Отмена").performClick()
+                compose.onNodeWithTag("ai-center-result").assertDoesNotExist()
+            }
+        } finally {
+            settings.save(previous, "", false)
+        }
+    }
+
+    @Test fun dashboardOpensTheSharedChatWithTheQuestionAndWithoutSubmitting() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            compose.setContent {
+                RecoveryTheme { RecoveryAiCenter(emptyList(), store, rememberRecoveryAiChatSession(), onOpenSaved = {}) }
+            }
+            compose.onNodeWithTag("ai-center-question").performTextInput("Что сохранено о ремонте?")
+            compose.onNodeWithTag("ai-center-chat").performClick()
+            compose.onNodeWithTag("ai-chat-input").assertTextContains("Что сохранено о ремонте?")
+            compose.onNodeWithContentDescription("К AI-центру").performClick()
+            compose.onNodeWithTag("ai-center-question").assertTextContains("Что сохранено о ремонте?")
+        }
+    }
+
+    @Test fun dashboardOpensPersistedImportStatesFromTheActiveLibrary() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val id = store.saveSharedContent("Разбор материала", JSONArray())
+            store.edit(id) { it.put(ImportAiStateKey, ImportAiState.QUEUED.name) }
+            val material = checkNotNull(store.find(id))
+            assertEquals(ImportAiState.QUEUED, material.importAiState)
+            var opened: String? = null
+            compose.setContent {
+                RecoveryTheme { RecoveryAiCenter(listOf(material), store, rememberRecoveryAiChatSession(), onOpenSaved = { opened = it }) }
+            }
+            compose.onNodeWithText("AI-анализ при импорте", substring = true).performScrollTo().performClick()
+            compose.onNodeWithTag("ai-import-activity").assertIsDisplayed()
+            compose.onNodeWithText("AI ожидает данные публикации", substring = true).performClick()
+            compose.runOnIdle { assertEquals(id, opened) }
+        }
+    }
+
+    @Test fun dashboardOpensAnExistingResultFromTheActiveLibrary() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val source = AiCenterSource("source", "Материал о ремонте", "", "Текст", "Данные источника")
+            val id = store.saveAiCenterResult(AiCenterResult(AiCenterTask.Guide, "Шаги ремонта", listOf(source), "test"), "Шаги ремонта")
+            val result = checkNotNull(store.find(id))
+            var opened: String? = null
+            compose.setContent {
+                RecoveryTheme { RecoveryAiCenter(listOf(result), store, rememberRecoveryAiChatSession(), onOpenSaved = { opened = it }) }
+            }
+            compose.onNodeWithText("Последние результаты").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(result.readerTitle).performScrollTo().performClick()
+            compose.runOnIdle { assertEquals(id, opened) }
+        }
+    }
+
+    @Test fun autoRoutingShowsBothModelsAndEndpointBeforeSendingFromChat() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val config = RecoveryAiConfig(RecoveryAiProvider.OpenRouter, "openrouter/free")
+        settings.save(config, "", false, autoText = true)
+        val prefs = app.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE)
+        // Only satisfy the readiness indicator. Cancel before the code could access a credential.
+        check(prefs.edit().putString("binding_OpenRouter", config.credentialBinding())
+            .putString("secret_OpenRouter", "unused-test-fixture").commit())
+        val primary = OpenRouterModel("sample/small:free", "Small", 8192, true)
+        val reserve = OpenRouterModel("sample/large:free", "Large", 32768, true)
+        OpenRouterCatalogCache(app).save(OpenRouterCatalog(listOf(reserve, primary), System.currentTimeMillis()))
+        LibraryStore(app).use { store ->
+            compose.setContent {
+                RecoveryTheme { RecoveryAiCenter(emptyList(), store, rememberRecoveryAiChatSession(), onOpenSaved = {}) }
+            }
+            compose.onNodeWithTag("ai-center-question").performTextInput("Что сохранено о ремонте?")
+            compose.onNodeWithTag("ai-center-chat").performClick()
+            compose.onNodeWithText("Автовыбор модели").assertExists()
+            compose.onNodeWithTag("ai-chat-send").performClick()
+            val dialog = hasAnyAncestor(isDialog())
+            compose.onNode(hasText(primary.id + " · openrouter.ai") and dialog).assertExists()
+            compose.onNode(hasText(reserve.id, substring = true) and dialog).assertExists()
+            compose.onNode(hasText("нулевая цена", substring = true) and dialog).assertExists()
+            compose.onNodeWithText("Отмена").performClick()
+            compose.onNodeWithTag("ai-chat-input").assertTextContains("Что сохранено о ремонте?")
+            compose.onNodeWithText("Ответ AI").assertDoesNotExist()
+        }
+    }
+
+    @Test fun cachedOpenRouterModelsCanBeChosenWithoutChangingTheActiveModel() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val current = settings.config()
+        val model = OpenRouterModel("example/text:free", "Text model", 4096)
+        OpenRouterCatalogCache(app).save(OpenRouterCatalog(listOf(model), 100L))
+        compose.setContent {
+            RecoveryTheme { RecoveryAiSettingsSheet(rememberRecoveryAiChatSession()) {} }
+        }
+        compose.onNodeWithText(current.provider.label).performClick()
+        compose.onNodeWithText("OpenRouter Free").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("моделей 1", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("ai-model-picker").performScrollTo().performClick()
+        compose.onNodeWithText("Text model").performClick()
+        compose.onNodeWithText(model.id).assertIsDisplayed()
+        assertEquals(current, settings.config())
+    }
+
     @Test fun opensCenterAndSavesTimestampNoteWithoutAnApiKey() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val store = LibraryStore(app)
@@ -43,13 +182,19 @@ class AiCenterRuntimeTest {
         compose.onNodeWithText("Список таймкодов").performClick()
         val save = compose.onNodeWithText("Сохранить заметку")
         save.performScrollTo().performClick()
+        compose.onNodeWithContentDescription("К AI-центру").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Настройки AI").assertIsDisplayed()
         compose.waitUntil(10_000) { store.entries.value.any { it.json.text("recoveryAiTask") == "Video" } }
         val saved = store.entries.value.single { it.json.text("recoveryAiTask") == "Video" }
         assertTrue(saved.readerBody.contains("1:15"))
         assertEquals(id, saved.aiCenterReferences().single().text("materialId"))
         assertEquals(video.url, saved.aiCenterReferences().single().text("url"))
-        compose.onNodeWithText("Открыть заметку").performScrollTo().performClick()
-        assertEquals(saved.id, opened)
+        val openNote = compose.onNodeWithText("Открыть заметку").performScrollTo()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText("Открыть заметку") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        openNote.performClick()
+        compose.runOnIdle { assertEquals(saved.id, opened) }
         store.close()
     }
 

@@ -200,17 +200,23 @@ internal fun SourceIcon(key: String, modifier: Modifier = Modifier.size(16.dp), 
 ) {
     val context = LocalContext.current.applicationContext
     val brand = remember(key, originUrl) { sourceBrand(key, originUrl) }
+    val max = key == "MAX"
     val cache = remember(context) { SourceIconCache(context) }
     val revision by sourceIconCacheRevision.collectAsState()
     val cached by keyedContent(key, originUrl, revision, brand) {
         produceState<File?>(null) {
-            if (brand == null) value = withContext(Dispatchers.IO) { cache.cachedIcon(key, originUrl) }
+            if (brand == null && !max) value = withContext(Dispatchers.IO) { cache.cachedIcon(key, originUrl) }
         }
     }
     Box(Modifier.testTag("source-icon-$key").then(modifier).clearAndSetSemantics {
         accessibilityLabel?.let { contentDescription = it }
     }, contentAlignment = Alignment.Center) {
         when {
+            max -> Box(Modifier.fillMaxSize().clip(shape?.badgeShape ?: RoundedCornerShape(24))
+                .background(if (monochrome) Color.Black else HubPalette.Accent), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Image(painterResource(R.drawable.ic_orbit_source_max), null,
+                    Modifier.fillMaxSize(.74f))
+            }
             shape != null -> SourceBadgeArtwork(key, brand, cached, monochrome, shape)
             brand == SourceBrand.VC || brand == SourceBrand.VK || brand == SourceBrand.X -> {
                 Box(Modifier.fillMaxSize().background(if (!monochrome && brand == SourceBrand.VK) Color(0xFF1677FF) else Color.Black,

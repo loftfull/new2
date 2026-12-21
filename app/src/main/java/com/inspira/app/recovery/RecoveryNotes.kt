@@ -2,6 +2,9 @@
 
 package com.inspira.app.recovery
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,21 +20,29 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,9 +58,8 @@ import java.io.File
 
 @Composable
 internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry>, store: LibraryStore,
-    onSearch: () -> Unit, onOpen: (String, String?) -> Unit, resetSelection: Int = 0) {
-    var newNote by rememberSaveable { mutableStateOf(false) }
-    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    onSearch: () -> Unit, onOpen: (String, String?) -> Unit, onEdit: (String) -> Unit,
+    onCompose: (String) -> Unit, resetSelection: Int = 0) {
     var view by rememberSaveable { mutableStateOf(NoteView.All) }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var noteSearch by rememberSaveable { mutableStateOf(false) }
@@ -89,7 +99,12 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
         }
     }
     val pinned = remember(displayed, view) { displayed.filter { it.notePinned && view != NoteView.Links } }
-    BackHandler((folder != null || noteSearch) && editingId == null && !newNote && mode == null) {
+    val availableViews = remember(notes, byId, view, folder) {
+        val scoped = if (folder == null) notes else notes.filter { noteFolderKey(it.noteFolder) == noteFolderKey(folder.orEmpty()) }
+        NoteView.entries.filter { option -> option == NoteView.All || option == NoteView.Links || option == view ||
+            scoped.any { matchesNoteView(it, option, byId) } }
+    }
+    BackHandler((folder != null || noteSearch) && mode == null) {
         if (noteSearch) { noteSearch = false; noteQuery = "" } else folder = null
     }
     fun editFolder(next: FolderDialog) {
@@ -99,12 +114,15 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
     }
     Column(Modifier.fillMaxSize().testTag("notes-screen")) {
         HubPageHeader(folder ?: "Заметки", Modifier.padding(horizontal = HubDimensions.PagePadding),
-            leading = if (folder != null) ({ HubIcon("back", "Все заметки", { folder = null }) }) else null) {
+            back = if (folder != null) ({ folder = null }) else null, backLabel = "Все заметки") {
             HubIcon(if (noteSearch) "close" else "search", if (noteSearch) "Закрыть поиск заметок" else "Поиск в заметках", {
                 noteSearch = !noteSearch
                 if (!noteSearch) noteQuery = ""
             })
-            HubIcon("add", "Новая заметка", { if (view == NoteView.Links) view = NoteView.All; newNote = true })
+            HubIcon("add", "Новая заметка", {
+                if (view == NoteView.Links) view = NoteView.All
+                onCompose(folder.orEmpty())
+            })
             Box {
                 HubIcon("more", "Действия с заметками", { menu = true })
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
@@ -118,10 +136,10 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
             }
         }
         if (noteSearch) HubSearchField(noteQuery, { noteQuery = it.take(120) }, "Найти заметку",
-            Modifier.padding(horizontal = 12.dp).testTag("notes-query"))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).testTag("notes-categories"),
+            Modifier.padding(horizontal = HubDimensions.PagePadding).testTag("notes-query"))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = HubDimensions.PagePadding).testTag("notes-categories"),
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (option in NoteView.entries) {
+            for (option in availableViews) {
                 val tag = when (option) {
                     NoteView.All -> "notes-text-tab"
                     NoteView.Links -> "notes-links-tab"
@@ -135,7 +153,8 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
         }
         key(view, folder) {
             LazyColumn(Modifier.weight(1f), state = rememberLazyListState(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                contentPadding = PaddingValues(horizontal = HubDimensions.PagePadding, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
                 if (!noteSearch && view == NoteView.All && folder == null && folders.isNotEmpty()) item("folders") {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Папки", style = HubType.Section)
@@ -153,7 +172,7 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
                     else if (view == NoteView.Links) HubScreenState("link", "Пока нет ссылок",
                         detail = "Здесь появятся ссылки MAX и VK без загруженного содержимого.")
                     else if (view == NoteView.All) HubScreenState("edit", "Пока нет заметок",
-                        action = "Создать заметку", onAction = { newNote = true })
+                        action = "Создать заметку", onAction = { onCompose(folder.orEmpty()) })
                     else HubScreenState(view.glyph, "В этой категории пока нет записей")
                 }
                 if (view == NoteView.Links) {
@@ -162,24 +181,17 @@ internal fun RecoveryNotes(entries: List<LibraryEntry>, links: List<LibraryEntry
                     if (pinned.isNotEmpty()) item("pinned") { Text("Закреплённые", style = HubType.Section) }
                     val unpinned = displayed.filterNot { it.notePinned }
                     items(pinned, key = LibraryEntry::id) { entry ->
-                        NoteWorkspaceRow(entry, byId, store, { editingId = entry.id }, onOpen) { failure = it }
+                        NoteWorkspaceRow(entry, byId, store, { onEdit(entry.id) }, onOpen) { failure = it }
                     }
-                    if (unpinned.isNotEmpty() && pinned.isNotEmpty()) item("recent") {
-                        Text("Последние записи", style = HubType.Section)
+                    if (unpinned.isNotEmpty() && view == NoteView.All && noteQuery.isBlank()) item("recent") {
+                        Text("Недавние", style = HubType.Section)
                     }
                     items(unpinned, key = LibraryEntry::id) { entry ->
-                        NoteWorkspaceRow(entry, byId, store, { editingId = entry.id }, onOpen) { failure = it }
+                        NoteWorkspaceRow(entry, byId, store, { onEdit(entry.id) }, onOpen) { failure = it }
                     }
                 }
             }
         }
-    }
-    if (newNote) NewNoteSheet(store, initialFolder = folder.orEmpty(), onOpenMaterial = { onOpen(it, null) }) { newNote = false }
-    notes.firstOrNull { it.id == editingId }?.let { entry ->
-        key(entry.id) { NewNoteSheet(store, entry, onOpenMaterial = { id ->
-            editingId = null
-            onOpen(id, null)
-        }) { editingId = null } }
     }
     mode?.let { action ->
         AlertDialog(onDismissRequest = { mode = null },
@@ -229,7 +241,17 @@ private fun NoteWorkspaceRow(entry: LibraryEntry, byId: Map<String, LibraryEntry
             material.visualAttachments.firstOrNull { it.text("mimeType").startsWith("image/") }
         }
     val title = catalogTitle(entry).ifBlank { entry.title.ifBlank { "Заметка" } }
-    val snippet = entry.note.ifBlank { entry.readerBody }.take(300).takeUnless { it.trim() == title }.orEmpty()
+    val body = entry.note.ifBlank { entry.readerBody }
+    val snippet = remember(body, title, entry.json.optBoolean(NoteMarkdownKey)) {
+        val text = if (entry.json.optBoolean(NoteMarkdownKey)) {
+            val heading = Regex("^#{1,3} ")
+            body.lineSequence().map { line ->
+                line.trim().removePrefix("- [ ] ").removePrefix("- [x] ").removePrefix("- [X] ")
+                    .removePrefix("- ").replaceFirst(heading, "").trim()
+            }.firstOrNull { it.isNotEmpty() && it != title }.orEmpty()
+        } else body.takeUnless { it.trim() == title }.orEmpty()
+        text.take(300)
+    }
     val count = entry.attachments.size + entry.noteMaterialIds.size
     val metadata = listOfNotNull(entry.noteFolder.takeIf(String::isNotBlank), count.takeIf { it > 0 }?.let { "Вложения: $it" },
         entry.noteModified.takeIf { it > 0 }?.let {
@@ -296,19 +318,25 @@ private fun SavedLinkRow(entry: LibraryEntry, onOpen: () -> Unit) {
 }
 
 @Composable
-internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, initialFolder: String = "",
+internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initialFolder: String = "",
+    fullscreen: Boolean, onExpand: (() -> Unit)? = null,
     onOpenMaterial: ((String) -> Unit)? = null, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authored = entry == null || entry.authoredNote
     val library by store.entries.collectAsState()
+    val latestAiNote = entry?.id?.let { id -> library.firstOrNull { it.id == id } ?: entry }?.takeIf(LibraryEntry::isAiResultNote)
+    val noteVersions = remember(latestAiNote) { latestAiNote?.aiNoteVersions().orEmpty() }
+    var showVersions by rememberSaveable { mutableStateOf(false) }
+    var confirmClearVersions by rememberSaveable { mutableStateOf(false) }
     val knownFolders by store.noteFolders.collectAsState()
     val editsBody = authored || entry?.json?.text("recoveryPartKind") in setOf("Текст", "Скан")
     val bodyLimit = if (entry != null && editsBody) 200_000 else 32_000
     val storage = remember(store, entry?.id) { NoteDraftStorage(context.applicationContext, store.projectId, entry?.id) }
     var title by rememberSaveable { mutableStateOf(entry?.title.orEmpty()) }
     var bodyValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(if (editsBody) entry?.readerBody.orEmpty() else entry?.note.orEmpty()))
+        mutableStateOf(TextFieldValue(formattedNoteText(if (editsBody) entry?.readerBody.orEmpty() else entry?.note.orEmpty(),
+            entry?.json?.text(NoteFormattingKey).orEmpty())))
     }
     val body = bodyValue.text
     var folder by rememberSaveable { mutableStateOf(entry?.noteFolder ?: initialFolder) }
@@ -326,14 +354,37 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
     var search by rememberSaveable { mutableStateOf("") }
     var properties by rememberSaveable { mutableStateOf(false) }
     var preview by rememberSaveable { mutableStateOf(false) }
+    var actions by remember { mutableStateOf(false) }
+    var attachmentsMenu by remember { mutableStateOf(false) }
+    var formatting by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var corrections by remember { mutableStateOf<AnnotatedString?>(null) }
+    var beforeCorrections by remember { mutableStateOf<TextFieldValue?>(null) }
+    var correctionOptions by rememberSaveable { mutableStateOf(false) }
+    var correctGrammar by rememberSaveable { mutableStateOf(true) }
+    var correctPunctuation by rememberSaveable { mutableStateOf(true) }
+    var correctSpacing by rememberSaveable { mutableStateOf(true) }
+    var correctCase by rememberSaveable { mutableStateOf(true) }
+    val propertiesPosition = remember { BringIntoViewRequester() }
+    LaunchedEffect(properties, chooser) {
+        if (properties && !chooser) {
+            withFrameNanos { }
+            propertiesPosition.bringIntoView()
+        }
+    }
     val draftRoot = storage.mediaRoot
     val initial = remember(entry?.id, initialFolder) {
         NoteEditorDraft(entry?.title.orEmpty(), if (editsBody) entry?.readerBody.orEmpty() else entry?.note.orEmpty(),
             entry?.noteFolder ?: initialFolder, entry?.notePinned ?: false, startingKind,
             entry?.json?.optBoolean(NoteMarkdownKey) ?: false,
-            entry?.attachments.orEmpty().map(JSONObject::toString), entry?.noteMaterialIds.orEmpty())
+            entry?.attachments.orEmpty().map(JSONObject::toString), entry?.noteMaterialIds.orEmpty(),
+            formatting = entry?.json?.text(NoteFormattingKey).orEmpty(),
+            baseAiTextFingerprint = entry?.takeIf(LibraryEntry::isAiResultNote)?.aiNoteText()?.fingerprint())
     }
-    val draft = NoteEditorDraft(title, body, folder, pinned, kind, markdown, files.toList(), materialIds.toList(), baseMaterialIds, initial.folder, initial.pinned)
+    var baseAiTextFingerprint by rememberSaveable { mutableStateOf(initial.baseAiTextFingerprint) }
+    val richFormatting = remember(bodyValue.annotatedString) { noteFormatting(bodyValue.annotatedString) }
+    val draft = NoteEditorDraft(title, body, folder, pinned, kind, markdown, files.toList(), materialIds.toList(),
+        baseMaterialIds, initial.folder, initial.pinned, richFormatting, baseAiTextFingerprint)
     val linkedMaterials = remember(library, materialIds) {
         val byId = library.associateBy(LibraryEntry::id)
         materialIds.mapNotNull(byId::get)
@@ -342,7 +393,7 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
         if (authored) {
             withContext(Dispatchers.IO) { storage.read() }?.let { restored ->
                 title = restored.title
-                bodyValue = TextFieldValue(restored.body)
+                bodyValue = TextFieldValue(formattedNoteText(restored.body, restored.formatting))
                 folder = if (restored.folder == restored.baseFolder) initial.folder else restored.folder
                 pinned = if (restored.pinned == restored.basePinned) initial.pinned else restored.pinned
                 kind = restored.kind
@@ -350,6 +401,7 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
                 files = ArrayList(restored.attachments)
                 materialIds = ArrayList(restored.materialsAgainst(initial.materialIds))
                 baseMaterialIds = initial.materialIds
+                baseAiTextFingerprint = restored.baseAiTextFingerprint ?: baseAiTextFingerprint
             }
             ready = true
         }
@@ -364,7 +416,7 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
             catch (_: Exception) { error = "Не удалось обновить черновик" }
         }
     }
-    fun close() {
+    fun leave(after: () -> Unit) {
         if (busy || !ready) return
         if (chooser) { chooser = false; return }
         busy = true
@@ -373,15 +425,53 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
                 if (authored) withContext(Dispatchers.IO) {
                     if (draft == initial) storage.complete() else storage.write(draft)
                 }
-                onClose()
+                after()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "Не удалось сохранить черновик" }
             finally { busy = false }
         }
     }
+    fun close() = leave(onClose)
     fun changeBody(next: String) {
         val bounded = next.take(bodyLimit)
-        bodyValue = TextFieldValue(bounded, TextRange(bounded.length))
+        bodyValue = retainNoteFormatting(bodyValue, TextFieldValue(bounded, TextRange(bounded.length)))
+    }
+    fun pasteFormatted() {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val clip = runCatching { clipboard?.primaryClip }.getOrNull()
+        busy = true
+        scope.launch {
+            try {
+                val pasted = withContext(Dispatchers.Default) { clipboardNoteText(clip) }
+                require(pasted != null && pasted.isNotEmpty()) { "В буфере обмена нет текста" }
+                val next = bodyValue.insertNoteText(pasted)
+                require(next.text.length <= bodyLimit) { "Вставка превышает предел заметки" }
+                require(noteFormatting(next.annotatedString).length <= 192_000) { "В заметке слишком много форматирования" }
+                preview = false
+                error = null
+                beforeCorrections = null
+                bodyValue = next
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "Не удалось вставить текст" }
+            finally { busy = false }
+        }
+    }
+    fun checkText(options: ProofreadingOptions) {
+        val source = bodyValue.annotatedString
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    reviseNoteFormatting(source, OcrProofreader.load(context), options)
+                }
+                if (result.text == source.text) error = "Правки не найдены"
+                else if (result.length > bodyLimit) error = "Исправленный текст слишком длинный"
+                else corrections = result
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = "Не удалось проверить текст" }
+            finally { busy = false }
+        }
     }
     val exportText = remember(title, body) { listOf(title.takeIf(String::isNotBlank)?.let { "# $it" }, body)
         .filterNotNull().filter(String::isNotBlank).joinToString("\n\n") }
@@ -423,10 +513,72 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
             }
         }
     }
-    RecoverySheet(onDismiss = ::close, busy = busy, nestedPage = chooser) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = HubDimensions.PagePadding)) {
-            RecoverySheetHeader(if (chooser) "Прикрепить материал" else if (entry == null) "Новая заметка" else "Редактирование заметки",
-                if (chooser) "Назад к заметке" else "Закрыть заметку", ::close, busy || !ready)
+    val content: @Composable () -> Unit = {
+        Column(Modifier.then(if (fullscreen) Modifier.fillMaxSize().testTag("note-editor-screen") else Modifier.fillMaxWidth())
+            .navigationBarsPadding().imePadding().padding(horizontal = HubDimensions.PagePadding)) {
+            val screenTitle = if (chooser) "Прикрепить материал" else if (entry == null) "Новая заметка" else "Заметка"
+            if (fullscreen) {
+                HubPageHeader(screenTitle, leading = {
+                    HubIcon("back", if (chooser) "Назад к заметке" else "Закрыть заметку", ::close, enabled = ready && !busy)
+                }, supporting = folder.takeIf { authored && it.isNotBlank() && !chooser }) {
+                    if (ready && !chooser) Box {
+                        HubIcon("more", "Действия редактора", { actions = true }, enabled = !busy)
+                        DropdownMenu(actions, onDismissRequest = { actions = false }) {
+                            if (noteVersions.isNotEmpty()) DropdownMenuItem(text = { Text("История версий") }, onClick = {
+                                actions = false
+                                showVersions = true
+                            })
+                            DropdownMenuItem(text = { Text("Вставить с форматированием") }, onClick = {
+                                actions = false
+                                pasteFormatted()
+                            })
+                            DropdownMenuItem(text = { Text("Автоматическая правка") }, enabled = body.isNotBlank(), onClick = {
+                                actions = false
+                                correctionOptions = true
+                            })
+                            if (beforeCorrections != null) DropdownMenuItem(text = { Text("Отменить автоматическую правку") }, onClick = {
+                                actions = false
+                                beforeCorrections?.let { bodyValue = it }
+                                beforeCorrections = null
+                            })
+                            if (body.isNotBlank()) DropdownMenuItem(text = { Text("Копировать текст") }, onClick = {
+                                actions = false
+                                runCatching { checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                                    .setPrimaryClip(ClipData.newPlainText("Заметка", body)) }
+                                    .onFailure { error = "Не удалось скопировать текст" }
+                            })
+                            if (exportText.isNotBlank()) {
+                                DropdownMenuItem(text = { Text("Поделиться текстом") }, onClick = {
+                                    actions = false
+                                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, exportText)
+                                    runCatching { context.startActivity(Intent.createChooser(send, "Поделиться заметкой")) }
+                                        .onFailure { error = "Не удалось открыть меню «Поделиться»" }
+                                })
+                                if (authored) DropdownMenuItem(text = { Text("Экспорт текста") }, onClick = {
+                                    actions = false
+                                    runCatching { export.launch("knowledge-hub-note.md") }
+                                        .onFailure { error = "Не удалось открыть экспорт" }
+                                })
+                            }
+                            if (authored) DropdownMenuItem(text = { Text("Папка и категория") }, onClick = {
+                                actions = false
+                                properties = !properties
+                            })
+                            if (authored) DropdownMenuItem(
+                                text = { Text(if (markdown) "Обычный текст" else "Включить Markdown") },
+                                onClick = {
+                                    actions = false
+                                    markdown = !markdown
+                                    preview = false
+                                })
+                            if (authored && entry != null) DropdownMenuItem(text = { Text("В корзину", color = HubPalette.Danger) }, onClick = {
+                                actions = false
+                                confirmDelete = true
+                            })
+                        }
+                    }
+                }
+            } else RecoverySheetHeader(screenTitle, "Закрыть заметку", ::close, busy || !ready)
             if (!ready) {
                 Text("Открываем черновик", Modifier.padding(vertical = 12.dp), style = HubType.Metadata)
                 return@Column
@@ -437,7 +589,7 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
                     .filter { !it.savedInNotes && !it.collectionOnly && it.catalogProjectReason() == null }
                     .filter { search.isBlank() || it.title.contains(search.trim(), true) || it.url.contains(search.trim(), true) }
                     .toList() }
-                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 360.dp),
+                LazyColumn(Modifier.weight(1f, fill = fullscreen),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (options.isEmpty()) item { Text("Материалы не найдены", Modifier.padding(8.dp), style = HubType.Body) }
                     items(options, key = LibraryEntry::id) { material ->
@@ -455,61 +607,60 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
                 HubPrimaryButton("Готово", { chooser = false; error = null }, Modifier.padding(vertical = 8.dp))
                 return@Column
             }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            Column(Modifier.weight(1f, fill = fullscreen).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
-                OutlinedTextField(title, { title = it.take(140) }, Modifier.fillMaxWidth(), label = { Text("Название") },
+                if (fullscreen) BasicTextField(title, { title = it.take(140) },
+                    Modifier.fillMaxWidth().semantics { contentDescription = "Название" },
+                    textStyle = HubType.ReaderTitle.copy(color = HubPalette.Ink), cursorBrush = SolidColor(HubPalette.Accent),
+                    maxLines = 3, enabled = !busy, decorationBox = { field ->
+                        Box(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget), contentAlignment = Alignment.CenterStart) {
+                            if (title.isEmpty()) Text("Название", style = HubType.ReaderTitle, color = HubPalette.Muted)
+                            field()
+                        }
+                    })
+                else OutlinedTextField(title, { title = it.take(140) }, Modifier.fillMaxWidth(), label = { Text("Название") },
                     singleLine = true, enabled = !busy)
-                if (preview && markdown) NoteMarkdownPreview(body, enabled = !busy, onChange = ::changeBody)
+                if (fullscreen && preview && markdown) {
+                    NoteMarkdownPreview(bodyValue.annotatedString, enabled = !busy, onChange = ::changeBody)
+                } else if (fullscreen && preview && richFormatting.isNotBlank()) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(notePreview(bodyValue.annotatedString), style = HubType.Body, color = HubPalette.Ink)
+                    }
+                } else if (fullscreen) BasicTextField(bodyValue, {
+                    if (it.text.length <= bodyLimit) {
+                        if (it.text != body) beforeCorrections = null
+                        bodyValue = retainNoteFormatting(bodyValue, it)
+                    }
+                },
+                    Modifier.fillMaxWidth().testTag("notes-body-field").semantics { contentDescription = "Текст заметки" },
+                    textStyle = HubType.Body.copy(color = HubPalette.Ink), cursorBrush = SolidColor(HubPalette.Accent),
+                    minLines = 5, enabled = !busy, decorationBox = { field ->
+                        Box { if (body.isEmpty()) Text("Текст заметки", style = HubType.Body, color = HubPalette.Muted); field() }
+                    })
                 else OutlinedTextField(bodyValue, { next ->
-                    if (next.text.length <= bodyLimit) bodyValue = next
+                    if (next.text.length <= bodyLimit) bodyValue = retainNoteFormatting(bodyValue, next)
                 }, Modifier.fillMaxWidth().testTag("notes-body-field"), label = { Text("Текст заметки") },
-                    minLines = 3, maxLines = 8, enabled = !busy)
-                if (authored && markdown && !preview) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for ((label, prefix) in listOf("Заголовок" to "## ", "Список" to "- ", "Чек-лист" to "- [ ] ")) {
-                        TextButton(enabled = !busy, onClick = {
-                            val (next, offset) = insertNotePrefix(body, bodyValue.selection.start, prefix)
-                            if (next.length <= bodyLimit) bodyValue = TextFieldValue(next, TextRange(offset))
-                        }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text(label) }
+                    minLines = 2, maxLines = 5, enabled = !busy)
+                if (!fullscreen) TextButton(onClick = ::pasteFormatted, enabled = !busy) { Text("Вставить с форматированием") }
+                if (fullscreen && authored && properties) {
+                    Text("Папка и категория", Modifier.bringIntoViewRequester(propertiesPosition), style = HubType.CardTitle)
+                    OutlinedTextField(folder, { folder = it.take(80) }, Modifier.fillMaxWidth().testTag("note-folder-field"),
+                        label = { Text("Папка") }, singleLine = true, enabled = !busy)
+                    if (knownFolders.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        rowItems(knownFolders, key = ::noteFolderKey) { name ->
+                            CompactChip(name, noteFolderKey(name) == noteFolderKey(folder)) { folder = name }
+                        }
                     }
-                }
-                MaterialNoteActions(body, ::changeBody, enabled = !busy)
-                if (authored) {
-                    TextButton(onClick = { properties = !properties }, enabled = !busy) { Text("Папка и оформление") }
-                    if (properties) {
-                        OutlinedTextField(folder, { folder = it.take(80) }, Modifier.fillMaxWidth().testTag("note-folder-field"),
-                            label = { Text("Папка") }, singleLine = true, enabled = !busy)
-                        if (knownFolders.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            rowItems(knownFolders, key = ::noteFolderKey) { name ->
-                                CompactChip(name, noteFolderKey(name) == noteFolderKey(folder)) { folder = name }
-                            }
-                        }
-                        HubSelectionRow("Закрепить запись", pinned, { pinned = !pinned }, multiple = true, enabled = !busy)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(enabled = !busy, onClick = { markdown = !markdown; preview = false }) {
-                                Text(if (markdown) "Обычный текст" else "Форматировать")
-                            }
-                            if (markdown) TextButton(enabled = !busy, onClick = { preview = !preview }) {
-                                Text(if (preview) "Редактировать текст" else "Предпросмотр")
-                            }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            rowItems(listOf(NoteView.Documents, NoteView.Scans, NoteView.Instructions)) { option ->
-                                CompactChip(option.label, kind == option.name, option.glyph) {
-                                    kind = option.name.takeUnless { it == kind }
-                                }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        rowItems(listOf(NoteView.Documents, NoteView.Scans, NoteView.Instructions)) { option ->
+                            CompactChip(option.label, kind == option.name, option.glyph) {
+                                kind = option.name.takeUnless { it == kind }
                             }
                         }
                     }
-                    if (exportText.isNotBlank()) TextButton(enabled = !busy, onClick = {
-                        runCatching { export.launch("knowledge-hub-note.md") }.onFailure { error = "Не удалось открыть экспорт" }
-                    }) { Text("Экспорт текста") }
-                    TextButton(enabled = !busy, onClick = {
-                        search = ""
-                        chooser = true
-                    }) { Text("Прикрепить материал библиотеки") }
                 }
-                if (materialIds.isNotEmpty()) {
-                    Text("Прикреплённые материалы", style = HubType.CardTitle)
+                if (fullscreen && (materialIds.isNotEmpty() || authored && files.isNotEmpty())) {
+                    Text("Вложения · ${materialIds.size + if (authored) files.size else 0}", style = HubType.CardTitle)
                     for (material in linkedMaterials) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) {
@@ -527,11 +678,7 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
                     }
                     if (linkedMaterials.size < materialIds.size) Text("Некоторые материалы недоступны", style = HubType.Metadata)
                 }
-                if (authored) TextButton({
-                    runCatching { pick.launch(arrayOf("image/*", "video/*", "application/pdf")) }
-                        .onFailure { error = "Не удалось открыть выбор файлов" }
-                }, enabled = !busy, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text("Добавить файлы") }
-                if (authored) files.forEachIndexed { index, payload ->
+                if (fullscreen && authored) files.forEachIndexed { index, payload ->
                     val asset = remember(payload) { JSONObject(payload) }
                     val mime = asset.text("mimeType")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -550,6 +697,52 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
                 }
             }
             error?.let { Text(it, color = HubPalette.Danger, style = HubType.Metadata) }
+            val attachmentCount = files.size + materialIds.size
+            if (fullscreen && authored) {
+                HorizontalDivider(color = HubPalette.Border)
+                if (formatting && !preview) FlowRow(Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((label, prefix) in listOf("Заголовок" to "## ", "Список" to "- ", "Чек-лист" to "- [ ] ")) {
+                        TextButton(enabled = !busy, onClick = {
+                            val (next, offset) = insertNotePrefix(body, bodyValue.selection.start, prefix)
+                            if (next.length <= bodyLimit) {
+                                markdown = true
+                                bodyValue = retainNoteFormatting(bodyValue, TextFieldValue(next, TextRange(offset)))
+                                beforeCorrections = null
+                            }
+                        }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text(label) }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        HubIcon("attach", "Добавить вложение", { attachmentsMenu = true }, enabled = !busy)
+                        DropdownMenu(attachmentsMenu, onDismissRequest = { attachmentsMenu = false }) {
+                            DropdownMenuItem(text = { Text("Файлы с устройства") }, onClick = {
+                                attachmentsMenu = false
+                                runCatching { pick.launch(arrayOf("image/*", "video/*", "application/pdf")) }
+                                    .onFailure { error = "Не удалось открыть выбор файлов" }
+                            })
+                            DropdownMenuItem(text = { Text("Материал из библиотеки") }, onClick = {
+                                attachmentsMenu = false
+                                search = ""
+                                chooser = true
+                            })
+                        }
+                    }
+                    HubIcon("article", "Форматирование", { formatting = !formatting; preview = false }, enabled = !busy,
+                        selected = formatting)
+                    if (markdown || richFormatting.isNotBlank()) HubIcon(if (preview) "edit" else "document",
+                        if (preview) "Редактировать текст" else "Предпросмотр", { preview = !preview }, enabled = !busy,
+                        selected = preview)
+                    Spacer(Modifier.weight(1f))
+                    HubIcon("pin", if (pinned) "Открепить заметку" else "Закрепить заметку",
+                        { pinned = !pinned }, enabled = !busy, selected = pinned)
+                }
+            }
+            if (!fullscreen && onExpand != null) TextButton(onClick = { leave(onExpand) }, enabled = !busy,
+                modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                Text(if (attachmentCount == 0) "Открыть редактор" else "Вложения · $attachmentCount · Открыть редактор")
+            }
             HubPrimaryButton("Сохранить заметку", enabled = body.isNotBlank() || title.isNotBlank() || files.isNotEmpty() || materialIds.isNotEmpty(),
                 busy = busy, modifier = Modifier.padding(vertical = 8.dp), onClick = {
                     if (!busy) {
@@ -576,31 +769,51 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
                                         }
                                     }
                                     val attachments = JSONArray(assets)
-                                    fun organize(record: JSONObject, current: LibraryEntry? = null) {
+                                    fun organize(record: JSONObject, current: LibraryEntry? = null, updateMarkdown: Boolean = true) {
                                         val latestFolder = if (current != null && folder == initial.folder) current.noteFolder else folder
                                         val latestPin = if (current != null && pinned == initial.pinned) current.notePinned else pinned
                                         record.applyNoteOrganization(latestFolder, latestPin, NoteView.entries.firstOrNull { it.name == kind })
-                                        if (markdown) record.put(NoteMarkdownKey, true) else record.remove(NoteMarkdownKey)
+                                        if (updateMarkdown) {
+                                            if (markdown) record.put(NoteMarkdownKey, true) else record.remove(NoteMarkdownKey)
+                                        }
                                         if (materialIds.isEmpty()) record.remove(NoteMaterialsKey) else record.putNoteMaterials(materialIds)
                                     }
                                     if (entry == null) store.saveSharedContent(body.ifBlank { title },
                                         attachments, importEdits = ImportEdits(title = title), saveInNotes = true,
-                                        configureNote = { organize(it) })
+                                        configureNote = {
+                                            organize(it)
+                                            if (body.isNotBlank()) it.put("originalText", body)
+                                            if (richFormatting.isNotBlank()) it.put(NoteFormattingKey, richFormatting)
+                                        })
                                     else store.edit(entry.id, requirePresent = true) { record ->
+                                        val latest = LibraryEntry(record)
+                                        var updateAiText = true
+                                        if (latest.isAiResultNote) {
+                                            val workingText = AiNoteText(body, richFormatting, markdown)
+                                            val savedText = latest.aiNoteText()
+                                            updateAiText = workingText.fingerprint() != baseAiTextFingerprint
+                                            check(!updateAiText || workingText == savedText || savedText.fingerprint() == baseAiTextFingerprint) {
+                                                "Текст заметки уже изменён. Ваш черновик сохранён."
+                                            }
+                                            if (updateAiText) record.preserveAiNoteVersion(latest, workingText)
+                                        }
                                         if (authored) {
-                                            val latest = LibraryEntry(record)
                                             val mergedIds = draft.materialsAgainst(latest.noteMaterialIds)
-                                            organize(record, latest)
+                                            organize(record, latest, updateMarkdown = updateAiText)
                                             if (mergedIds.isEmpty()) record.remove(NoteMaterialsKey) else record.putNoteMaterials(mergedIds)
                                         }
                                         if (title.isNotBlank() && title.trim() != entry.title) {
                                             record.put("title", title.trim()).put("recoveryTitleOrigin", "user")
                                         }
                                         if (authored) record.put("attachments", attachments)
+                                        if (updateAiText) {
+                                            if (richFormatting.isBlank()) record.remove(NoteFormattingKey)
+                                            else record.put(NoteFormattingKey, richFormatting)
+                                        }
                                         if (editsBody) {
-                                            if (body.trim() != entry.readerBody) record.put("recoveryReadingText", body.trim())
+                                            if (updateAiText && body != latest.readerBody) record.put("recoveryReadingText", body)
                                                 .put(READER_LITERAL_EDIT_KEY, true)
-                                        } else record.put("note", body.trim().take(32_000))
+                                        } else record.put("note", body)
                                     }
                                 }
                                 if (authored) withContext(Dispatchers.IO) { storage.complete() }
@@ -613,27 +826,157 @@ internal fun NewNoteSheet(store: LibraryStore, entry: LibraryEntry? = null, init
                 })
         }
     }
+    if (fullscreen) {
+        BackHandler(onBack = ::close)
+        content()
+    } else RecoverySheet(onDismiss = ::close, busy = busy) { content() }
+    if (showVersions && latestAiNote != null) AiNoteVersionSheet(noteVersions, AiNoteText(body, richFormatting, markdown),
+        onClose = { showVersions = false }, onClear = {
+            showVersions = false
+            confirmClearVersions = true
+        }, onUse = { version ->
+            bodyValue = TextFieldValue(formattedNoteText(version.body, version.formatting))
+            markdown = version.markdown
+            beforeCorrections = null
+            preview = false
+            showVersions = false
+        })
+    if (confirmClearVersions && latestAiNote != null) AlertDialog(
+        onDismissRequest = { confirmClearVersions = false },
+        title = { Text("Удалить сохранённые версии?") },
+        text = { Text("Будет удалена история версий на устройстве.") },
+        confirmButton = { TextButton(onClick = {
+            confirmClearVersions = false
+            busy = true
+            scope.launch {
+                try { withContext(Dispatchers.IO) { store.clearAiNoteVersions(latestAiNote.id) } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { error = "Не удалось удалить версии" }
+                finally { busy = false }
+            }
+        }) { Text("Удалить версии") } },
+        dismissButton = { TextButton(onClick = { confirmClearVersions = false }) { Text("Отмена") } },
+    )
+    if (correctionOptions) KnowledgeBottomSheet(onDismiss = { correctionOptions = false }, busy = false, page = "note-proofreading-options") {
+        RecoverySheetHeader("Автоматическая правка", "Закрыть настройки правки", { correctionOptions = false })
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+            HubSelectionRow("Орфография и грамматика", correctGrammar, { correctGrammar = !correctGrammar }, multiple = true)
+            HubSelectionRow("Пунктуация", correctPunctuation, { correctPunctuation = !correctPunctuation }, multiple = true)
+            HubSelectionRow("Пробелы", correctSpacing, { correctSpacing = !correctSpacing }, multiple = true)
+            HubSelectionRow("Регистр букв", correctCase, { correctCase = !correctCase }, multiple = true)
+        }
+        val options = ProofreadingOptions(correctGrammar, correctPunctuation, correctSpacing, correctCase)
+        HubPrimaryButton("Проверить текст", {
+            correctionOptions = false
+            checkText(options)
+        }, Modifier.padding(vertical = 8.dp), enabled = options.any)
+    }
+    corrections?.let { revised ->
+        KnowledgeBottomSheet(onDismiss = { corrections = null }, busy = false, page = "note-proofreading") {
+            RecoverySheetHeader("Предлагаемые правки", "Закрыть правки", { corrections = null })
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                Text("Исходный текст", style = HubType.CardTitle)
+                Text(bodyValue.annotatedString, style = HubType.Body, color = HubPalette.Muted)
+                Text("После правки", style = HubType.CardTitle)
+                Text(revised, style = HubType.Body)
+            }
+            HubPrimaryButton("Применить правки", {
+                beforeCorrections = bodyValue
+                bodyValue = TextFieldValue(revised, TextRange(revised.length))
+                corrections = null
+            }, Modifier.padding(vertical = 8.dp))
+        }
+    }
+    if (confirmDelete && authored && entry != null) AlertDialog(
+        onDismissRequest = { if (!busy) confirmDelete = false },
+        title = { Text("Переместить заметку в корзину?") },
+        text = {
+            Text(if (draft == initial) "Заметку можно восстановить из корзины. Связанные материалы останутся в библиотеке."
+                else "Из корзины можно восстановить сохранённую версию. Несохранённые изменения и вложения черновика будут удалены.")
+        },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }, enabled = !busy) { Text("Отмена") } },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            check(store.find(entry.id) != null) { "Заметка больше недоступна" }
+                            store.setDeleted(entry.id, true)
+                            storage.complete()
+                        }
+                        onClose()
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { error = "Не удалось переместить заметку в корзину" }
+                    finally { busy = false; confirmDelete = false }
+                }
+            }) { Text("В корзину", color = HubPalette.Danger) }
+        },
+    )
+}
+
+@Composable
+private fun AiNoteVersionSheet(
+    versions: List<AiNoteVersion>,
+    current: AiNoteText,
+    onClose: () -> Unit,
+    onClear: () -> Unit,
+    onUse: (AiNoteText) -> Unit,
+) {
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val date = remember { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT) }
+    val selected = versions.firstOrNull { it.id == selectedId }
+    KnowledgeBottomSheet(onDismiss = onClose, busy = false, page = "ai-note-versions") {
+        RecoverySheetHeader("История версий", "Закрыть историю версий", onClose)
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+            for ((index, version) in versions.withIndex()) {
+                HubSelectionRow("${date.format(java.util.Date(version.savedAt))} · ${version.text.body.length} симв.",
+                    version.id == selectedId, { selectedId = version.id },
+                    modifier = Modifier.testTag("ai-note-version-$index"))
+            }
+            if (selected != null) {
+                Text("Текущий черновик", style = HubType.CardTitle)
+                Text(formattedNoteText(current.body, current.formatting), style = HubType.Body)
+                HorizontalDivider()
+                Text("Выбранная версия", style = HubType.CardTitle)
+                Text(formattedNoteText(selected.text.body, selected.text.formatting), style = HubType.Body)
+            }
+        }
+        HubPrimaryButton("Восстановить в черновик", { selected?.let { onUse(it.text) } },
+            Modifier.padding(vertical = 8.dp), enabled = selected != null && selected.text != current)
+        if (versions.isNotEmpty()) TextButton(onClick = onClear) { Text("Очистить историю") }
+    }
 }
 
 internal const val MaxNoteLinks = 100
 
 @Composable
-private fun NoteMarkdownPreview(body: String, enabled: Boolean, onChange: (String) -> Unit) {
-    val lines = remember(body) { body.split('\n') }
+private fun NoteMarkdownPreview(body: AnnotatedString, enabled: Boolean, onChange: (String) -> Unit) {
+    val lines = remember(body) {
+        var start = 0
+        body.text.split('\n').map { line ->
+            body.subSequence(start, start + line.length).also { start += line.length + 1 }
+        }
+    }
     Column(Modifier.fillMaxWidth().testTag("note-markdown-preview"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for ((index, line) in lines.take(500).withIndex()) {
+        for ((index, formatted) in lines.take(500).withIndex()) {
+            val line = formatted.text
             val checked = line.startsWith("- [x] ", ignoreCase = true)
             if (checked || line.startsWith("- [ ] ")) {
                 HubSelectionRow(line.drop(6).ifBlank { "Задача" }, checked, onClick = {
-                    val updated = lines.toMutableList()
+                    val updated = lines.map { it.text }.toMutableList()
                     updated[index] = (if (checked) "- [ ] " else "- [x] ") + line.drop(6)
                     onChange(updated.joinToString("\n"))
                 }, multiple = true, enabled = enabled)
                 continue
             }
             val heading = line.startsWith("# ") || line.startsWith("## ") || line.startsWith("### ")
-            val text = if (heading) line.substringAfter(' ') else if (line.startsWith("- ")) "•  " + line.drop(2) else line
-            Text(text, style = if (heading) HubType.Section else HubType.Body)
+            val text = if (heading) formatted.subSequence(line.indexOf(' ') + 1, line.length)
+                else if (line.startsWith("- ")) AnnotatedString("•  ") + formatted.subSequence(2, line.length) else formatted
+            Text(notePreview(text), style = if (heading) HubType.Section else HubType.Body)
         }
         if (lines.size > 500) Text("Показаны первые 500 строк", style = HubType.Metadata)
     }

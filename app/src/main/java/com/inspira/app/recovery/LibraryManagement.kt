@@ -117,7 +117,7 @@ internal fun rememberArchiveWork(projectId: String): ArchiveWork {
 @Composable
 internal fun LibraryBackupScreen(
     project: LibraryProject, operation: ArchiveOperation?, busy: Boolean,
-    onBack: () -> Unit, onExport: () -> Unit, onImport: () -> Unit,
+    onBack: () -> Unit, onExport: () -> Unit, onImport: () -> Unit, onRestoreVersion: (Uri) -> Unit,
 ) {
     LibraryManagementScreen(LibraryManagement.Backup.title, onBack) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
@@ -136,6 +136,7 @@ internal fun LibraryBackupScreen(
                 style = HubType.Body, color = HubPalette.Muted)
             Text("До 2 ГиБ распакованных данных. Архивы больше 512 МиБ требуют эту или более новую сборку.",
                 style = HubType.Metadata, color = HubPalette.Muted)
+            ManagedBackupPanel(project, busy, onRestoreVersion)
         }
     }
 }

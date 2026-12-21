@@ -78,10 +78,11 @@ internal data class TagSuggestionSources(
     val recent: List<String> = emptyList(),
     val hashtags: List<String> = emptyList(),
     val legacy: List<String> = emptyList(),
+    val contextual: List<String> = emptyList(),
 )
 
 internal enum class TagSuggestionOrigin(val title: String) {
-    Ai("Рекомендации AI"), Local("Локальные рекомендации"), Legacy("Ранее добавленные"),
+    Contextual("По теме и подразделу"), Ai("Рекомендации AI"), Local("Локальные рекомендации"), Legacy("Ранее добавленные"),
     Recent("Недавние теги"), Catalog("Каталог тегов"),
 }
 
@@ -93,10 +94,12 @@ internal fun tagSuggestionGroups(
     sources: TagSuggestionSources,
     aliases: TagAliases,
     query: String,
+    displayedHashtags: List<String> = emptyList(),
 ): List<TagSuggestionGroup> {
     val seen = selected.mapTo(hashSetOf(), aliases::pickerIdentity)
     val matches = tagKey(query)
     val userTags = alphabeticalTags(aliases.display(catalog))
+    displayedHashtags.mapTo(seen) { aliases.pickerIdentity(matchingHashtagTag(it, userTags, aliases) ?: it) }
     val userTagsByKey = userTags.associateBy(aliases::pickerIdentity)
     val recommendations = listOf(
         TagSuggestionOrigin.Ai to sources.ai,
@@ -110,6 +113,7 @@ internal fun tagSuggestionGroups(
         .take(RelevantTagLimit)
         .groupBy({ it.first }, { it.second })
     return listOf(
+        TagSuggestionOrigin.Contextual to sources.contextual,
         TagSuggestionOrigin.Ai to recommendations[TagSuggestionOrigin.Ai].orEmpty(),
         TagSuggestionOrigin.Local to recommendations[TagSuggestionOrigin.Local].orEmpty(),
         TagSuggestionOrigin.Legacy to sources.legacy,
@@ -237,6 +241,7 @@ internal fun TagPicker(
     sources: TagSuggestionSources = TagSuggestionSources(),
     dismissedHashtags: Set<String> = emptySet(),
     onDismissHashtag: ((String) -> Unit)? = null,
+    captureMode: Boolean = false,
 ) {
     var catalogOpen by rememberSaveable { mutableStateOf(false) }
     var hashtagLimit by rememberSaveable { mutableIntStateOf(TagSuggestionsPage) }
@@ -250,15 +255,19 @@ internal fun TagPicker(
     val query = input.substringAfterLast(',')
     var limit by rememberSaveable(query) { mutableIntStateOf(TagSuggestionsPage) }
     val catalog = remember(suggestions, aliases) { aliases.display(suggestions) }
-    val groups = remember(tags, suggestions, sources, aliases, query, mappingHashtag) {
-        if (mappingHashtag == null) tagSuggestionGroups(tags, suggestions, sources, aliases, query)
-        else tagSuggestionGroups(emptyList(), suggestions, TagSuggestionSources(), aliases, query)
-    }
     val displaySelected = remember(tags, aliases) { tags.distinctBy(aliases::pickerIdentity) }
     val selectedKeys = remember(displaySelected, aliases) { displaySelected.mapTo(hashSetOf(), aliases::pickerIdentity) }
     val hashtags = visibleSourceHashtags(sources.hashtags, query).filter { hashtag ->
         val identity = aliases.pickerIdentity(matchingHashtagTag(hashtag, catalog, aliases) ?: hashtag)
         tagKey(hashtag) !in dismissedHashtags && tagKey(hashtag) !in localDismissedHashtags && identity !in selectedKeys
+    }.let { visible ->
+        if (captureMode) visible.distinctBy { aliases.pickerIdentity(matchingHashtagTag(it, catalog, aliases) ?: it) }
+        else visible
+    }
+    val groups = remember(tags, suggestions, sources, aliases, query, mappingHashtag, captureMode, hashtags, hashtagLimit) {
+        if (mappingHashtag == null) tagSuggestionGroups(tags, suggestions, sources, aliases, query,
+            hashtags.take(hashtagLimit).takeIf { captureMode }.orEmpty())
+        else tagSuggestionGroups(emptyList(), suggestions, TagSuggestionSources(), aliases, query)
     }
     val invalidInput = input != editingTag && !tagInputCanSave(input)
     val validInput = input.isNotBlank() && !invalidInput
@@ -324,8 +333,10 @@ internal fun TagPicker(
             if (typedTags(input).isEmpty()) "Введите название тега" else "До $MaxTagLength символов в теге",
             style = HubType.Metadata, color = HubPalette.Danger,
         )
-        Text("Выбрано · ${displaySelected.size}",
-            style = HubType.CardTitle, modifier = Modifier.testTag("tag-selected-group").semantics { heading() })
+        if (!captureMode || displaySelected.isNotEmpty()) {
+            Text(if (captureMode) "Будут сохранены · ${displaySelected.size}" else "Выбрано · ${displaySelected.size}",
+                style = HubType.CardTitle, modifier = Modifier.testTag("tag-selected-group").semantics { heading() })
+        }
         SelectedTagChips(displaySelected, ::remove, enabled = enabled, onRename = { tag ->
             resetInput(); setEdit(tag); onInput(tag); focus.requestFocus()
         })
@@ -365,6 +376,10 @@ internal fun TagPicker(
         }
         if (mappingHashtag != null && groups.none { it.origin == TagSuggestionOrigin.Catalog }) {
             Text("Подходящие теги не найдены", style = HubType.Metadata, color = HubPalette.Muted)
+        } else if (captureMode && hashtags.isEmpty() && !editingCandidate && mappingHashtag == null &&
+            groups.none { it.origin != TagSuggestionOrigin.Catalog || catalogOpen || query.isNotBlank() }) {
+            Text(if (query.isBlank()) "Нет рекомендаций" else "Подходящие теги не найдены",
+                style = HubType.Metadata, color = HubPalette.Muted)
         }
         if (catalog.isNotEmpty() && query.isBlank() && mappingHashtag == null && !editingCandidate) {
             TextButton(onClick = { catalogOpen = !catalogOpen; limit = TagSuggestionsPage }, enabled = enabled) {

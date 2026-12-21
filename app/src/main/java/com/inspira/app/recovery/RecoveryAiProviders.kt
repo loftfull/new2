@@ -42,6 +42,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private const val AiResponseLimit = 512L * 1024L
+private const val AiModelCatalogResponseLimit = 4L * 1024L * 1024L
 internal const val AiQuestionLimit = 4_000
 internal const val AiSourceLimit = 12_000
 private const val AiHistoryLimit = 12_000
@@ -123,7 +124,7 @@ internal data class RecoveryAiConfig(
     }
 }
 
-private val AiModelId = Regex("[A-Za-z0-9_.:/-]{1,160}")
+private val AiModelId = Regex("[A-Za-z0-9_.:/~-]{1,160}")
 
 internal fun customAiEndpoint(input: String): HttpUrl? {
     val value = input.trim()
@@ -155,6 +156,7 @@ internal data class RecoveryAiContext(val title: String, val sourceUrl: String, 
 
 internal data class RecoveryAiTurn(
     val question: String, val answer: String, val source: RecoveryAiContext? = null, val photoTitle: String? = null,
+    val requestedModel: String? = null,
 )
 
 internal const val AiProbeQuestion = "Ответь одним словом OK."
@@ -290,6 +292,15 @@ internal class RecoveryAiClient(context: Context) {
     private data class Access(val fingerprint: String, val token: String, val expiresAt: Long)
     @Volatile private var lastAccess: Access? = null
 
+    suspend fun openRouterFreeCatalog(): OpenRouterCatalog {
+        val request = Request.Builder().url("https://openrouter.ai/api/v1/models")
+            .header("Accept", "application/json").build()
+        val response = standardClient.json(request, AiModelCatalogResponseLimit)
+        return withContext(Dispatchers.Default) {
+            OpenRouterCatalog(parseOpenRouterFreeModels(response), System.currentTimeMillis())
+        }
+    }
+
     suspend fun send(config: RecoveryAiConfig, credential: String, payload: JSONObject): String {
         val endpoint = requireNotNull(config.endpoint)
         val client = when (config.provider) {
@@ -347,7 +358,7 @@ internal fun RequestBody.singleUse(): RequestBody {
     }
 }
 
-private suspend fun OkHttpClient.json(request: Request): JSONObject = suspendCancellableCoroutine { result ->
+private suspend fun OkHttpClient.json(request: Request, responseLimit: Long = AiResponseLimit): JSONObject = suspendCancellableCoroutine { result ->
     val call = newCall(request)
     result.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {
@@ -366,7 +377,7 @@ private suspend fun OkHttpClient.json(request: Request): JSONObject = suspendCan
                     if (!it.isSuccessful) throw RecoveryAiServiceException(aiChatHttpError(it.code), it.code)
                     val body = it.body ?: throw IOException()
                     val output = ByteArrayOutputStream()
-                    body.byteStream().use { stream -> copyBounded(stream, output, AiResponseLimit) }
+                    body.byteStream().use { stream -> copyBounded(stream, output, responseLimit) }
                     JSONObject(output.toString(Charsets.UTF_8.name()))
                 }
                 result.resume(json)

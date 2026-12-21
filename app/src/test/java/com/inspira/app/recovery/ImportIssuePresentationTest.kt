@@ -90,8 +90,8 @@ class ImportIssuePresentationTest {
             compose.onNodeWithText("ID материала · ${entry.id}").assertIsDisplayed()
             compose.onNodeWithContentDescription("Закрыть окно «Технические сведения»").performClick()
             compose.onNodeWithText(dns).assertDoesNotExist()
-            reader.performScrollToNode(hasText("Повторить"))
-            compose.onNodeWithText("Повторить").performClick()
+            reader.performScrollToNode(hasText("Повторить загрузку"))
+            compose.onNodeWithText("Повторить загрузку").performClick()
             compose.runOnIdle {
                 assertEquals(entry.id, retried)
                 assertEquals(dns, store.find(entry.id)?.error)
