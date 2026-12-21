@@ -59,10 +59,12 @@ internal val LibraryEntry.readerTitle: String
 internal val LibraryEntry.hasReaderBodyOverride: Boolean
     get() = json.has("recoveryReadingText") && json.opt("recoveryReadingText") is String
 
-internal val LibraryEntry.readerBody: String
+internal val LibraryEntry.sourceReaderBody: String
     get() {
-        if (hasReaderBodyOverride) return json.text("recoveryReadingText")
-        val body = web?.text("readableText").orEmpty()
+        if (hasReaderBodyOverride) return json.text("recoveryReadingText").let {
+            if (json.optBoolean(READER_LITERAL_EDIT_KEY)) it else displayText(it)
+        }
+        return web?.text("readableText").orEmpty()
             .ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }
             .ifBlank {
                 val description = web?.text("description").orEmpty()
@@ -74,9 +76,17 @@ internal val LibraryEntry.readerBody: String
                     splitInstagramHeading(original).second.orEmpty()
                 } else ""
             }
+            .ifBlank { json.optJSONObject("recoveryPreviewMetadata")?.let { metadata ->
+                metadata.text("description").ifBlank { metadata.text("readerExcerpt") }
+            }.orEmpty() }
             .ifBlank { sharedCaption }
             .ifBlank { json.text("originalText").takeUnless { it.trim() == url }.orEmpty() }
-        return if (json.optBoolean("recoverySharedContent")) body else body.takeUnless { sameReaderText(it, readerTitle) }.orEmpty()
+    }
+
+internal val LibraryEntry.readerBody: String
+    get() = sourceReaderBody.let { body ->
+        if (hasReaderBodyOverride || json.optBoolean("recoverySharedContent")) body
+        else body.takeUnless { sameReaderText(it, catalogTitle(this)) }.orEmpty()
     }
 
 internal val LibraryEntry.sharedCaption: String
@@ -86,28 +96,26 @@ internal val LibraryEntry.sharedCaption: String
             (linksFromText(value).singleOrNull() == value)
     }.joinToString("\n").trim()
 
-internal val LibraryEntry.readerBlocks: List<JSONObject>
+private val LibraryEntry.originalReaderBlocks: List<JSONObject>
     get() {
         val blocks = web?.optJSONArray("readerBlocks")?.objects().orEmpty()
-        if (hasReaderBodyOverride) {
-            val replacement = readerBody.takeIf(String::isNotEmpty)?.let { body ->
-                JSONObject().put("kind", "PARAGRAPH").put("runs", org.json.JSONArray().put(JSONObject().put("text", body)))
-            }
-            val result = mutableListOf<JSONObject>()
-            var inserted = false
-            for (block in blocks) {
-                if (block.readerBlockText().isNotBlank()) {
-                    if (!inserted) { replacement?.let(result::add); inserted = true }
-                } else result += block
-            }
-            if (!inserted && replacement != null) result.add(0, replacement)
-            return result
-        }
         val firstText = blocks.indexOfFirst { it.readerBlockText().isNotBlank() }
+        val heading = catalogTitle(this)
         return blocks.filterIndexed { index, block ->
             index != firstText || block.text("kind") !in setOf("HEADING", "PARAGRAPH") ||
-                !sameReaderText(block.readerBlockText(), readerTitle)
+                !sameReaderText(block.readerBlockText(), heading)
         }
+    }
+
+internal val LibraryEntry.readerBlocks: List<JSONObject>
+    get() = if (hasReaderBodyOverride) reviseReaderBlocks(originalReaderBlocks, readerBody) else originalReaderBlocks
+
+internal val LibraryEntry.editableReaderText: String
+    get() {
+        if (hasReaderBodyOverride) return readerBody
+        val structured = originalReaderBlocks.map { it.editableBlockText() }.filter(String::isNotBlank)
+        return if (structured.isNotEmpty()) structured.joinToString("\n\n")
+        else readingParagraphs(displayText(readerBody), source == "Instagram").joinToString("\n\n") { it.text }
     }
 
 internal val LibraryEntry.snapshotAttachmentId: String?
@@ -120,13 +128,14 @@ internal val LibraryEntry.snapshotAttachmentId: String?
 internal val LibraryEntry.visualAttachments: List<JSONObject>
     get() {
         val snapshot = snapshotAttachmentId
-        return attachments.filter { it.text("id") != snapshot && !hidesMedia(it) && !it.optBoolean("recoveryReplacementVariant") &&
+        return attachments.filter { it.text("id") != snapshot && !hidesMedia(it) && !isMaxServiceCover(it) && !it.optBoolean("recoveryReplacementVariant") &&
             !(it.text("role") == "EDITED" && json.optJSONObject("recoveryImageReplacements")?.let { map -> map.keys().asSequence().any { key -> map.text(key) == it.text("id") } } == true)
         }.map(::renderAttachment)
     }
 
 internal val LibraryEntry.orderedSocialMedia: List<String>
-    get() = if (telegramLinkHost(runCatching { URI(url).host }.getOrNull()) || xPostId(url) != null) {
+    get() = if (telegramLinkHost(runCatching { URI(url).host }.getOrNull()) || xPostId(url) != null ||
+        vkWallPost(url) != null || maxMessagePath(url) != null) {
         val contentIds = content.mapTo(hashSetOf()) { it.text("id") }
         readerBlocks.asSequence()
         .filter { it.text("kind") in setOf("IMAGE", "VIDEO") }

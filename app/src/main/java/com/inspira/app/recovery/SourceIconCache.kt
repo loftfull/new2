@@ -43,6 +43,12 @@ internal fun sourceIconOriginForKey(key: String, url: String? = null): String? =
     if (url != null) sourceIconOrigin(url) else key.takeIf { it.startsWith("web:") }
         ?.removePrefix("web:")?.let { sourceIconOrigin("https://$it") }
 
+internal fun orbitSourceIconCacheKey(key: String): String = when (key) {
+    "VC" -> "web:vc.ru"
+    "Smart-lab" -> "web:smart-lab.ru"
+    else -> key
+}
+
 internal fun sourceIconOriginDigest(origin: String): String = MessageDigest.getInstance("SHA-256")
     .digest(origin.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
@@ -171,7 +177,7 @@ internal class SourceIconCache(context: Context, private val now: () -> Long = S
     /** Called only by an explicit publication import; failure does not change the imported post. */
     fun cacheForImportedUrl(url: String, declaredIcons: List<String> = emptyList(),
         fetch: ((String) -> SourceIconResponse)? = null): Boolean {
-        if (sourceBrand(catalogSourceKey(url), url) != null) return false
+        if (hasOrbitBrandArtwork(catalogSourceKey(url))) return false
         val origin = sourceIconOrigin(url) ?: return false
         val previous = readMeta(origin)
         val safeDeclared = declaredIcons.filter { sourceIconOrigin(it) == origin }.distinct().take(4)
@@ -254,7 +260,7 @@ internal class SourceIconCache(context: Context, private val now: () -> Long = S
 /** Fair, stable rotation prevents unchanged newest origins from starving older imported sites. */
 internal fun sourceIconBackfillUrls(entries: List<LibraryEntry>, afterDigest: String? = null): List<String> {
     val candidates = entries.asSequence().filterNot { it.collectionOnly }
-        .map { it.url }.filter { sourceBrand(catalogSourceKey(it), it) == null }
+        .map { it.url }.filterNot { hasOrbitBrandArtwork(catalogSourceKey(it)) }
         .mapNotNull { url -> sourceIconOrigin(url)?.let { it to url } }.distinctBy { it.first }
         .sortedBy { it.first }.toList()
     if (candidates.isEmpty()) return emptyList()

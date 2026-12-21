@@ -18,12 +18,12 @@ internal val LibraryEntry.topicSection: String?
     get() = json.optJSONObject(SECTION_FIELD)?.takeIf { it.text("topic") == topic }
         ?.text("name")?.let(::cleanTopicSectionName)?.takeIf(String::isNotBlank)
 
-internal fun applyTopicSection(record: JSONObject, topic: String?, sectionName: String?) {
+internal fun applyTopicSection(record: JSONObject, topic: String?, sectionName: String?, manual: Boolean = true) {
     val name = sectionName?.let(::cleanTopicSectionName)
     if (topic.isNullOrBlank() || topic == "Без темы" || name.isNullOrBlank()) {
         record.remove(SECTION_FIELD)
     } else {
-        record.put("topic", topic).put("recoveryTopicEdited", true)
+        if (manual) record.put("topic", topic).put("recoveryTopicEdited", true)
         record.put(SECTION_FIELD, JSONObject().put("topic", topic).put("name", name))
     }
 }

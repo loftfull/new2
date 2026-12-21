@@ -20,14 +20,22 @@ class AutomaticOrganizationTest {
     private lateinit var store: LibraryStore
     private val reel = "https://www.instagram.com/reel/FollowupExample/"
 
-    @Before fun setUp() { store = LibraryStore(ApplicationProvider.getApplicationContext()) }
-    @After fun tearDown() = store.close()
+    private val context get() = ApplicationProvider.getApplicationContext<android.content.Context>()
+    @Before fun setUp() {
+        store = LibraryStore(context)
+        topicCatalogPreferences(context, store.projectId).edit()
+            .putStringSet("named-topics", setOf("Нейросети", "Кулинария и рецепты", "Наука")).commit()
+    }
+    @After fun tearDown() {
+        topicCatalogPreferences(context, store.projectId).edit().remove("named-topics").commit()
+        store.close()
+    }
 
     @Test fun lateCaptionOrganizesExistingReelAndIsSearchable() {
         val id = store.saveUrl(reel)
         assertEquals(id, store.saveLinks(listOf(reel), sharedText = "Промпты для ChatGPT и DeepSeek #Промпты\n$reel").single())
         assertEquals("Нейросети", store.find(id)?.topic)
-        assertTrue(store.find(id)!!.tags.containsAll(listOf("Instagram", "Reels", "ChatGPT", "DeepSeek", "Промпты")))
+        assertTrue(store.find(id)!!.tags.isEmpty())
         assertEquals(setOf(id), store.search("DeepSeek"))
     }
 
@@ -75,12 +83,70 @@ class AutomaticOrganizationTest {
         assertEquals(short, store.find(shortNote)?.readerBody)
     }
 
-    @Test fun weakRetryDoesNotChangeExistingTopicOrDropTheCaptionTags() = runBlocking {
-        val id = store.saveLinks(listOf(reel), sharedText = "ChatGPT и DeepSeek #Практика\n$reel").single()
+    @Test fun weakRetryDoesNotChangeExistingTopicOrDropTheSourceCaption() = runBlocking {
+        val id = store.saveLinks(listOf(reel), sharedText = "Промпты для ChatGPT и DeepSeek #Практика\n$reel").single()
         applyImportedPage(store, store.find(id)!!,
             "<meta property=\"og:title\" content=\"Новости кино\">".toByteArray(), "text/html", reel) { _, _ -> error("Unexpected file") }
         assertEquals("Нейросети", store.find(id)?.topic)
-        assertTrue("Практика" in store.find(id)!!.tags)
+        assertTrue(store.find(id)!!.tags.isEmpty())
+        assertTrue("#Практика" in store.find(id)!!.sharedCaption)
+    }
+
+    @Test fun instagramIgnoresHashtagsRepeatedTermsAndUnavailableTopics() {
+        val classifier = InstagramTopicEvidence
+        val names = store.instagramTopics()
+        assertNull(classifier.match(listOf("ChatGPT ChatGPT #нейросети #промпты"), emptyList(), names))
+        assertNull(classifier.match(listOf("ChatGPT"), listOf("ChatGPT"), names))
+        assertNull(classifier.match(listOf("Кулинарные рецепты с ингредиентами"), emptyList(), setOf("Наука")))
+        assertNull(classifier.match(listOf("Подборка промптов для ChatGPT"),
+            listOf("Тесто и ингредиенты"), names))
+        assertEquals("Кулинария и рецепты", classifier.match(emptyList(),
+            listOf("Ингредиенты для теста. Разогрейте духовку."), names)?.topic)
+        val rejected = store.saveLinks(listOf(reel), sharedText = "ChatGPT #промпты\n$reel").single()
+        assertEquals("Без темы", store.find(rejected)?.topic)
+    }
+
+    @Test fun weakLegacyTopicIsRemovedOnCompleteImportAndManualSelectionStays() {
+        val legacy = JSONObject().put("sourceUrl", reel).put("topic", "Без темы")
+            .put("webPublication", JSONObject().put("suggestedTopic", "Бизнес"))
+            .put("recoveryAutoTopic", "Нейросети").put("recoveryAutoTopicConfidence", 8)
+        legacy.applyInstagramTopic(null, verifiedContent = false)
+        assertEquals("Бизнес", LibraryEntry(legacy).topic)
+        legacy.applyInstagramTopic(null, verifiedContent = true)
+        assertEquals("Без темы", LibraryEntry(legacy).topic)
+        legacy.put("topic", "Наука").put("recoveryTopicEdited", true)
+        legacy.applyInstagramTopic(InstagramTopicEvidence.Match("Кулинария и рецепты", 9), verifiedContent = true)
+        assertEquals("Наука", LibraryEntry(legacy).topic)
+    }
+
+    @Test fun downloadedVideoIsReadyBeforeVisualClassificationAndUsesVisibleOriginal() = runBlocking {
+        val id = store.saveUrl(reel)
+        val url = "https://scontent.cdninstagram.com/video.mp4"
+        val bytes = "test video used by the import adapter".toByteArray()
+        val temporary = store.mediaRoot.resolve("instagram-topic-temporary").apply { writeBytes(bytes) }
+        val digest = hash(temporary)
+        val original = store.mediaRoot.resolve(digest)
+        check(temporary.renameTo(original))
+        try {
+            val page = ExtractedPage("Политика без контекста", "", JSONArray().put(
+                JSONObject().put("kind", "VIDEO").put("embedOriginUrl", url)), "", null, reel,
+                instagramKind = "VIDEO", instagramExpectedAssets = 1)
+            applyImportedPage(store, store.find(id)!!, byteArrayOf(), "text/html", reel, extracted = page,
+                downloadVideo = {
+                    JSONObject().put("id", "original-video").put("sha256", digest).put("byteSize", original.length())
+                        .put("mimeType", "video/mp4").put("role", "CONTENT").put("originUrl", url).put("durationMs", 8_000)
+                },
+                instagramVisualText = { files ->
+                    assertEquals("READY", store.find(id)?.state)
+                    assertEquals("Без темы", store.find(id)?.topic)
+                    assertEquals(listOf(original), files.map { it.first })
+                    listOf("Ингредиенты для теста. Разогрейте духовку.")
+                },
+            ) { _, _ -> error("Unexpected image") }
+            assertEquals("Кулинария и рецепты", store.find(id)?.topic)
+        } finally {
+            original.delete()
+        }
     }
 
     @Test fun telegramEmbedUsesOnlyRecognizedPublicMessageLinks() {

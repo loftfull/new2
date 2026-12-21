@@ -41,6 +41,9 @@ class MediaBackdropTest {
         assertEquals(Color.White, MediaBackdrop(graphite.top, graphite.bottom).ink)
         assertTrue(graphite.bottom.usesLightMediaInk)
         assertFalse(ViewerBackground.Light.bottom.usesLightMediaInk)
-        assertEquals(listOf("Warm", "Light", "Gray"), ViewerBackground.entries.drop(1).map { it.name })
+        val cinema = ViewerBackground.Cinema
+        assertEquals(Color.White, MediaBackdrop(cinema.top, cinema.bottom).ink)
+        assertEquals(cinema.top, cinema.bottom)
+        assertTrue(cinema.bottom.luminance() < graphite.bottom.luminance())
     }
 }

@@ -10,6 +10,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val AiKeyAlias = "recovery_ai_credentials_v1"
 private const val AiCipher = "AES/GCM/NoPadding"
@@ -24,8 +28,32 @@ internal fun RecoveryAiConfig.credentialBinding(): String? {
 
 internal fun validAiCredential(value: String): Boolean = value.length <= AiCredentialLimit && value.all { it in '!'..'~' }
 
+internal enum class AiConnectionCheckStatus(val label: String) {
+    Verified("Текстовый запрос проверен"), Limited("Лимит запросов"), Unavailable("Временно недоступно"),
+    Authorization("Ошибка авторизации"), Rejected("Проверка отклонена"), Inconclusive("Проверка не завершилась"),
+    AccessDenied("Доступ отклонён"), MissingModel("Модель или адрес недоступны"), PaymentRequired("Требуется оплата");
+
+    companion object {
+        fun forFailure(status: Int?) = when (status) {
+            401 -> Authorization
+            403 -> AccessDenied
+            402 -> PaymentRequired
+            404 -> MissingModel
+            429 -> Limited
+            in 500..599 -> Unavailable
+            null -> Inconclusive
+            else -> Rejected
+        }
+    }
+}
+
+internal data class AiConnectionCheck(val status: AiConnectionCheckStatus, val checkedAt: Long)
+
+private val aiConnectionLock = Any()
+
 /** Metadata and encrypted credentials stay in an app-private preference outside library exports. */
 internal class RecoveryAiSettings(context: Context) {
+    private val catalog = OpenRouterCatalogCache(context)
     private val prefs = context.applicationContext.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE)
 
     fun config(): RecoveryAiConfig {
@@ -46,24 +74,83 @@ internal class RecoveryAiSettings(context: Context) {
             prefs.contains("secret_${config.provider.name}")
     }
 
-    fun save(config: RecoveryAiConfig, replacement: String, clearCredential: Boolean) {
+    fun connectionRevision(): String = prefs.getString("connection_revision", "").orEmpty()
+
+    fun autoOpenRouter(): Boolean = prefs.getBoolean("auto_openrouter_text", false)
+    private fun routePolicyRevision(): String = prefs.getString("route_policy_revision", "").orEmpty()
+
+    fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?): AiModelRoute {
+        val revision = connectionRevision()
+        verifyConnection(config, revision)
+        val policy = routePolicyRevision().takeIf { config.provider == RecoveryAiProvider.OpenRouter && textPayload != null }
+        val auto = policy != null && autoOpenRouter()
+        return planAiModelRoute(config, revision, auto, if (auto) catalog.read() else null,
+            System.currentTimeMillis(), textPayload, policy).also(::verifyRoute)
+    }
+
+    fun verifyConnection(base: RecoveryAiConfig, revision: String) {
+        if (revision != connectionRevision() || base != config()) {
+            throw RecoveryAiServiceException("Настройки AI изменились. Подтвердите запрос заново.")
+        }
+    }
+
+    fun verifyRoute(route: AiModelRoute) {
+        verifyConnection(route.base, route.revision)
+        if (route.policyRevision != null && route.policyRevision != routePolicyRevision()) {
+            throw RecoveryAiServiceException("Автовыбор модели изменился. Подтвердите запрос заново.")
+        }
+        if (route.automatic && !route.matchesCatalog(catalog.read(), System.currentTimeMillis())) {
+            throw RecoveryAiServiceException("Каталог моделей изменился. Подтвердите запрос заново.")
+        }
+    }
+
+    suspend fun credentialForRoute(route: AiModelRoute): String = withContext(Dispatchers.IO) {
+        verifyRoute(route)
+        val access = try { credential(route.base) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { throw RecoveryAiServiceException("Ключ на устройстве недоступен. Сохраните его заново.") }
+        verifyConnection(route.base, route.revision)
+        if (access.isBlank() && route.base.provider != RecoveryAiProvider.Custom) {
+            throw RecoveryAiServiceException("Добавьте ключ в настройках провайдера.")
+        }
+        access
+    }
+
+    fun lastCheck(provider: RecoveryAiProvider): AiConnectionCheck? {
+        val status = prefs.getString("check_status_${provider.name}", null) ?: return null
+        val time = prefs.getLong("check_time_${provider.name}", 0)
+        return AiConnectionCheckStatus.entries.find { it.name == status }?.takeIf { time > 0 }
+            ?.let { AiConnectionCheck(it, time) }
+    }
+
+    fun recordCheck(route: AiModelRoute, status: AiConnectionCheckStatus) = synchronized(aiConnectionLock) {
+        verifyConnection(route.base, route.revision)
+        val name = route.base.provider.name
+        check(prefs.edit().putString("check_status_$name", status.name)
+            .putLong("check_time_$name", System.currentTimeMillis()).commit())
+    }
+
+    fun save(config: RecoveryAiConfig, replacement: String, clearCredential: Boolean, autoText: Boolean? = null) = synchronized(aiConnectionLock) {
         require(config.error == null && validAiCredential(replacement))
         val provider = config.provider
         val binding = requireNotNull(config.credentialBinding())
         val secretName = "secret_${provider.name}"
         val bindingName = "binding_${provider.name}"
         val editor = prefs.edit().putString("active", provider.name).putString("model_${provider.name}", config.model)
+        if (autoText != null && autoText != autoOpenRouter()) {
+            editor.putBoolean("auto_openrouter_text", autoText)
+                .putString("route_policy_revision", java.util.UUID.randomUUID().toString())
+        }
+        if (config != this.config() || clearCredential || replacement.isNotEmpty()) {
+            editor.putString("connection_revision", java.util.UUID.randomUUID().toString())
+        }
+        if (config != this.config(provider) || clearCredential || replacement.isNotEmpty()) {
+            editor.remove("check_status_${provider.name}").remove("check_time_${provider.name}")
+        }
         if (provider == RecoveryAiProvider.Custom) editor.putString("custom_endpoint", config.endpoint.toString())
         when {
-            replacement.isNotEmpty() -> {
-                val cipher = Cipher.getInstance(AiCipher).apply {
-                    init(Cipher.ENCRYPT_MODE, aiKey(create = true))
-                    updateAAD(binding.toByteArray())
-                }
-                check(cipher.iv.size == AiIvSize)
-                val packed = cipher.iv + cipher.doFinal(replacement.toByteArray())
-                editor.putString(secretName, Base64.encodeToString(packed, Base64.NO_WRAP)).putString(bindingName, binding)
-            }
+            replacement.isNotEmpty() ->
+                editor.putString(secretName, sealRecoveryCredential(binding, replacement)).putString(bindingName, binding)
             clearCredential || !hasCredential(config) -> editor.remove(secretName).remove(bindingName)
         }
         check(editor.commit()) { "Не удалось сохранить настройки AI" }
@@ -73,25 +160,38 @@ internal class RecoveryAiSettings(context: Context) {
         if (!hasCredential(config)) return ""
         val binding = requireNotNull(config.credentialBinding())
         val encoded = prefs.getString("secret_${config.provider.name}", null) ?: return ""
-        val packed = ByteBuffer.wrap(Base64.decode(encoded, Base64.DEFAULT))
-        val iv = ByteArray(AiIvSize).also { packed.get(it) }
-        val ciphertext = ByteArray(packed.remaining()).also { packed.get(it) }
-        val cipher = Cipher.getInstance(AiCipher).apply {
-            init(Cipher.DECRYPT_MODE, aiKey(create = false), GCMParameterSpec(AiTagSize, iv))
-            updateAAD(binding.toByteArray())
-        }
-        return cipher.doFinal(ciphertext).decodeToString()
+        return openRecoveryCredential(binding, encoded)
     }
+}
 
-    private fun aiKey(create: Boolean): SecretKey = synchronized(AiKeyAlias) {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(AiKeyAlias, null) as? SecretKey)?.let { return@synchronized it }
-        check(create)
-        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(AiKeyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256).build())
-        }.generateKey()
+internal fun sealRecoveryCredential(binding: String, value: String): String {
+    val cipher = Cipher.getInstance(AiCipher).apply {
+        init(Cipher.ENCRYPT_MODE, recoveryKey(create = true))
+        updateAAD(binding.toByteArray())
     }
+    check(cipher.iv.size == AiIvSize)
+    return Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()), Base64.NO_WRAP)
+}
+
+internal fun openRecoveryCredential(binding: String, encoded: String): String {
+    val packed = ByteBuffer.wrap(Base64.decode(encoded, Base64.DEFAULT))
+    val iv = ByteArray(AiIvSize).also { packed.get(it) }
+    val ciphertext = ByteArray(packed.remaining()).also { packed.get(it) }
+    val cipher = Cipher.getInstance(AiCipher).apply {
+        init(Cipher.DECRYPT_MODE, recoveryKey(create = false), GCMParameterSpec(AiTagSize, iv))
+        updateAAD(binding.toByteArray())
+    }
+    return cipher.doFinal(ciphertext).decodeToString()
+}
+
+private fun recoveryKey(create: Boolean): SecretKey = synchronized(AiKeyAlias) {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (store.getKey(AiKeyAlias, null) as? SecretKey)?.let { return@synchronized it }
+    check(create)
+    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+        init(KeyGenParameterSpec.Builder(AiKeyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build())
+    }.generateKey()
 }

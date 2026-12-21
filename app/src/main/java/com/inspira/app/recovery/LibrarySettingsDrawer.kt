@@ -71,8 +71,10 @@ internal fun LibrarySettingsDrawer(
     onTopicDesign: () -> Unit,
     onAi: () -> Unit,
     onHistory: () -> Unit,
+    onImportSettings: () -> Unit,
     onBackup: () -> Unit,
     onTrash: () -> Unit,
+    onTags: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(12.dp)
     ModalDrawerSheet(
@@ -83,9 +85,7 @@ internal fun LibrarySettingsDrawer(
         drawerContentColor = HubPalette.Ink,
     ) {
         if (state.isOpen || state.targetValue == DrawerValue.Open) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Настройки", Modifier.weight(1f).semantics { heading() },
-                    fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            HubPageHeader("Настройки", Modifier.padding(start = 20.dp, end = HubDimensions.ItemGap)) {
                 HubIcon("close", "Закрыть настройки", onClose)
             }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -131,7 +131,9 @@ internal fun LibrarySettingsDrawer(
                     SettingsRow("star", "Подключение ИИ", onClick = onAi)
                 }
                 SettingsGroup("Данные профиля") {
-                    SettingsRow("clock", "История загрузок", onClick = onHistory)
+                    SettingsRow("download", "Импорт материалов", onClick = onImportSettings)
+                    SettingsRow("history", "История загрузок", onClick = onHistory)
+                    if (onTags != null) SettingsRow("tag", "Управление тегами", onClick = onTags)
                     SettingsRow("download", "Резервная копия и перенос", onClick = onBackup)
                     SettingsRow("trash", "Корзина", onClick = onTrash)
                 }
@@ -155,11 +157,11 @@ private fun SettingsGroup(title: String, rows: @Composable ColumnScope.() -> Uni
 
 @Composable
 private fun SettingsRow(icon: String, label: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+    Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).clickable(role = Role.Button, onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Glyph(icon, HubPalette.Accent, 19.dp)
-        Text(label, Modifier.weight(1f), fontSize = 14.sp, color = HubPalette.Ink)
+        Text(label, Modifier.weight(1f), style = HubType.Body, color = HubPalette.Ink)
         Glyph("next", HubPalette.Muted, 14.dp)
     }
 }
@@ -174,26 +176,29 @@ internal fun ProfileNameSheet(
     var name by rememberSaveable(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
     var error by rememberSaveable(editing?.id) { mutableStateOf<String?>(null) }
     RecoverySheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp),
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             RecoverySheetHeader(if (editing == null) "Новый профиль" else "Изменить профиль", "Закрыть редактор профиля", onDismiss)
-            if (editing == null) {
-                Text("У каждого профиля своя библиотека.", color = HubPalette.Muted)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("Дом", "Работа", "Проект").filter { suggestion ->
-                        profiles.none { it.name.equals(suggestion, ignoreCase = true) }
-                    }.forEach { suggestion ->
-                        CompactChip(suggestion, name == suggestion) { name = suggestion; error = null }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (editing == null) {
+                    Text("У каждого профиля своя библиотека.", color = HubPalette.Muted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("Дом", "Работа", "Проект").filter { suggestion ->
+                            profiles.none { it.name.equals(suggestion, ignoreCase = true) }
+                        }.forEach { suggestion ->
+                            CompactChip(suggestion, name == suggestion) { name = suggestion; error = null }
+                        }
                     }
                 }
+                OutlinedTextField(name, { name = it.take(60); error = null }, Modifier.fillMaxWidth(),
+                    label = { Text("Название профиля") }, singleLine = true, isError = error != null,
+                    supportingText = error?.let { detail -> { Text(detail) } })
             }
-            OutlinedTextField(name, { name = it.take(60); error = null }, Modifier.fillMaxWidth(),
-                label = { Text("Название профиля") }, singleLine = true, isError = error != null,
-                supportingText = error?.let { detail -> { Text(detail) } })
-            Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            HubPrimaryButton(if (editing == null) "Создать" else "Сохранить",
                 enabled = name.isNotBlank() && name.trim() != editing?.name, onClick = {
                     runCatching { onSave(name) }.onFailure { error = it.message ?: "Не удалось сохранить профиль" }
-                }) { Text(if (editing == null) "Создать" else "Сохранить") }
+                })
             Spacer(Modifier.height(8.dp))
         }
     }

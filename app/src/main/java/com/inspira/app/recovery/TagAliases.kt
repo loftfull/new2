@@ -66,23 +66,46 @@ internal class TagAliases(val rules: Map<String, String> = emptyMap()) {
     }
 }
 
-internal fun catalogTagsByOrigin(entries: List<LibraryEntry>, aliases: TagAliases): Pair<List<String>, List<String>> {
+internal data class TagCatalogPreferences(val added: Set<String> = emptySet(), val hidden: Set<String> = emptySet()) {
+    fun ownTags(assigned: List<String>, aliases: TagAliases): List<String> {
+        val hiddenKeys = hidden.mapTo(hashSetOf()) { tagKey(aliases.canonical(it)) }
+        return alphabeticalTags(aliases.display(assigned + added).filterNot { tagKey(it) in hiddenKeys })
+    }
+}
+
+internal fun catalogTagsByOrigin(
+    entries: List<LibraryEntry>, aliases: TagAliases, hiddenLegacy: Set<String> = emptySet(),
+): Pair<List<String>, List<String>> {
     val manual = alphabeticalTags(aliases.display(entries.flatMap(LibraryEntry::manualTags)))
     val manualKeys = manual.mapTo(hashSetOf(), ::tagKey)
     val automatic = alphabeticalTags(aliases.display(entries.flatMap(LibraryEntry::automaticTags)))
-        .filterNot { tagKey(it) in manualKeys }
+        .filterNot { tagKey(it) in manualKeys || tagKey(it) in hiddenLegacy }
     return manual to automatic
 }
 
 /** A reversible filter only. Neither the stored hashtags nor search/collection rules are rewritten. */
 internal fun serviceTagKeys(entries: List<LibraryEntry>): Set<String> = buildSet {
-    addAll(listOf("instagram", "reels", "публикация", "fyp", "viral"))
+    addAll(listOf("instagram", "reels", "публикация", "fyp", "viral", "foryou", "foryoupage",
+        "рекомендации", "втоп", "вреки", "ad", "ads", "promo", "реклама", "продвижение"))
     entries.asSequence().map(LibraryEntry::sourceLabel).filter { '.' in it }.forEach { add(tagKey(it)) }
+}
+
+internal fun tagUsageCounts(entries: List<LibraryEntry>, aliases: TagAliases): Map<String, Int> =
+    entries.asSequence().flatMap { aliases.display(it.tags).asSequence() }.groupingBy(::tagKey).eachCount()
+
+internal fun legacyTagCleanupCandidates(
+    entries: List<LibraryEntry>, aliases: TagAliases, hiddenLegacy: Set<String>,
+): List<String> {
+    val serviceKeys = serviceTagKeys(entries)
+    return catalogTagsByOrigin(entries, aliases, hiddenLegacy).second.filter { tag ->
+        tagKey(tag) in serviceKeys || !isImportSemanticTag(tag)
+    }
 }
 
 internal fun suggestedTagMerges(tags: List<String>): List<Pair<String, List<String>>> {
     val present = cleanTags(tags).associateBy(::tagKey)
     return listOf(
+        "Искусственный интеллект" to setOf("ai", "ии", "искусственный интеллект"),
         "Промпты" to setOf("промпты", "промпт", "промт", "промты", "prompt", "prompts"),
         "Вайбкодинг" to setOf("вайбкодинг", "vibecoding", "vibe coding", "вайб-кодинг"),
         "UI/UX" to setOf("ui/ux", "ux/ui", "ui ux", "ux ui"),

@@ -61,7 +61,11 @@ class AiTranscriptTest {
         val sha = "a".repeat(64)
         store.edit(id) { it.put("attachments", JSONArray().put(JSONObject().put("id", "video").put("mimeType", "video/mp4").put("role", "CONTENT").put("sha256", sha))) }
         assertTrue(store.saveVideoTranscript(id, "video", sha, parseAiTranscript("Первая версия")))
+        val original = checkNotNull(store.find(id))
+        val reference = aiCenterSource(original, "Транскрипция", "Первая версия", original.visualAttachments.single()).reference()
+        assertEquals(id, resolveAiCenterReference(reference, listOf(original)))
         assertTrue(store.saveVideoTranscript(id, "video", sha, parseAiTranscript("Вторая версия")))
+        assertNull(resolveAiCenterReference(reference, listOf(checkNotNull(store.find(id)))))
         assertEquals(2, store.find(id)!!.videoTranscripts("video").size)
         assertEquals("Вторая версия", store.find(id)!!.availableVideoTranscript("video")!!.text)
         assertFalse(store.saveVideoTranscript(id, "video", "b".repeat(64), parseAiTranscript("Устаревший результат")))

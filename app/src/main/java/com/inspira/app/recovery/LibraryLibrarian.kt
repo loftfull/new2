@@ -20,9 +20,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class TopicProposal(val topic: String, val confidence: Int)
+internal data class LibrarianBatchProposal(val id: String, val topic: String, val expectedPayload: String)
+internal data class LibrarianBatchReceipt(val appliedPayloads: Map<String, String>)
+internal val LibraryEntry.canApplyLibrarianSuggestion: Boolean get() =
+    !collectionOnly && !savedInNotes && topic == "Без темы" && !json.optBoolean("recoveryTopicEdited")
 
-internal fun LibraryEntry.librarianProposal(): TopicProposal? {
+internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = emptySet()): TopicProposal? {
     if (collectionOnly || topic != "Без темы") return null
+    if (source == "Instagram") {
+        return InstagramTopicEvidence.match(listOf(description, sharedCaption), activeSearchScans().take(4), availableTopics,
+            boundTopicSpeech())
+            ?.let { TopicProposal(it.topic, it.score) }
+    }
     val result = organizeLink(url, readerTitle, description, sourceTags = tags,
         articleText = readerBody.ifBlank { activeSearchScans().firstOrNull().orEmpty() }, sharedCaption = sharedCaption)
     return result.topic?.takeIf { result.confidence >= 6 }?.let { TopicProposal(it, result.confidence) }
@@ -38,12 +47,22 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
     var chosenTopic by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
-    val unclassified = remember(entries) { entries.filter { !it.collectionOnly && it.topic == "Без темы" } }
+    var confirmBatch by remember { mutableStateOf<List<LibrarianBatchProposal>?>(null) }
+    var excludedBatchIds by remember { mutableStateOf(setOf<String>()) }
+    var lastBatch by remember { mutableStateOf<LibrarianBatchReceipt?>(null) }
+    val unclassified = remember(entries) { entries.filter(LibraryEntry::canApplyLibrarianSuggestion) }
     val page = remember(unclassified, limit) { unclassified.take(limit) }
     val suggestions by produceState<Map<String, TopicProposal?>?>(null, page) {
+        value = null
         value = withContext(Dispatchers.Default) {
-            page.associate { entry -> ensureActive(); entry.id to entry.librarianProposal() }
+            val topics = store.instagramTopics()
+            page.associate { entry -> ensureActive(); entry.id to entry.librarianProposal(topics) }
         }
+    }
+    val group = remember(page, suggestions) {
+        page.mapNotNull { entry -> suggestions?.get(entry.id)?.let {
+            LibrarianBatchProposal(entry.id, it.topic, entry.json.toString())
+        } }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("library-librarian")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -54,6 +73,22 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
         Text("Предложения на устройстве. Выберите тему и подтвердите сохранение.",
             Modifier.padding(bottom = 8.dp), color = HubPalette.Muted, fontSize = 13.sp)
         feedback?.let { Text(it, Modifier.padding(bottom = 6.dp), color = HubPalette.Accent, fontSize = 13.sp) }
+        if (group.isNotEmpty()) HubPrimaryButton("Применить предложения · ${group.size}",
+            onClick = { excludedBatchIds = emptySet(); confirmBatch = group }, enabled = !busy, modifier = Modifier.testTag("librarian-apply-batch"))
+        lastBatch?.let { receipt ->
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try {
+                        val count = withContext(Dispatchers.IO) { store.undoLibrarianBatch(receipt) }
+                        lastBatch = null
+                        feedback = "Отменено · ${materialCount(count)}"
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { feedback = "Не удалось отменить изменения" }
+                    finally { busy = false }
+                }
+            }) { Text("Отменить последнее применение") }
+        }
         if (suggestions == null && page.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (unclassified.isEmpty()) Text("Все материалы распределены по темам", Modifier.padding(vertical = 16.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
@@ -70,14 +105,47 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
                         HubIcon("edit", "Выбрать тему для ${entry.readerTitle}", {
                             selected = entry.id
                             chosenTopic = proposal?.topic.orEmpty()
-                        })
+                        }, enabled = !busy)
                     }
                 }
             }
             if (page.size < unclassified.size) item {
-                TextButton(onClick = { limit += 40 }) { Text("Показать ещё") }
+                TextButton(onClick = { limit += 40 }, enabled = !busy) { Text("Показать ещё") }
             }
         }
+    }
+    confirmBatch?.let { pending ->
+        val selectedProposals = pending.filterNot { it.id in excludedBatchIds }
+        AlertDialog(onDismissRequest = { confirmBatch = null }, title = { Text("Применить темы?") },
+            text = {
+                Column(Modifier.heightIn(max = 240.dp)) {
+                    Text("Выбрано ${selectedProposals.size} из ${pending.size}", style = HubType.Metadata, color = HubPalette.Muted)
+                    LazyColumn {
+                        items(pending, key = LibrarianBatchProposal::id) { proposal ->
+                            val title = unclassified.firstOrNull { it.id == proposal.id }?.readerTitle.orEmpty()
+                            CollectionCheck("$title · ${proposal.topic}", proposal.id !in excludedBatchIds, true) { included ->
+                                excludedBatchIds = if (included) excludedBatchIds - proposal.id else excludedBatchIds + proposal.id
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                confirmBatch = null
+                busy = true
+                scope.launch {
+                    try {
+                        val receipt = withContext(Dispatchers.IO) { store.applyLibrarianBatch(selectedProposals) }
+                        val count = receipt.appliedPayloads.size
+                        if (count > 0) lastBatch = receipt
+                        feedback = if (count == selectedProposals.size) "Темы назначены · ${materialCount(count)}"
+                            else "Темы назначены · ${materialCount(count)}. Пропущено ${selectedProposals.size - count} изменённых материалов."
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { feedback = "Не удалось применить предложения" }
+                    finally { busy = false }
+                }
+            }, enabled = selectedProposals.isNotEmpty()) { Text("Применить") } },
+            dismissButton = { TextButton(onClick = { confirmBatch = null }) { Text("Отмена") } })
     }
     val entry = unclassified.find { it.id == selected }
     if (selected != null && entry != null) RecoverySheet(onDismiss = { selected = null }, busy = busy) {

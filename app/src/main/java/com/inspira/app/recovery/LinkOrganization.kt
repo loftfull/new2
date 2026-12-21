@@ -3,7 +3,6 @@ package com.inspira.app.recovery
 import android.net.Uri
 import android.icu.text.Collator
 import android.icu.text.RuleBasedCollator
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
@@ -76,7 +75,12 @@ internal fun alphabeticalTags(tags: List<String>): List<String> = cleanTags(tags
     tagCollator.compare(first, second).takeIf { it != 0 } ?: first.compareTo(second)
 }
 
-internal data class LinkOrganization(val topic: String?, val tags: List<String>, val confidence: Int)
+internal data class LinkOrganization(
+    val topic: String?,
+    val tags: List<String>,
+    val confidence: Int,
+    val semanticTags: List<String> = tags,
+)
 
 private fun topicRule(topic: String, vararg roots: String) = topic to roots.map { root ->
     Regex("(?<![\\p{L}\\p{N}])(?:$root)(?![\\p{L}\\p{N}])")
@@ -145,42 +149,74 @@ internal fun organizeLink(
     }.sortedByDescending { it.second }
     val (candidate, score) = scored.first()
     val topic = candidate.takeIf { score >= 4 && score - scored[1].second >= 2 }
+    val semantic = mutableListOf<String>()
     when {
         topic == "Нейросети" -> {
-            if ("deepseek" in seen || "deepseek" in path) tags += "DeepSeek"
-            if ("chatgpt" in seen || "chatgpt" in path) tags += "ChatGPT"
+            if ("deepseek" in seen || "deepseek" in path) semantic += "DeepSeek"
+            if ("chatgpt" in seen || "chatgpt" in path) semantic += "ChatGPT"
         }
-        topic == "Недвижимость" && "новостройк" in seen -> tags += "Новостройки"
+        topic == "Недвижимость" && "новостройк" in seen -> semantic += "Новостройки"
         topic == "Автомобили" && (path.startsWith("/test-drives/") || path.startsWith("/tests/") ||
-            "тест-драйв" in seen) -> tags += "Тест-драйв"
-        topic == "Кино" && ("трейлер" in seen || "trejler" in path) -> tags += "Трейлер"
-        topic == "Технологии" && ruleEvidenceForFlashlight(seen, path) -> tags += "Фонари"
-        topic == "Политика" && ("мадуро" in seen || "международн" in seen) -> tags += "Международные отношения"
-        topic == "Бизнес" && "ниш" in seen -> tags += "Бизнес-ниши"
+            "тест-драйв" in seen) -> semantic += "Тест-драйв"
+        topic == "Кино" && ("трейлер" in seen || "trejler" in path) -> semantic += "Трейлер"
+        topic == "Технологии" && ruleEvidenceForFlashlight(seen, path) -> semantic += "Фонари"
+        topic == "Политика" && ("мадуро" in seen || "международн" in seen) -> semantic += "Международные отношения"
+        topic == "Бизнес" && "ниш" in seen -> semantic += "Бизнес-ниши"
     }
+    tags += semantic
     tags += sourceTags
     if (section.isNotBlank()) tags += section
     for (caption in captions + articleText.take(2500)) {
         tags += hashtags.findAll(linkPattern.replace(caption.take(2500), " ")).take(16).map { it.groupValues[1] }.toList()
     }
     if (tags.isEmpty() && host.isNotBlank()) tags += host
-    return LinkOrganization(topic, cleanTags(tags).take(16), if (topic == null) 0 else score)
+    return LinkOrganization(topic, cleanTags(tags).take(16), if (topic == null) 0 else score, semantic)
 }
+
+internal fun importLocalTagSuggestions(
+    url: String,
+    title: String,
+    description: String,
+    sharedCaption: String,
+    catalog: List<String> = emptyList(),
+    additionalEvidence: List<String> = emptyList(),
+): List<String> {
+    val supportingText = additionalEvidence.take(6).joinToString("\n") { it.take(500) }
+    val evidence = listOf(title, description, sharedCaption, supportingText).joinToString("\n")
+    fun words(value: String) = value.lowercase(Locale.ROOT).replace(importTagSeparators, " ").trim()
+    val wordList = " ${words(evidence.take(12_000))} "
+    val relevant = cleanTags(catalog).asSequence().filter(::isImportSemanticTag).filter { label ->
+        val phrase = words(label)
+        phrase.length >= 2 && " $phrase " in wordList
+    }.take(5).toList()
+    val semantic = organizeLink(url, title, description, articleText = supportingText, sharedCaption = sharedCaption).semanticTags
+    return cleanTags(relevant + semantic).filter(::isImportSemanticTag).take(5)
+}
+
+private val importTagSeparators = Regex("[^\\p{L}\\p{N}]+")
 
 private fun ruleEvidenceForFlashlight(text: String, path: String): Boolean =
     "фонар" in text || "flashlight" in text || "/flashlight/" in path
 
+internal fun LinkOrganization.importTopic(catalog: Collection<String>): String? {
+    val candidate = topic?.takeIf { confidence >= 6 } ?: return null
+    catalog.firstOrNull { it.equals(candidate, ignoreCase = true) }?.let { return it }
+    val preset = when (candidate) {
+        "Нейросети" -> TopicCoverPreset.Prompts
+        "Разработка", "Технологии" -> TopicCoverPreset.AI
+        else -> topicCoverFor(candidate)
+    } ?: return null
+    return catalog.firstOrNull { it == preset.label } ?: catalog.firstOrNull { topicCoverFor(it) == preset }
+}
+
 internal fun JSONObject.applyAutomaticOrganization(organization: LinkOrganization) {
+    val importTopicCatalog = optJSONArray("recoveryImportTopicCatalog")?.strings()
+    val proposed = if (importTopicCatalog == null) organization.topic else organization.importTopic(importTopicCatalog)
     val previousConfidence = optInt("recoveryAutoTopicConfidence")
     val strongEnough = organization.confidence > previousConfidence ||
-        organization.confidence == previousConfidence && organization.topic == text("recoveryAutoTopic")
-    if (organization.topic != null && strongEnough && !optBoolean("recoveryTopicEdited")) {
-        put("recoveryAutoTopic", organization.topic)
+        organization.confidence == previousConfidence && proposed == text("recoveryAutoTopic")
+    if (proposed != null && strongEnough && !optBoolean("recoveryTopicEdited")) {
+        put("recoveryAutoTopic", proposed)
         put("recoveryAutoTopicConfidence", organization.confidence)
-    }
-    if (!optBoolean("recoveryTagsEdited")) {
-        val previous = optJSONArray("recoveryAutoTags")?.strings().orEmpty()
-        val tags = if (strongEnough || previousConfidence == 0) organization.tags + previous else previous + organization.tags
-        put("recoveryAutoTags", JSONArray(cleanTags(tags).take(16)))
     }
 }

@@ -2,7 +2,6 @@
 package com.inspira.app.recovery
 
 import android.content.Intent
-import android.content.ClipboardManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -39,8 +39,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,11 +54,13 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.Serializable
 import java.util.UUID
 
 @Composable
@@ -75,7 +79,15 @@ fun RecoveryApp(pendingShare: Intent? = null, onShareHandled: () -> Unit = {}) {
 private sealed interface CatalogMotionDestination
 private data object CatalogHomeScreen : CatalogMotionDestination
 private data object OtherLibraryScreen : CatalogMotionDestination
-private data class CatalogMaterialScreen(val id: String, val ids: List<String>) : CatalogMotionDestination
+private data class CatalogMaterialScreen(val id: String, val ids: List<String>, val readerKey: String) : CatalogMotionDestination
+
+private data class ReaderReturn(
+    val initialId: String,
+    val ids: List<String>,
+    val token: String?,
+    val attachment: String?,
+    val fromCatalog: Boolean,
+) : Serializable
 
 @Composable
 private fun RecoveryLibrary(
@@ -89,48 +101,81 @@ private fun RecoveryLibrary(
     val context = LocalContext.current
     val store = remember(context, project.id) { LibraryStore.get(context, project.id) }
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
-    val tagAliases by store.tagAliases.collectAsState()
-    val prefs = remember(context, project.id) {
-        context.getSharedPreferences(if (project.id.isEmpty()) "catalog" else "catalog-${project.id}", 0)
+    val fileJobs by store.fileJobs.collectAsState()
+    val pendingImportCount = remember(all, fileJobs) {
+        all.pendingPublicationImports().size + fileJobs.count(ImportFileJob::pending)
     }
-    val aiChatSession = rememberRecoveryAiChatSession()
-    var loading by remember{mutableStateOf(true)};var message by remember{mutableStateOf<String?>(null)}
+    val tagAliases by store.tagAliases.collectAsState()
+    val hiddenLegacyTags by store.hiddenLegacyTagKeys.collectAsState()
+    val tagCatalog by store.tagCatalog.collectAsState()
+    val relatedIndex by produceState<RelatedMaterials?>(null, all, tagAliases, hiddenLegacyTags) {
+        value = withContext(Dispatchers.Default) { RelatedMaterials(all, tagAliases, hiddenLegacyTags) }
+    }
+    val prefs = remember(context, project.id) { topicCatalogPreferences(context, project.id) }
+    val aiChatSession = rememberRecoveryAiChatSession(project.id)
+    var loading by remember{mutableStateOf(true)}
     var nav by rememberSaveable{mutableStateOf("Библиотека")};var selected by rememberSaveable{mutableStateOf<String?>(null)}
     var detailIds by rememberSaveable{mutableStateOf(listOf<String>())}
-    var aiBackStack by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var aiOriginalScope by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var readerHistory by rememberSaveable { mutableStateOf(arrayListOf<ReaderReturn>()) }
+    var readerToken by rememberSaveable { mutableStateOf<String?>(null) }
     var initialCollectionAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
     var trashReload by remember { mutableIntStateOf(0) }
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
-    var initialFullscreenPlaying by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val reelsFullscreenPlayback = rememberSaveable { hashMapOf<String, VideoPlayback>() }
-    var source by rememberSaveable{mutableStateOf(ALL_CATALOG_SOURCES)};var topic by rememberSaveable{mutableStateOf<String?>(null)}
+    var initialFullscreenPlayback by rememberSaveable { mutableStateOf<VideoPlayback?>(null) }
+    var collectionVideoSequence by rememberSaveable { mutableStateOf(false) }
+    val reelsFullscreenPlayback = rememberVideoPlaybackHistory()
+    var selectedSource by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedSources = listOfNotNull(selectedSource)
+    var topic by rememberSaveable{mutableStateOf<String?>(null)}
     var materialFilters by rememberSaveable { mutableStateOf(MaterialFilters()) }
+    var searchTagScope by rememberSaveable { mutableStateOf<String?>(null) }
+    val filterDate = rememberFilterDate()
     var editingSection by rememberSaveable { mutableStateOf<String?>(null) }
     var buildingCarousel by rememberSaveable { mutableStateOf(false) }
+    var noteEditorId by rememberSaveable { mutableStateOf<String?>(null) }
+    var newNoteFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    var quickNoteFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    val noteEditorOpen = noteEditorId != null || newNoteFolder != null
     var organizing by remember { mutableStateOf(false) }
     var organizationError by remember { mutableStateOf<String?>(null) }
-    val defaultColumns = if (LocalDensity.current.fontScale >= 1.5f) 1 else 2
-    var columns by rememberSaveable { mutableIntStateOf(prefs.getInt("columns", defaultColumns)) }
-    var feedView by rememberSaveable { mutableStateOf(prefs.getBoolean("feedView", true)) }
+    val savedLayout = remember(prefs) { CatalogLayout.selected(prefs.getInt("columns", AutomaticCatalogColumns), prefs.getBoolean("feedView", false)) }
+    var catalogLayout by rememberSaveable { mutableStateOf(savedLayout) }
+    var regularLayout by rememberSaveable {
+        mutableStateOf(CatalogLayout.entries.firstOrNull {
+            it != CatalogLayout.Project && it.name == prefs.getString("regular-catalog-layout", null)
+        } ?: savedLayout.takeUnless { it == CatalogLayout.Project } ?: CatalogLayout.Automatic)
+    }
+    var regularSelection by rememberSaveable { mutableStateOf<CatalogFiltersSnapshot?>(null) }
+    var projectSelection by rememberSaveable { mutableStateOf<CatalogFiltersSnapshot?>(null) }
+    val columns = catalogLayout.columns
+    val feedView = catalogLayout == CatalogLayout.Feed
+    val projectView = catalogLayout == CatalogLayout.Project
     var query by rememberSaveable { mutableStateOf("") }
     var openCollectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var recentCollectionsOpen by rememberSaveable { mutableStateOf(false) }
+    var recentCollectionRoot by rememberSaveable { mutableStateOf<String?>(null) }
+    var recentCollections by remember { mutableStateOf(prefs.getString("recent-collection-ids", "").orEmpty().lines().filter(String::isNotBlank)) }
+    var notesSelectionReset by rememberSaveable { mutableIntStateOf(0) }
     var collectionAnalysis by rememberSaveable { mutableStateOf<String?>(null) }
     var analysisIncludesChildren by rememberSaveable { mutableStateOf(true) }
     var searchOpen by rememberSaveable{mutableStateOf(false)};var addOpen by rememberSaveable{mutableStateOf(false)}
+    var showingSharedDraft by rememberSaveable { mutableStateOf(false) }
+    val activeShare = pendingShare.takeIf { showingSharedDraft }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var profiles by remember(projects) { mutableStateOf(projects.list()) }
     var editingProfile by rememberSaveable { mutableStateOf<String?>(null) }
     var addingProfile by rememberSaveable { mutableStateOf(false) }
-    val sourcePreferences = remember(context) { CatalogSourcePreferences(context) }
+    val sourcePreferences = remember(context, project.id) { CatalogSourcePreferences(context, project.id) }
     var sourceDisplayMode by remember(sourcePreferences) { mutableStateOf(sourcePreferences.mode) }
     var sourceIconShape by remember(sourcePreferences) { mutableStateOf(sourcePreferences.shape) }
     var sourceAppearanceOpen by rememberSaveable { mutableStateOf(false) }
     var aiConnectionsOpen by rememberSaveable { mutableStateOf(false) }
     var searchResume by rememberSaveable { mutableStateOf(false) }
+    var searchInitialCategory by rememberSaveable { mutableStateOf(SearchCategory.All.name) }
     var returnToSearch by rememberSaveable { mutableStateOf(false) }
+    var searchCatalogReturn by rememberSaveable { mutableStateOf<SearchCatalogReturn?>(null) }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var layoutOpen by rememberSaveable { mutableStateOf(false) }
     var linkedArticle by rememberSaveable { mutableStateOf<String?>(null) }
@@ -138,11 +183,11 @@ private fun RecoveryLibrary(
     var reelsIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var saveRevision by rememberSaveable { mutableIntStateOf(0) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
-    var filterTagsExpanded by rememberSaveable { mutableStateOf(false) }
     var filterDraft by rememberSaveable { mutableStateOf(MaterialFilters()) }
     var editId by rememberSaveable{mutableStateOf<String?>(null)}
     var quickEditId by rememberSaveable { mutableStateOf<String?>(null) }
     var savingQuickEdit by remember { mutableStateOf(false) }
+    var shareError by rememberSaveable { mutableStateOf(false) }
     var collectionItem by rememberSaveable { mutableStateOf<String?>(null) }
     var createCollection by rememberSaveable { mutableStateOf(false) }
     var collectionParent by rememberSaveable { mutableStateOf<String?>(null) }
@@ -166,31 +211,77 @@ private fun RecoveryLibrary(
     var savingNewTopic by remember { mutableStateOf(false) }
     var newTopicError by rememberSaveable { mutableStateOf<String?>(null) }
     var topicLabels by remember(prefs) { mutableStateOf(prefs.readTopicLabels()) }
-    fun storeTopicPreset(name: String, preset: TopicCoverPreset?) {
-        topicCovers = if (preset == null) topicCovers - name else topicCovers + (name to preset)
-        prefs.writeTopicCovers(topicCovers)
-        illustratedOverrides = when {
-            preset == null -> illustratedOverrides - name
-            !illustratedTopics -> illustratedOverrides + name
-            else -> illustratedOverrides
+    val topicAppearanceRevision by store.topicAppearanceRevision.collectAsState()
+    LaunchedEffect(topicAppearanceRevision) {
+        if (topicAppearanceRevision > 0) {
+            illustratedTopics = prefs.getBoolean("illustrated-topics", true)
+            topicCovers = prefs.readTopicCovers()
+            illustratedOverrides = prefs.getStringSet("illustrated-topic-overrides", emptySet()).orEmpty().toSet()
+            topicPhotos = topicPhotoPreferences.read()
+            savedTopics = prefs.getStringSet("named-topics", emptySet()).orEmpty().toList()
+            topicLabels = prefs.readTopicLabels()
         }
-        prefs.edit().putStringSet("illustrated-topic-overrides", illustratedOverrides).apply()
     }
-    val catalogEntries = remember(all) { all.filterNot { it.collectionOnly } }
+    fun storeTopicPreset(name: String, preset: TopicCoverPreset?) = synchronized(topicAppearanceLock) {
+        val savedCovers = prefs.readTopicCovers()
+        topicCovers = if (preset == null) savedCovers - name else savedCovers + (name to preset)
+        val overrides = prefs.getStringSet("illustrated-topic-overrides", emptySet()).orEmpty()
+        illustratedOverrides = when {
+            preset == null -> overrides - name
+            !prefs.getBoolean("illustrated-topics", true) -> overrides + name
+            else -> overrides.toSet()
+        }
+        prefs.edit().putString("topic-covers", JSONObject(topicCovers.mapValues { it.value.name }).toString())
+            .putStringSet("illustrated-topic-overrides", illustratedOverrides).apply()
+    }
+    val notesLinks = remember(all) { all.filter(LibraryEntry::isNotesLink) }
+    val (projectReasons, projectScopeReady) = key(store) {
+        val known = remember(all) { all.mapNotNull { entry -> entry.catalogProjectReason()?.let { entry.id to it } }.toMap() }
+        val issues by produceState(emptyMap<String, CatalogCoverCheck>(), all) {
+            val previous = value
+            value = withContext(Dispatchers.IO) {
+                val context = kotlinx.coroutines.currentCoroutineContext()
+                all.asSequence().filterNot { it.id in known }.associate { entry ->
+                    context.ensureActive()
+                    // Store updates publish a new snapshot only for changed records.
+                    entry.id to (previous[entry.id]?.takeIf { it.entry === entry }
+                        ?: CatalogCoverCheck(entry, entry.catalogCoverIssue(store)))
+                }
+            }
+        }
+        remember(all, known, issues) {
+            val complete = all.all { entry -> entry.id in known || issues[entry.id]?.entry === entry }
+            val reasons = buildMap {
+                putAll(known)
+                all.forEach { entry ->
+                    issues[entry.id]?.takeIf { it.entry === entry }?.reason?.let { put(entry.id, it) }
+                }
+            }
+            reasons to complete
+        }
+    }
+    val catalogEntries = remember(all, projectReasons, collections) {
+        catalogCaptureEntries(all, collections, projectReasons.keys)
+    }
     val availableTopics = remember(catalogEntries, savedTopics) {
         (catalogEntries.map { it.topic } + savedTopics).filter { it.isNotBlank() && it != "Без темы" }.distinct().sorted()
     }
     val assignableTopics = remember(catalogEntries, savedTopics) {
         catalogTopicGroups(catalogEntries, savedTopics).map { it.first }.filterNot { it == "Без темы" }
     }
+    val displayedEntries = remember(projectView, all, projectReasons, favoritesOnly, catalogEntries) {
+        when {
+            projectView -> all.filter { it.id in projectReasons }
+            favoritesOnly -> all
+            else -> catalogEntries
+        }
+    }
     val eligibleTopic = topic?.takeUnless { it == "Без темы" }
-    val topicEntries = remember(catalogEntries, eligibleTopic) {
-        if (eligibleTopic == null) emptyList() else catalogEntries.filter { it.topic == eligibleTopic }.sortedByDescending { it.savedAt }
+    val topicEntries = remember(displayedEntries, eligibleTopic) {
+        if (eligibleTopic == null) emptyList() else displayedEntries.filter { it.topic == eligibleTopic }.sortedByDescending { it.savedAt }
     }
     val sections = remember(topicEntries, eligibleTopic) { eligibleTopic?.let { topicSections(topicEntries, it) }.orEmpty() }
-    val activeSection = materialFilters.section?.takeIf { name ->
-        eligibleTopic != null && (name == UnassignedSection || sections.any { topicSectionKey(it.name) == topicSectionKey(name) })
-    }
+    val activeSection = materialFilters.section.takeIf { eligibleTopic != null }
     val materialById = remember(all) { all.associateBy(LibraryEntry::id) }
     val collectionsById = remember(collections) { collections.associateBy(LibraryCollection::id) }
     val collectionChildren = remember(collections) { collections.groupBy { it.settings.parentId } }
@@ -206,10 +297,16 @@ private fun RecoveryLibrary(
     }
     val recentSearches = remember(prefs) { SearchHistory(prefs) }
     val normalizedQuery = query.trim()
-    val searchResult = key(normalizedQuery, tagAliases) {
-        produceState<Result<Set<String>>?>(null, normalizedQuery, all) {
-            if (normalizedQuery.isNotBlank()) {
-                value = withContext(Dispatchers.IO) { runCatching { store.search(normalizedQuery) } }
+    val searchResult = if (normalizedQuery.isBlank()) null else key(normalizedQuery, tagAliases, all) {
+        produceState<Result<Set<String>>?>(null) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    Result.success(store.search(normalizedQuery))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
             }
         }.value
     }
@@ -219,26 +316,93 @@ private fun RecoveryLibrary(
         "Не удалось загрузить результаты"
     } else null
     val snackbar=remember{SnackbarHostState()}
+    fun postNotice(text: String) {
+        scope.launch { snackbar.showSnackbar(text, withDismissAction = true, duration = SnackbarDuration.Long) }
+    }
     val stateHolder=rememberSaveableStateHolder()
+    val catalogGrid = rememberLazyGridState()
+    val searchCatalogGrid = rememberLazyGridState()
+    val activeCatalogGrid = if (searchCatalogReturn == null) catalogGrid else searchCatalogGrid
+    var catalogReturnPosition by rememberSaveable { mutableStateOf<CatalogScrollPosition?>(null) }
+    fun rememberCatalogPosition() {
+        val index = activeCatalogGrid.firstVisibleItemIndex
+        val item = activeCatalogGrid.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+        catalogReturnPosition = CatalogScrollPosition(item?.key as? String, index, activeCatalogGrid.firstVisibleItemScrollOffset)
+    }
     val coverPreview = remember { CatalogCoverPreview() }
     var catalogBottomPadding by remember { mutableStateOf(0.dp) }
     var selectedFromCatalog by rememberSaveable { mutableStateOf(false) }
-    fun resetCatalog() {
-        source = ALL_CATALOG_SOURCES
-        topic = null
-        materialFilters = MaterialFilters()
-        query = ""
-        favoritesOnly = false
+    fun catalogSelection() = CatalogFiltersSnapshot(selectedSources, topic, materialFilters, query, favoritesOnly, searchTagScope)
+    fun applyCatalogSelection(selection: CatalogFiltersSnapshot) {
+        selectedSource = selection.sources.lastOrNull()
+        topic = selection.topic
+        materialFilters = selection.filters
+        query = selection.query
+        favoritesOnly = selection.favoritesOnly
+        searchTagScope = selection.searchTag
     }
-    fun openSearch() {
+    fun resetCatalog() {
+        catalogReturnPosition = null
+        applyCatalogSelection(CatalogFiltersSnapshot(emptyList(), null, MaterialFilters(), "", false))
+    }
+    fun showSearchInCatalog(returnToResults: Boolean = true, configure: () -> Unit) {
+        catalogReturnPosition = null
+        if (returnToResults || projectView || nav != "Библиотека") {
+            stateHolder.removeState("catalog-from-search")
+            searchCatalogGrid.requestScrollToItem(0)
+            searchCatalogReturn = SearchCatalogReturn(nav, catalogLayout, catalogSelection())
+        }
+        val sort = materialFilters.sort
+        resetCatalog()
+        if (projectView) catalogLayout = regularLayout
+        materialFilters = MaterialFilters(sort = sort)
+        configure()
+        searchOpen = false
+        nav = "Библиотека"
+    }
+    fun openSearchDestination(destination: SearchDestination) = showSearchInCatalog {
+        when (destination.kind) {
+            SearchDestinationKind.Topic -> topic = destination.key
+            SearchDestinationKind.Tag -> searchTagScope = destination.key
+        }
+    }
+    fun restoreCatalogBeforeSearch() {
+        val previous = searchCatalogReturn ?: return
+        catalogReturnPosition = null
+        searchCatalogReturn = null
+        catalogLayout = previous.layout
+        applyCatalogSelection(previous.selection)
+        nav = previous.navigation
+    }
+    fun returnFromSearchCatalog() {
+        restoreCatalogBeforeSearch()
+        searchResume = true
+        searchOpen = true
+    }
+    fun openSearch(category: SearchCategory = SearchCategory.All) {
+        if (searchCatalogReturn != null) {
+            returnFromSearchCatalog()
+            if (category == SearchCategory.All) return
+        }
         stateHolder.removeState("search")
+        searchInitialCategory = category.name
         searchResume = false
         searchOpen = true
     }
-    fun openCollection(id: String?) {
+    fun openCollection(id: String?, recordVisit: Boolean = true) {
         collectionAnalysis = null
         openCollectionId = id
         nav = "Коллекции"
+        if (recordVisit && id != null && id in collectionsById) {
+            recentCollections = (listOf(id) + recentCollections.filterNot { it == id }).take(20)
+            prefs.edit().putString("recent-collection-ids", recentCollections.joinToString("\n")).apply()
+        }
+    }
+    fun closeCollection() {
+        if (collection == recentCollectionRoot) {
+            recentCollectionRoot = null
+            openCollection(null, recordVisit = false)
+        } else openCollection(currentCollection?.settings?.parentId, recordVisit = false)
     }
     fun startCollection(parent: String? = null, material: String? = null,
         draft: List<String> = emptyList(), destinations: List<String> = emptyList()) {
@@ -248,21 +412,36 @@ private fun RecoveryLibrary(
         draftCollectionDestinations = destinations
         createCollection = true
     }
+    fun readerKey(id: String, token: String?) = "detail:${token ?: id}"
+    fun clearReaderHistory() {
+        collectionVideoSequence = false
+        selected?.let { stateHolder.removeState(readerKey(it, readerToken)) }
+        readerHistory.forEach { stateHolder.removeState(readerKey(it.initialId, it.token)) }
+        readerHistory = arrayListOf()
+        readerToken = null
+    }
     fun closeDetail() {
-        selected?.let { stateHolder.removeState("detail:$it") }
+        collectionVideoSequence = false
+        selected?.let { stateHolder.removeState(readerKey(it, readerToken)) }
         initialFullscreenPosition = null
-        initialFullscreenPlaying = null
+        initialFullscreenPlayback = null
         initialCollectionAttachment = null
-        val previous = aiBackStack.lastOrNull()
+        val previous = readerHistory.lastOrNull { it.initialId in materialById || it.ids.any(materialById::containsKey) }
         if (previous != null) {
-            aiBackStack = aiBackStack.dropLast(1)
-            detailIds = if (aiBackStack.isEmpty()) aiOriginalScope else listOf(previous)
-            selected = previous
+            readerHistory.drop(readerHistory.indexOf(previous) + 1).forEach {
+                stateHolder.removeState(readerKey(it.initialId, it.token))
+            }
+            readerHistory = ArrayList(readerHistory.takeWhile { it != previous })
+            detailIds = previous.ids
+            readerToken = previous.token
+            initialCollectionAttachment = previous.attachment
+            selectedFromCatalog = previous.fromCatalog
+            selected = previous.initialId
             return
         }
+        clearReaderHistory()
         selected = null
         selectedFromCatalog = false
-        aiOriginalScope = emptyList()
         if (returnToSearch) {
             returnToSearch = false
             searchResume = true
@@ -270,29 +449,56 @@ private fun RecoveryLibrary(
         }
     }
     fun returnFromAi() { aiMaterialId = null }
-    fun openAiMaterial(id: String) {
-        val previous = aiMaterialId ?: selected
-        if (previous == id) {
+    fun openReferencedMaterial(id: String, attachment: String?, timeMs: Long? = null) {
+        if (aiMaterialId == id && attachment == null) {
             aiMaterialId = null
             return
         }
+        val target = materialById[id] ?: return
+        if (timeMs != null && target.visualAttachments.none {
+            it.text("id") == attachment && store.usableVideoFile(it) != null
+        }) {
+            postNotice("Исходное видео недоступно")
+            return
+        }
+        collectionVideoSequence = false
+        val previous = selected
         if (previous != null) {
-            if (aiBackStack.isEmpty()) aiOriginalScope = (detailIds + previous).distinct()
-            aiBackStack = (aiBackStack + previous).takeLast(12)
+            if (readerHistory.size == 12) {
+                val oldest = readerHistory.first()
+                stateHolder.removeState(readerKey(oldest.initialId, oldest.token))
+            }
+            readerHistory = ArrayList(readerHistory.takeLast(11) +
+                ReaderReturn(previous, detailIds, readerToken, initialCollectionAttachment, selectedFromCatalog))
         }
         aiMaterialId = null
-        initialCollectionAttachment = null
-        initialFullscreenPosition = null
-        initialFullscreenPlaying = null
+        readerToken = UUID.randomUUID().toString()
+        initialCollectionAttachment = attachment
+        initialFullscreenPosition = timeMs
+        initialFullscreenPlayback = timeMs?.let { VideoPlayback(positionMs = it, playing = false) }
         selectedFromCatalog = false
         detailIds = listOf(id)
         selected = id
     }
-    fun task(onSuccess:()->Unit={},block:suspend()->String?) {scope.launch { try { val result=withContext(Dispatchers.IO){block()};onSuccess();if(result!=null)message=result }catch(e:CancellationException){throw e}catch(e:Exception){message=e.message?.take(250)?:"Операция не завершена"} }}
+    fun openReferencedMaterial(id: String) = openReferencedMaterial(id, null)
+    fun task(onSuccess: () -> Unit = {}, block: suspend () -> String?) {
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { block() }
+                onSuccess()
+                if (result != null) postNotice(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                postNotice(e.message?.take(250) ?: "Операция не завершена")
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         try {
             withContext(Dispatchers.IO) {
                 if (project.id.isEmpty()) store.seedDelivered() else store.refresh()
+                store.ensureStarterCollections()
                 if (project.id.isEmpty() && !prefs.getBoolean("retryMedia039", false)) {
                     store.entries.value.filter { entry ->
                         val oldPin = (pinterestPinId(entry.url) != null || Uri.parse(entry.url).host == "pin.it") &&
@@ -324,110 +530,103 @@ private fun RecoveryLibrary(
                     prefs.edit().putBoolean("recoverXPosts068", true).apply()
                 }
                 store.enqueuePendingImports()
+                recoverFileImports(context, projects.list())
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            message = "Восстановление материалов: ${e.message}"
+            postNotice(e.message?.take(250) ?: "Не удалось восстановить материалы")
         } finally {
             loading = false
         }
     }
-    LaunchedEffect(pendingShare) {
-        if (pendingShare != null) {
-            editingProfile = null
-            addingProfile = false
-            if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) drawerState.close()
-            addOpen = true
-        }
-    }
-    val filterScope = remember(catalogEntries, source, topic, normalizedQuery, matches, favoritesOnly) {
-        catalogEntries.filter { entry ->
-            matchesCatalogSource(entry, source) &&
+    val filterScope = remember(displayedEntries, selectedSources, topic, normalizedQuery, matches, favoritesOnly, searchTagScope, tagAliases) {
+        val tagScope = searchTagScope?.let { tagKey(tagAliases.canonical(it)) }
+        displayedEntries.filter { entry ->
+            matchesSelectedCatalogSources(entry, selectedSources) &&
                 (topic == null || entry.topic == topic) &&
                 (normalizedQuery.isEmpty() || matches?.contains(entry.id) == true) &&
-                (!favoritesOnly || entry.favorite)
+                (!favoritesOnly || entry.favorite) &&
+                (tagScope == null || entry.tags.any { tagKey(tagAliases.canonical(it)) == tagScope })
         }
     }
-    val visible = remember(filterScope, materialFilters, activeSection, tagAliases) {
-        materialFilters.ordered(materialFilters.copy(section = activeSection).matching(filterScope, tagAliases))
-    }
-    var saveAsset by rememberSaveable{mutableStateOf<String?>(null)}
-    val saveFile=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
-        val a=saveAsset?.let(::JSONObject);saveAsset=null
-        if(uri!=null&&a!=null)task { val file=store.localFile(a)?:error("Файл не найден");context.contentResolver.openOutputStream(uri)?.use { out->file.inputStream().use { it.copyTo(out) } }?:error("Не удалось открыть файл назначения");"Файл сохранён" }
+    val queryEngine = rememberFilterQueryEngine(filterScope, tagAliases)
+    val activeFilters = materialFilters.copy(section = activeSection)
+    val orderedResults = rememberOrderedFilterResults(queryEngine, activeFilters, filterDate)
+    val visible = orderedResults.orEmpty()
+    val catalogFiltering = filtering || orderedResults == null
+    var fullscreenMediaWindows by remember { mutableIntStateOf(0) }
+    var mediaFileError by rememberSaveable { mutableStateOf<String?>(null) }
+    var saveAsset by rememberSaveable { mutableStateOf<String?>(null) }
+    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val asset = saveAsset?.let(::JSONObject)
+        saveAsset = null
+        if (uri != null && asset != null) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val file = store.localFile(asset) ?: error("Файл не найден")
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("Не удалось открыть файл назначения")
+                    output.use { out -> file.inputStream().use { it.copyTo(out) } }
+                }
+                postNotice("Файл сохранён")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                mediaFileError = failure.message?.take(250) ?: "Попробуйте сохранить файл ещё раз."
+            }
+        }
     }
     var preparedArchive by remember { mutableStateOf<LibraryStore.ArchiveExport?>(null) }
-    var preparingArchive by remember { mutableStateOf(false) }
-    var showBackup by rememberSaveable { mutableStateOf(false) }
+    val archiveWork = rememberArchiveWork(project.id)
+    val resolver = context.applicationContext.contentResolver
+    var choosingArchiveDestination by rememberSaveable { mutableStateOf(false) }
     var chooseImportProject by rememberSaveable { mutableStateOf(false) }
     var archiveTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var archiveNewName by rememberSaveable { mutableStateOf<String?>(null) }
-    var importConflict by remember { mutableStateOf<ArchiveImportReport?>(null) }
-    var conflictTarget by remember { mutableStateOf<LibraryProject?>(null) }
-    var stagedArchiveUri by remember { mutableStateOf<Uri?>(null) }
-    var importingArchive by remember { mutableStateOf(false) }
+    val importConflict = archiveWork.conflict
+    var stagedArchiveUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val archivePickerOpen = choosingArchiveDestination || archiveTargetId != null
+    val archiveBusy = archiveWork.operation != null || archiveWork.completion != null || archivePickerOpen
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val prepared = preparedArchive
         preparedArchive = null
-        if (uri != null) task {
+        choosingArchiveDestination = false
+        if (uri != null) archiveWork.start(ArchiveOperation.Writing, "Не удалось сохранить архив") {
             (prepared ?: store.prepareArchiveExport()).writeTo {
-                checkNotNull(context.contentResolver.openOutputStream(uri)) { "Не удалось открыть файл назначения" }
+                checkNotNull(resolver.openOutputStream(uri)) { "Не удалось открыть файл назначения" }
             }
-            "Архив сохранён"
+            ArchiveCompletion.Written
+        }
+    }
+    fun chooseArchiveDestination() {
+        choosingArchiveDestination = true
+        val name = project.name.replace(Regex("[^\\p{L}\\p{N}._-]+"), "-").trim('-').ifBlank { "materials" }
+        try {
+            export.launch("Knowledge-Hub-$name-${System.currentTimeMillis()}.zip")
+        } catch (_: android.content.ActivityNotFoundException) {
+            preparedArchive = null
+            choosingArchiveDestination = false
+            postNotice("Не удалось открыть выбор файла назначения")
         }
     }
     fun prepareExport() {
-        if (preparingArchive) return
-        showBackup = false
-        preparingArchive = true
-        scope.launch {
-            try {
-                preparedArchive = withContext(Dispatchers.IO) { store.prepareArchiveExport() }
-                val name = project.name.replace(Regex("[^\\p{L}\\p{N}._-]+"), "-").trim('-').ifBlank { "materials" }
-                export.launch("Knowledge-Hub-$name-${System.currentTimeMillis()}.zip")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                preparedArchive = null
-                message = e.message?.take(250) ?: "Не удалось подготовить архив"
-            } finally {
-                preparingArchive = false
-            }
+        if (archiveBusy) return
+        archiveWork.start(ArchiveOperation.Preparing, "Не удалось подготовить архив") {
+            ArchiveCompletion.Prepared(store.prepareArchiveExport())
         }
     }
     fun importArchive(uri: Uri, target: LibraryProject, keepLocalTagRules: Boolean = false, createNew: Boolean = false) {
-        if (importingArchive) return
-        importingArchive = true
-        scope.launch {
+        val app = context.applicationContext
+        archiveWork.start(ArchiveOperation.Restoring, "Не удалось прочитать архив") {
             try {
-                val report = withContext(Dispatchers.IO) {
-                    val input = context.contentResolver.openInputStream(uri) ?: error("Архив недоступен")
-                    input.use {
-                        if (createNew) projects.restoreNew(target, it)
-                        else LibraryStore.get(context, target.id).importPortableArchive(it, keepLocalTagRules)
-                    }
+                val input = resolver.openInputStream(uri) ?: error("Архив недоступен")
+                val report = input.use {
+                    if (createNew) projects.restoreNew(target, it)
+                    else LibraryStore.get(app, target.id).importPortableArchive(it, keepLocalTagRules)
                 }
-                if (createNew) profiles = projects.list()
-                stagedArchiveUri = null
-                message = buildList {
-                    add("«${target.name}» · добавлено ${report.visibleImported}")
-                    if (report.collectionsImported > 0) add("коллекций ${report.collectionsImported}")
-                    if (report.enriched > 0) add("дополнено ${report.enriched}")
-                    if (report.skipped > 0) add("совпадений ${report.skipped}")
-                    if (report.tagAliasesImported > 0) add("вариантов тегов ${report.tagAliasesImported}")
-                }.joinToString(" · ")
-            } catch (e: ArchiveMergeConflictException) {
-                stagedArchiveUri = uri
-                conflictTarget = target
-                importConflict = e.report
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                stagedArchiveUri = null
-                message = e.message?.take(250) ?: "Не удалось прочитать архив"
-            } finally {
-                importingArchive = false
+                ArchiveCompletion.Restored(target, report, createNew)
+            } catch (conflict: ArchiveMergeConflictException) {
+                ArchiveCompletion.Conflict(uri, target, conflict.report)
             }
         }
     }
@@ -439,7 +638,7 @@ private fun RecoveryLibrary(
         if (uri != null) {
             val target = if (newName != null && targetId != null) LibraryProject(targetId, newName)
                 else projects.list().firstOrNull { it.id == targetId }
-            if (target == null) message = "Профиль недоступен. Выберите его заново."
+            if (target == null) postNotice("Профиль недоступен. Выберите его заново.")
             else importArchive(uri, target, createNew = newName != null)
         }
     }
@@ -456,7 +655,7 @@ private fun RecoveryLibrary(
         } catch (_: android.content.ActivityNotFoundException) {
             archiveTargetId = null
             archiveNewName = null
-            message = "Не удалось открыть выбор архива"
+            postNotice("Не удалось открыть выбор архива")
         }
     }
     var pendingFiles by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
@@ -470,6 +669,21 @@ private fun RecoveryLibrary(
         }
         retainedFileGrants = retainedFileGrants.filter { Uri.parse(it) in keep }
         pendingFiles = emptyList()
+    }
+    fun markFilesQueued(transferred: Set<String>) {
+        retainedFileGrants = retainedFileGrants.filterNot { it in transferred }
+        clearPickedFiles()
+        addOpen = false
+        linkedArticle = null
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val queueAvailable = selected == null && !reelsOpen && aiMaterialId == null
+            val result = snackbar.showSnackbar("Файлы добавлены в очередь", actionLabel = "Очередь".takeIf { queueAvailable },
+                withDismissAction = true, duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed && selected == null && !reelsOpen && aiMaterialId == null) {
+                management = LibraryManagement.ImportQueue
+            }
+        }
     }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -494,13 +708,47 @@ private fun RecoveryLibrary(
             "Файлы доступны в материале"
         }
     }
-    fun send(a:JSONObject) {runCatching { val file=store.localFile(a)?:error("Файл не найден");val uri=FileProvider.getUriForFile(context,context.packageName+".files",file);context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(a.text("mimeType")).putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"Отправить файл")) }.onFailure{message="Не удалось открыть отправку файла"}}
+    fun attachToMaterial(id: String) {
+        attachmentTarget = id
+        try {
+            pickAttachments.launch(arrayOf("image/*", "video/*", "application/pdf"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            attachmentTarget = null
+            postNotice("Не удалось открыть выбор файлов")
+        }
+    }
+    fun openOriginalSource(raw: String) {
+        val url = sourceOpeningUrl(raw)
+        if (url == null) postNotice("Ссылка на источник недоступна")
+        else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { postNotice("Не удалось открыть источник") }
+    }
+    fun saveMediaFile(asset: JSONObject) {
+        saveAsset = asset.toString()
+        try {
+            saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") })
+        } catch (_: android.content.ActivityNotFoundException) {
+            saveAsset = null
+            mediaFileError = "Не удалось открыть выбор файла назначения"
+        }
+    }
+    fun send(asset: JSONObject) {
+        runCatching {
+            val file = store.localFile(asset) ?: error("Файл не найден")
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+            val sendIntent = Intent(Intent.ACTION_SEND).setType(asset.text("mimeType"))
+                .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(Intent.createChooser(sendIntent, "Поделиться файлом"))
+        }.onFailure { shareError = true }
+    }
     BackHandler(aiMaterialId == null && (selected != null || reelsOpen)) {
         if (selected != null) closeDetail() else reelsOpen = false
     }
     BackHandler(aiMaterialId == null && selected == null && !reelsOpen && management == null && collection != null && collectionAnalysis == null) {
-        openCollection(currentCollection?.settings?.parentId)
+        closeCollection()
     }
+    BackHandler(searchCatalogReturn != null && inCatalog && selected == null && !reelsOpen &&
+        aiMaterialId == null && management == null && !searchOpen, ::returnFromSearchCatalog)
     BackHandler(management != null && selected == null && aiMaterialId == null) { management = null }
     BackHandler(aiMaterialId != null, ::returnFromAi)
     fun openSettings() {
@@ -511,21 +759,26 @@ private fun RecoveryLibrary(
         scope.launch { drawerState.close(); action() }
     }
     @Composable
-    fun DetailScreen(id: String, ids: List<String>, foreground: Boolean) {
+    fun DetailScreen(id: String, ids: List<String>, key: String, foreground: Boolean, playbackAllowed: Boolean = foreground) {
         val entries = remember(ids, materialById) { ids.mapNotNull(materialById::get) }
-        if (entries.isNotEmpty()) stateHolder.SaveableStateProvider("detail:$id") {
+        if (entries.isNotEmpty()) stateHolder.SaveableStateProvider(key) {
             RecoveryDetail(
                 entries, id, store, onBack = ::closeDetail,
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
                 onAnalyze = { id -> aiMaterialId = id },
-                onOpenReference = ::openAiMaterial,
+                onOpenReference = ::openReferencedMaterial,
+                onOpenReferenceAttachment = { material, attachment -> openReferencedMaterial(material, attachment) },
+                onOpenReferenceTime = { material, attachment, time -> openReferencedMaterial(material, attachment, time) },
                 referenceLibrary = all,
-                foreground = foreground,
-                fromCollection = collection != null && !returnToSearch,
+                relatedIndex = relatedIndex,
+                topicDisplayLabels = topicLabels,
+                foreground = foreground, playbackAllowed = playbackAllowed,
+                fromCollection = collection != null && !returnToSearch && readerHistory.isEmpty(),
                 initialFullscreenPosition = initialFullscreenPosition,
-                initialFullscreenPlaying = initialFullscreenPlaying,
-                onReturnFullscreenPlayback = if (reelsOpen && initialFullscreenPlaying != null) {
-                    { entry, asset, playback -> reelsFullscreenPlayback[videoPlaybackKey(entry.id, asset)] = playback }
+                collectionVideoSequence = collectionVideoSequence,
+                initialFullscreenPlayback = initialFullscreenPlayback,
+                onReturnFullscreenPlayback = if (reelsOpen && initialFullscreenPlayback != null) {
+                    { entry, asset, playback -> reelsFullscreenPlayback.storePlayback(videoPlaybackKey(entry.id, asset), playback) }
                 } else null,
                 initialMediaAttachment = initialCollectionAttachment,
                 onExitInitialFullscreen = ::closeDetail,
@@ -541,62 +794,77 @@ private fun RecoveryLibrary(
                     }) { store.setDeleted(id, true); null }
                 },
                 onRetry = { id -> task { store.requestImportRetry(id); null } },
-                onSave = { asset ->
-                    saveAsset = asset.toString()
-                    saveFile.launch(asset.text("displayName").ifBlank { asset.text("fileName") })
-                },
+                onSave = ::saveMediaFile,
+                fullscreenSnackbar = snackbar,
+                onFullscreenWindow = { open -> fullscreenMediaWindows += if (open) 1 else -1 },
                 onSend = ::send,
                 onSaveLinkedArticle = { url ->
                     linkedArticle = url
                     addOpen = true
                 },
-                onAttach = { id ->
-                    attachmentTarget = id
-                    try {
-                        pickAttachments.launch(arrayOf("image/*", "video/*"))
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        attachmentTarget = null
-                        message = "Не удалось открыть выбор файлов"
-                    }
-                },
+                onAttach = ::attachToMaterial,
             )
         } else if (foreground) LaunchedEffect(id) { closeDetail() }
     }
     fun selectCatalogLayout(count: Int, feed: Boolean) {
-        columns = count
-        feedView = feed
-        prefs.edit().putInt("columns", count).putBoolean("feedView", feed).apply()
+        val layout = CatalogLayout.selected(count, feed)
+        if (layout != catalogLayout) catalogReturnPosition = null
+        val searchOrigin = searchCatalogReturn
+        if (searchOrigin != null && layout == CatalogLayout.Project) {
+            restoreCatalogBeforeSearch()
+            nav = "Библиотека"
+        }
+        if (layout != CatalogLayout.Project) regularLayout = layout
+        val persistedLayout = if (searchOrigin != null && layout != CatalogLayout.Project) {
+            if (searchOrigin.layout == CatalogLayout.Project) CatalogLayout.Project
+            else {
+                searchCatalogReturn = searchOrigin.copy(layout = layout)
+                layout
+            }
+        } else {
+            if (layout == CatalogLayout.Project && catalogLayout != CatalogLayout.Project) {
+                regularSelection = catalogSelection()
+                projectSelection?.let(::applyCatalogSelection) ?: resetCatalog()
+            } else if (layout != CatalogLayout.Project && catalogLayout == CatalogLayout.Project) {
+                projectSelection = catalogSelection()
+                regularSelection?.let(::applyCatalogSelection) ?: resetCatalog()
+                regularSelection = null
+            }
+            layout
+        }
+        prefs.edit().putInt("columns", persistedLayout.columns).putBoolean("feedView", persistedLayout == CatalogLayout.Feed)
+            .putString("regular-catalog-layout", regularLayout.name).apply()
+        catalogLayout = layout
         layoutOpen = false
     }
     fun openReels() {
-        reelsIds = visible.filter { it.isReel() && (it.hiddenMedia.isEmpty() ||
+        reelsIds = (if (CatalogLayout.selected(columns, feedView) == CatalogLayout.Project) catalogEntries else visible).filter { it.isReel() && (it.hiddenMedia.isEmpty() ||
             it.content.any { asset -> asset.text("mimeType").startsWith("video/") }) }.map { it.id }
         stateHolder.removeState("reels")
         reelsFullscreenPlayback.clear()
         layoutOpen = false
         reelsOpen = true
     }
-    fun openCatalogFilters(page: String) {
-        filterTagsExpanded = false
-        filterDraft = materialFilters.copy(
-            section = activeSection, formats = materialFilters.formats.filter { it in materialFormats },
-            sort = if (materialFilters.oldestFirst) SortOldest else SortNewest,
-        )
-        sheet = page
+    fun openCatalogFilters() {
+        stateHolder.removeState("material-filters")
+        filterDraft = activeFilters.normalized(tagAliases)
+        sheet = "Фильтры"
     }
     @Composable
-    fun CatalogScreen() {
-        stateHolder.SaveableStateProvider("catalog") {
+    fun CatalogScreen(restoreViewport: Boolean = true) {
+        stateHolder.SaveableStateProvider(if (searchCatalogReturn == null) "catalog" else "catalog-from-search") {
             val contextName = "Избранное".takeIf { favoritesOnly }
-            LibraryCatalog(catalogEntries, visible, store, source, topic, columns, feedView, materialFilters,
-                contextName, query, "$query|$favoritesOnly|$saveRevision", filtering, filterError,
+            LibraryCatalog(if (projectView) displayedEntries else catalogEntries, visible, store, selectedSources, topic, columns, feedView, materialFilters,
+                contextName, searchTagScope?.let { "#$it" } ?: query, "$query|$searchTagScope|$favoritesOnly|$saveRevision", catalogFiltering, filterError,
                 onAdd = { addOpen = true }, onOpenSettings = ::openSettings,
-                onSource = { source = it }, onTopic = {
+                onSearch = { openSearch() },
+                onSource = { selectedSource = toggleCatalogSource(selectedSources, it).firstOrNull() }, onTopic = {
                     topic = if (topic == it) null else it
                     materialFilters = materialFilters.copy(section = null)
                 },
-                onFilters = { openCatalogFilters("Фильтры") },
+                onFilters = ::openCatalogFilters,
                 onLayoutSelect = ::selectCatalogLayout,
+                onChooseLayout = { layoutOpen = true },
                 savedTopics = savedTopics,
                 illustratedTopics = illustratedTopics,
                 projectId = project.id,
@@ -612,38 +880,112 @@ private fun RecoveryLibrary(
                 onNewTopic = { newTopicError = null; newTopicOpen = true },
                 onTopicSettings = { topicDesignOpen = true },
                 topicLabels = topicLabels,
+                topicAppearanceRevision = topicAppearanceRevision,
                 onChooseTopicLabel = { name, label ->
-                    val default = if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name
-                    topicLabels = if (label.isBlank() || label == default) topicLabels - name else topicLabels + (name to label)
-                    prefs.writeTopicLabels(topicLabels)
+                    synchronized(topicAppearanceLock) {
+                        val default = if (name == ALL_TOPICS_COVER) ALL_TOPICS_LABEL else name
+                        val savedLabels = prefs.readTopicLabels()
+                        topicLabels = if (label.isBlank() || label == default) savedLabels - name else savedLabels + (name to label)
+                        prefs.writeTopicLabels(topicLabels)
+                    }
                 },
-                onOpen = {
-                    detailIds = visible.map(LibraryEntry::id)
+                onOpen = {},
+                onOpenOrdered = { id, attachment, ids ->
+                    rememberCatalogPosition()
+                    detailIds = ids
+                    initialCollectionAttachment = attachment
                     selectedFromCatalog = true
-                    selected = it
+                    selected = id
                 },
                 topicSection = activeSection,
-                onEditMaterial = { quickEditId = it },
+                onEditMaterial = { id ->
+                    if (materialById[id]?.savedInNotes == true) {
+                        noteEditorId = id
+                    } else quickEditId = id
+                },
+                projectReasons = projectReasons,
+                onRetryProject = { id -> task { store.requestImportRetry(id); null } },
+                onOpenProjectSource = ::openOriginalSource, onAttachProject = ::attachToMaterial,
+                sourceEntries = all,
                 sourceDisplayMode = sourceDisplayMode,
                 sourceIconShape = sourceIconShape,
                 onSourceSettings = { sourceAppearanceOpen = true },
+                onBrowseTags = { openSearch(SearchCategory.Tags) },
+                onBackToSearch = if (searchCatalogReturn != null) ::returnFromSearchCatalog else null,
+                grid = activeCatalogGrid,
+                restorePosition = catalogReturnPosition.takeIf { restoreViewport && selected == null && inCatalog },
+                onPositionRestored = { catalogReturnPosition = null },
             )
         }
     }
     val catalogDestination = when {
-        loading || aiMaterialId != null || reelsOpen || management != null || !inCatalog -> OtherLibraryScreen
-        selected != null && selectedFromCatalog -> CatalogMaterialScreen(selected!!, detailIds)
+        loading || aiMaterialId != null || reelsOpen || management != null || !inCatalog || noteEditorOpen -> OtherLibraryScreen
+        selected != null && selectedFromCatalog -> CatalogMaterialScreen(selected!!, detailIds, readerKey(selected!!, readerToken))
         selected == null -> CatalogHomeScreen
         else -> OtherLibraryScreen
     }
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val drawerVisible = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
-    val overlayOpen = searchOpen || addOpen || sheet != null || layoutOpen || sourceAppearanceOpen || topicDesignOpen || newTopicOpen ||
-        aiConnectionsOpen || addingProfile || editingProfile != null || showBackup || chooseImportProject ||
-        importConflict != null || buildingCarousel ||
+    var importSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(selected, reelsOpen, aiMaterialId) {
+        if (selected != null || reelsOpen || aiMaterialId != null) {
+            snackbar.currentSnackbarData?.takeIf { it.visuals.actionLabel == "Очередь" }?.dismiss()
+        }
+    }
+    val showBottomNavigation = selected == null && !reelsOpen && aiMaterialId == null && management == null && !noteEditorOpen
+    val formOpen = importSettingsOpen || searchOpen || addOpen || sheet != null || layoutOpen || sourceAppearanceOpen || topicDesignOpen || newTopicOpen ||
+        aiConnectionsOpen || addingProfile || editingProfile != null || chooseImportProject ||
+        buildingCarousel ||
         editId != null || quickEditId != null || collectionItem != null || createCollection || editCollectionRule != null ||
-        moveCollectionParent != null || coverActions != null || coverEditor != null || message != null
+        moveCollectionParent != null || coverActions != null || coverEditor != null || noteEditorOpen || quickNoteFolder != null
+    val overlayOpen = formOpen || importConflict != null
+    val archiveResult = archiveWork.completion
+    LaunchedEffect(archiveResult) {
+        if (archiveResult == null) return@LaunchedEffect
+        archiveWork.acknowledge(archiveResult)
+        when (archiveResult) {
+            is ArchiveCompletion.Prepared -> {
+                if (management == LibraryManagement.Backup && !drawerVisible && !overlayOpen && pendingShare == null) {
+                    preparedArchive = archiveResult.archive
+                    chooseArchiveDestination()
+                } else {
+                    postNotice("Проверка ZIP завершена. Откройте резервное копирование, чтобы сохранить копию.")
+                }
+            }
+            ArchiveCompletion.Written -> postNotice("Архив сохранён")
+            is ArchiveCompletion.Restored -> {
+                if (archiveResult.created) profiles = projects.list()
+                stagedArchiveUri = null
+                val report = archiveResult.report
+                postNotice(buildList {
+                    add("«${archiveResult.target.name}» · добавлено ${report.visibleImported}")
+                    if (report.collectionsImported > 0) add("коллекций ${report.collectionsImported}")
+                    if (report.enriched > 0) add("дополнено ${report.enriched}")
+                    if (report.skipped > 0) add("совпадений ${report.skipped}")
+                    if (report.tagAliasesImported > 0) add("вариантов тегов ${report.tagAliasesImported}")
+                    if (report.topicAppearanceImported) add("оформление тем восстановлено")
+                    if (report.topicAppearancePending) add("оформление тем будет применено при открытии профиля")
+                }.joinToString(" · "))
+            }
+            is ArchiveCompletion.Conflict -> archiveWork.showConflict(archiveResult)
+            is ArchiveCompletion.Failure -> {
+                preparedArchive = null
+                stagedArchiveUri = null
+                postNotice(archiveResult.message)
+            }
+        }
+    }
+    LaunchedEffect(pendingShare, overlayOpen, drawerVisible, archivePickerOpen, archiveWork.operation, archiveResult) {
+        if (pendingShare != null && !overlayOpen && !archivePickerOpen &&
+            archiveWork.operation != ArchiveOperation.Preparing && archiveResult == null) {
+            if (drawerVisible) drawerState.close()
+            else {
+                showingSharedDraft = true
+                addOpen = true
+            }
+        }
+    }
     val settingsSwipeEnabled = !drawerVisible && !loading && selected == null && aiMaterialId == null &&
         !reelsOpen && management == null && !overlayOpen &&
         (inCatalog || (nav == "Коллекции" && collection == null))
@@ -651,7 +993,13 @@ private fun RecoveryLibrary(
         ModalNavigationDrawer(drawerState = drawerState, gesturesEnabled = drawerState.isOpen, drawerContent = {
             LibrarySettingsDrawer(drawerState, project, profiles, onClose = { leaveSettings() },
                 onActivate = { profile -> leaveSettings {
-                    runCatching { onActivate(profile) }.onFailure { message = it.message ?: "Не удалось переключить профиль" }
+                    if (archiveWork.operation != null || archiveWork.completion != null || choosingArchiveDestination || archiveTargetId != null) {
+                        postNotice("Дождитесь завершения операции с ZIP")
+                    } else {
+                        runCatching { onActivate(profile) }
+                            .onSuccess { aiChatSession.cancel() }
+                            .onFailure { postNotice(it.message ?: "Не удалось переключить профиль") }
+                    }
                 } },
                 onEditProfile = { profile -> leaveSettings { editingProfile = profile.id } },
                 onAddProfile = { leaveSettings { addingProfile = true } },
@@ -660,21 +1008,40 @@ private fun RecoveryLibrary(
                 onTopicDesign = { leaveSettings { topicDesignOpen = true } },
                 onAi = { leaveSettings { aiConnectionsOpen = true } },
                 onHistory = { leaveSettings { management = LibraryManagement.Imports } },
-                onBackup = { leaveSettings { showBackup = true } },
+                onImportSettings = { leaveSettings { importSettingsOpen = true } },
+                onBackup = { leaveSettings { management = LibraryManagement.Backup } },
                 onTrash = { leaveSettings { management = LibraryManagement.Trash } },
+                onTags = { leaveSettings { sheet = "Управление тегами" } },
             )
         }) {
         Scaffold(modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .then(if (drawerVisible) Modifier.semantics { hideFromAccessibility() }
             else Modifier.openSettingsFromLeftEdge(settingsSwipeEnabled,
                 WindowInsets.systemGestures.getLeft(density, layoutDirection), ::openSettings)),
-            contentWindowInsets=WindowInsets(0,0,0,0),containerColor=HubPalette.Background,snackbarHost={SnackbarHost(snackbar)},bottomBar={if(selected==null && !reelsOpen && aiMaterialId == null && management == null) {
-            Box(Modifier.onSizeChanged { catalogBottomPadding = with(density) { it.height.toDp() } }) {
+            contentWindowInsets=WindowInsets(0,0,0,0), containerColor=HubPalette.Background,
+            snackbarHost = {
+                if (fullscreenMediaWindows == 0) {
+                    SnackbarHost(snackbar, if (showBottomNavigation) Modifier else Modifier.navigationBarsPadding())
+                }
+            }, bottomBar = { if (showBottomNavigation) {
+            Column(Modifier.onSizeChanged { catalogBottomPadding = with(density) { it.height.toDp() } }) {
+                if (pendingImportCount > 0) {
+                    TextButton(onClick = { management = LibraryManagement.ImportQueue },
+                        modifier = Modifier.align(Alignment.End).padding(horizontal = HubDimensions.ItemGap)
+                            .heightIn(min = HubDimensions.TouchTarget).testTag("active-import-queue")) {
+                        Glyph("download", HubPalette.Accent, 18.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Загрузки · $pendingImportCount", style = HubType.Metadata)
+                    }
+                }
                 RecoveryBottomBar(nav) { label ->
                     when (label) {
                         "Добавить" -> addOpen = true
-                        "Поиск" -> openSearch()
-                        else -> nav = label
+                        else -> {
+                            if (inCatalog && label != "Библиотека" && searchCatalogReturn == null) rememberCatalogPosition()
+                            if (label != "Библиотека") restoreCatalogBeforeSearch()
+                            nav = label
+                        }
                     }
                 }
             }
@@ -694,7 +1061,7 @@ private fun RecoveryLibrary(
                                 togetherWith fadeOut(tween(CoverMotionMs / 2, easing = LinearEasing))).using(null)
                         } else (EnterTransition.None togetherWith ExitTransition.None).using(null)
                     },
-                    contentKey = { if (it is CatalogMaterialScreen) it.id else it },
+                    contentKey = { if (it is CatalogMaterialScreen) it.readerKey else it },
                 ) { destination ->
                     val foreground = destination == catalogDestination
                     LaunchedEffect(catalogTransition.isRunning, catalogDestination) {
@@ -720,8 +1087,9 @@ private fun RecoveryLibrary(
                             CompositionLocalProvider(LocalCatalogCoverMotion provides CatalogCoverMotion(
                                 shared, this@AnimatedContent, animatedMaterial?.id, coverPreview)) {
                                 when (destination) {
-                                    CatalogHomeScreen -> CatalogScreen()
-                                    is CatalogMaterialScreen -> DetailScreen(destination.id, destination.ids, foreground)
+                                    CatalogHomeScreen -> CatalogScreen(restoreViewport = !catalogTransition.isRunning)
+                                    is CatalogMaterialScreen -> DetailScreen(destination.id, destination.ids, destination.readerKey, foreground,
+                                        foreground && !overlayOpen && !drawerVisible)
                                     OtherLibraryScreen -> Unit
                                 }
                             }
@@ -729,49 +1097,67 @@ private fun RecoveryLibrary(
                             if (loading) "loading" else if (aiMaterialId != null) "ai-material"
                             else if (selected != null) "detail" else management?.name ?: nav)) {
                             if(loading)Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator();Spacer(Modifier.height(12.dp));Text("Восстановление локальной библиотеки…",fontSize=14.sp)}
-                            else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
-                                RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openAiMaterial)
+                            else if (noteEditorOpen) key(noteEditorId, newNoteFolder) {
+                                val current = materialById[noteEditorId]
+                                val initial = remember { current }
+                                val entry = current ?: initial
+                                fun closeNoteEditor() { noteEditorId = null; newNoteFolder = null }
+                                if (noteEditorId == null || entry != null) NoteEditor(store, entry,
+                                    initialFolder = newNoteFolder.orEmpty(), fullscreen = true,
+                                    onOpenMaterial = { id -> closeNoteEditor(); openReferencedMaterial(id) },
+                                    onClose = ::closeNoteEditor)
+                                else {
+                                    BackHandler(onBack = ::closeNoteEditor)
+                                    Column {
+                                        HubPageHeader("Заметка", back = ::closeNoteEditor)
+                                        HubScreenState("edit", "Заметка недоступна", Modifier.padding(HubDimensions.PagePadding))
+                                    }
+                                }
                             }
-                            else if (selected != null) DetailScreen(selected!!, detailIds, foreground = true)
+                            else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
+                                RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi, ::openReferencedMaterial)
+                            }
+                            else if (selected != null) DetailScreen(selected!!, detailIds, readerKey(selected!!, readerToken),
+                                foreground = true, playbackAllowed = !overlayOpen && !drawerVisible)
                             else if (reelsOpen) {
                                 val entries = remember(reelsIds, materialById) { reelsIds.mapNotNull(materialById::get) }
+                                var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }
                                 stateHolder.SaveableStateProvider("reels") {
                                     ReelsViewer(entries, store, onClose = { reelsOpen = false },
                                         onDetails = { id -> detailIds = reelsIds; selected = id },
+                                        onSave = ::saveMediaFile, onShare = ::send,
                                         resumedPlayback = reelsFullscreenPlayback,
+                                        playingAllowed = !overlayOpen && !drawerVisible && frameRequest == null,
                                         onPlaybackEnd = { id, asset, playback ->
-                                            reelsFullscreenPlayback[videoPlaybackKey(id, asset)] = playback
+                                            reelsFullscreenPlayback.storePlayback(videoPlaybackKey(id, asset), playback)
                                         },
                                         onFullscreen = { id, asset, playback ->
                                             detailIds = reelsIds
                                             initialCollectionAttachment = asset.text("id")
                                             initialFullscreenPosition = playback.positionMs
-                                            initialFullscreenPlaying = playback.playing
+                                            initialFullscreenPlayback = playback
                                             selected = id
                                         }, onRetry = { id -> task { store.requestImportRetry(id); null } },
-                                        onOpenSource = { url ->
-                                            val uri = Uri.parse(url)
-                                            if (uri.scheme == "https" && instagramPostIdentity(url) != null) {
-                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                                                    .onFailure { message = "Не удалось открыть источник" }
-                                            }
-                                        }, onFrame = { entry, asset, time ->
-                                            task {
-                                                val file = checkNotNull(store.localFile(asset)) { "Видео недоступно" }
-                                                val image = extractVideoFrame(file, time)
-                                                try { storeDerivedImage(store, entry.id, asset, image, timeMs = time) }
-                                                finally { image.recycle() }
-                                                "Кадр сохранён в материале"
-                                            }
+                                        onOpenSource = ::openOriginalSource, onFrame = { entry, asset, time ->
+                                            frameRequest = videoFrameRequest(entry, asset, time)
                                         })
                                 }
-                            } else if (management == LibraryManagement.Imports) {
+                                frameRequest?.let { request ->
+                                    VideoFrameCaptureSheet(request, store, onDismiss = {
+                                        if (frameRequest == request) frameRequest = null
+                                    }) {
+                                        if (frameRequest != request) return@VideoFrameCaptureSheet
+                                        frameRequest = null
+                                        postNotice("Кадр сохранён в материале")
+                                    }
+                                }
+                            } else if (management == LibraryManagement.Imports || management == LibraryManagement.ImportQueue) {
                                 stateHolder.SaveableStateProvider("import-queue") {
                                     DownloadHistoryScreen(all, store, onBack = { management = null }, onOpen = { id ->
                                         detailIds = listOf(id)
                                         initialCollectionAttachment = null
                                         initialFullscreenPosition = null
-                                        initialFullscreenPlaying = null
+                                        initialFullscreenPlayback = null
                                         selected = id
                                     }, onOpenMedia = { id, attachment ->
                                         val openTopic = materialById[id]?.topic
@@ -779,58 +1165,98 @@ private fun RecoveryLibrary(
                                             .ifEmpty { listOf(id) }
                                         initialCollectionAttachment = attachment
                                         initialFullscreenPosition = 0L
-                                        initialFullscreenPlaying = null
+                                        initialFullscreenPlayback = null
                                         selected = id
                                     }, onSource = { url ->
                                         val uri = Uri.parse(url)
                                         if (uri.scheme !in setOf("https", "http") || uri.host.isNullOrBlank()) {
-                                            message = "Ссылка на источник недоступна"
+                                            postNotice("Ссылка на источник недоступна")
                                         } else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                                            .onFailure { message = "Не удалось открыть источник" }
+                                            .onFailure { postNotice("Не удалось открыть источник") }
                                     }, onCancel = { id -> task {
                                         store.cancelPendingImport(id)
                                         null
-                                    } }, onRetry = { id -> task { store.requestImportRetry(id); null } })
+                                    } }, onRetry = { id -> task { store.requestImportRetry(id); null } },
+                                        queue = management == LibraryManagement.ImportQueue, onQueueChange = {
+                                            management = if (it) LibraryManagement.ImportQueue else LibraryManagement.Imports
+                                        })
                                 }
+                            } else if (management == LibraryManagement.Backup) {
+                                LibraryBackupScreen(project, archiveWork.operation, archiveBusy,
+                                    onBack = { management = null }, onExport = ::prepareExport,
+                                    onImport = { stagedArchiveUri = null; chooseImportProject = true },
+                                    onRestoreVersion = { uri -> stagedArchiveUri = uri; chooseImportProject = true })
                             } else if (management == LibraryManagement.Trash) {
                                 val deleted by produceState<Result<List<DeletedMaterial>>?>(null, all, trashReload) {
                                     value = withContext(Dispatchers.IO) { runCatching { store.deletedEntries() } }
                                 }
                                 LibraryTrashScreen(deleted, onBack = { management = null }, onReload = { trashReload++ },
-                                    onRestore = { ids -> task { store.restoreDeleted(ids); null } })
+                                    onRestore = store::restoreDeleted)
                             } else if (collection != null && collectionAnalysis == collection) {
                                 val scopeEntries = remember(collectionEntries, collectionChildren, materialById, analysisIncludesChildren) {
                                     if (analysisIncludesChildren) combinedCollectionEntries(collectionEntries,
                                         collectionChildren[collection].orEmpty(), collectionChildren, materialById) else collectionEntries
                                 }
                                 RecoveryAiCenter(scopeEntries, store, aiChatSession, onBack = { collectionAnalysis = null },
-                                    onOpenSaved = { id -> collectionAnalysis = null; openAiMaterial(id) },
-                                    initialMode = AiCenterMode.Research, scopeName = currentCollection?.name)
+                                    onOpenSaved = { id -> collectionAnalysis = null; openReferencedMaterial(id) },
+                                    initialMode = AiCenterMode.Research, scopeName = currentCollection?.name, collectionId = collection)
                             } else if (collection != null) stateHolder.SaveableStateProvider("collection:$collection") {
                                 var collectionFolders by rememberSaveable { mutableStateOf(false) }
                                 var collectionFilter by rememberSaveable { mutableStateOf(CollectionMediaFilter.All) }
+                                val manualCollection = currentCollection?.takeIf { it.settings.rule == null }
                                 CollectionGallery(currentCollection?.name.orEmpty(), collectionEntries, store,
                                     loading = false, error = null, filter = collectionFilter, folders = collectionFolders,
                                     onFilter = { collectionFilter = it }, onFolders = { collectionFolders = it },
-                                    onBack = { openCollection(currentCollection?.settings?.parentId) }, onOpen = { id, attachment, ids ->
+                                    onBack = ::closeCollection, onOpen = { id, attachment, ids ->
                                         detailIds = ids
                                         initialCollectionAttachment = attachment
                                         selected = id
                                     }, children = collectionChildren[collection].orEmpty(), collectionsByParent = collectionChildren,
                                     materialById = materialById,
                                     childCounts = collectionChildCounts,
-                                    rule = currentCollection?.settings?.rule, onOpenChild = ::openCollection,
+                                    rule = currentCollection?.settings?.rule, onOpenChild = { child -> openCollection(child) },
                                     onCreateChild = { startCollection(collection) }, onCollectionActions = { coverActions = it },
-                                    onAnalyze = { analysisIncludesChildren = !collectionFolders; collectionAnalysis = collection })
+                                    onAnalyze = { analysisIncludesChildren = !collectionFolders; collectionAnalysis = collection }, tagAliases = tagAliases,
+                                    manualOrder = manualCollection?.settings?.materialOrder.orEmpty(),
+                                    onMoveMember = manualCollection?.let { item -> { id, direction ->
+                                        task { store.moveCollectionMaterial(item.id, id, direction); null }
+                                    } },
+                                    onRemoveMembers = manualCollection?.let { item -> { ids ->
+                                        task { store.removeCollectionMembers(item.id, ids); "Материалы убраны из коллекции" }
+                                    } },
+                                    onWatchVideos = { id, attachment, ids ->
+                                        detailIds = ids
+                                        initialCollectionAttachment = attachment
+                                        initialFullscreenPosition = 0
+                                        collectionVideoSequence = true
+                                        selected = id
+                                    })
                             } else when(nav) {
                                 "Коллекции" -> stateHolder.SaveableStateProvider("collection-board") {
                                     CollectionBoard(collectionChildren[null].orEmpty(), all.count { it.favorite }, store,
-                                        onFavorite = { resetCatalog(); favoritesOnly = true; nav = "Библиотека" },
-                                        onOpen = ::openCollection, onCreate = { startCollection() }, onEdit = { coverActions = it },
-                                        materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings)
+                                        onFavorite = {
+                                            if (projectView) selectCatalogLayout(regularLayout.columns, regularLayout == CatalogLayout.Feed)
+                                            resetCatalog()
+                                            favoritesOnly = true
+                                            nav = "Библиотека"
+                                        },
+                                        onOpen = { id -> recentCollectionRoot = id.takeIf { recentCollectionsOpen }; openCollection(id) },
+                                        onCreate = { startCollection() }, onEdit = { coverActions = it },
+                                        materialById = materialById, childCounts = collectionChildCounts, onSettings = ::openSettings,
+                                        onSearch = { openSearch() }, searchableCollections = collections,
+                                        recent = recentCollections.mapNotNull(collectionsById::get), showingRecent = recentCollectionsOpen,
+                                        onRecent = { recentCollectionsOpen = it })
                                 }
                                 "AI" -> stateHolder.SaveableStateProvider("ai-center") {
-                                    RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openAiMaterial)
+                                    RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openReferencedMaterial,
+                                        onSearch = { openSearch() }, onImportSettings = { importSettingsOpen = true })
+                                }
+                                "Заметки" -> stateHolder.SaveableStateProvider("notes") {
+                                    RecoveryNotes(all, notesLinks, store, onSearch = { openSearch() }, onOpen = { id, attachment ->
+                                        openReferencedMaterial(id)
+                                        initialCollectionAttachment = attachment
+                                    }, onEdit = { noteEditorId = it }, onCompose = { quickNoteFolder = it },
+                                        resetSelection = notesSelectionReset)
                                 }
                                 else -> CatalogScreen()
                             }
@@ -839,6 +1265,10 @@ private fun RecoveryLibrary(
                 }
             }
         }
+        }
+        quickNoteFolder?.let { folder ->
+            NoteEditor(store, initialFolder = folder, fullscreen = false,
+                onExpand = { newNoteFolder = folder; quickNoteFolder = null }, onClose = { quickNoteFolder = null })
         }
         val profileToEdit = profiles.firstOrNull { it.id == editingProfile }
         if (addingProfile || profileToEdit != null) {
@@ -859,16 +1289,8 @@ private fun RecoveryLibrary(
                 sourcePreferences.mode = it
                 sourceDisplayMode = it
             })
+        if (importSettingsOpen) ImportSettingsSheet(project.id, assignableTopics, collections) { importSettingsOpen = false }
         if (aiConnectionsOpen) RecoveryAiSettingsSheet(aiChatSession) { aiConnectionsOpen = false }
-        if (showBackup) PostActionSheet("Резервная копия и перенос", { showBackup = false }) {
-            Text("Текущий проект · ${project.name}", color = HubPalette.Muted)
-            Text("В ZIP войдут материалы, файлы, коллекции, заметки и корзина этого профиля. Ключи ИИ не включены. Архив без пароля, храните его в защищённом месте.", color = HubPalette.Muted)
-            PostAction("download", "Сохранить копию проекта", ::prepareExport)
-            PostAction("folder", "Восстановить или объединить из ZIP") {
-                showBackup = false
-                chooseImportProject = true
-            }
-        }
         if (chooseImportProject) LibraryProjectSheet(project, projects.list(), {
             chooseImportProject = false
             stagedArchiveUri = null
@@ -876,12 +1298,18 @@ private fun RecoveryLibrary(
             { selectArchive(it) }, onCreate = {
                 selectArchive(projects.planNew(it), createNew = true)
             }, importing = true)
-        importConflict?.let { report ->
+        importConflict?.takeUnless { formOpen || drawerVisible || fullscreenMediaWindows > 0 }?.let { conflict ->
+            val report = conflict.report
             val internalConflict = report.conflicts.any { it.kind == "archive" }
             val tagConflict = report.conflicts.any { it.kind == "tagPolicy" }
             fun dismissConflict() {
-                importConflict = null
+                archiveWork.dismissConflict()
                 stagedArchiveUri = null
+            }
+            fun chooseAnotherProject() {
+                stagedArchiveUri = conflict.uri
+                archiveWork.dismissConflict()
+                chooseImportProject = true
             }
             AlertDialog(onDismissRequest = ::dismissConflict, title = {
                 Text(if (tagConflict) "Разные правила тегов" else "В архиве есть разные версии")
@@ -889,11 +1317,11 @@ private fun RecoveryLibrary(
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (tagConflict) {
-                            "В ZIP и проекте «${conflictTarget?.name.orEmpty()}» разные объединения тегов. Можно импортировать материалы с текущими правилами или открыть ZIP в новом проекте."
+                            "В ZIP и проекте «${conflict.target.name}» разные объединения тегов. Можно импортировать материалы с текущими правилами или открыть ZIP в новом проекте."
                         } else if (internalConflict) {
                             "ZIP содержит разные версии одного материала. Сохраните его версии в отдельных архивах из исходной библиотеки."
                         } else {
-                            "В проекте «${conflictTarget?.name.orEmpty()}» обнаружены различия (${report.conflicts.size}). " +
+                            "В проекте «${conflict.target.name}» обнаружены различия (${report.conflicts.size}). " +
                                 "Выберите отдельный проект, чтобы открыть архив целиком."
                         })
                         report.conflicts.take(3).forEach { conflict ->
@@ -903,26 +1331,20 @@ private fun RecoveryLibrary(
                 },
                 confirmButton = {
                     if (tagConflict) TextButton(onClick = {
-                        val uri = stagedArchiveUri
-                        val target = conflictTarget
-                        importConflict = null
-                        if (uri != null && target != null) importArchive(uri, target, keepLocalTagRules = true)
+                        dismissConflict()
+                        importArchive(conflict.uri, conflict.target, keepLocalTagRules = true)
                     }) { Text("Оставить текущие правила") }
                     else if (internalConflict) TextButton(onClick = ::dismissConflict) { Text("Закрыть") }
-                    else TextButton(onClick = { importConflict = null; chooseImportProject = true }) { Text("Выбрать проект") }
+                    else TextButton(onClick = ::chooseAnotherProject) { Text("Выбрать проект") }
                 },
                 dismissButton = {
-                    if (tagConflict) TextButton(onClick = { importConflict = null; chooseImportProject = true }) { Text("Выбрать проект") }
+                    if (tagConflict) TextButton(onClick = ::chooseAnotherProject) { Text("Выбрать проект") }
                     else if (!internalConflict) TextButton(onClick = ::dismissConflict) { Text("Закрыть") }
                 })
         }
-        if (importingArchive) AlertDialog(onDismissRequest = {}, title = { Text("Проверяем и объединяем архив") },
-            text = { LinearProgressIndicator(Modifier.fillMaxWidth()) }, confirmButton = {})
-        if (preparingArchive) AlertDialog(onDismissRequest = {}, title = { Text("Проверяем материалы для экспорта") },
-            text = { LinearProgressIndicator(Modifier.fillMaxWidth()) }, confirmButton = {})
         if (searchOpen) stateHolder.SaveableStateProvider("search") {
             val searchTopic = topic.takeIf { inCatalog }
-            val scope = remember(currentCollection, collectionEntries, collectionChildren, materialById, searchTopic, activeSection, catalogEntries) {
+            val scope = remember(currentCollection, collectionEntries, collectionChildren, materialById, searchTopic, activeSection, displayedEntries, projectView, inCatalog) {
                 val selectedCollection = currentCollection
                 when {
                     selectedCollection != null -> {
@@ -930,22 +1352,17 @@ private fun RecoveryLibrary(
                             collectionChildren, materialById).mapTo(hashSetOf(), LibraryEntry::id)
                         SearchScope(selectedCollection.name, within)
                     }
-                    searchTopic != null -> SearchScope(activeSection?.takeUnless { it == UnassignedSection } ?: searchTopic,
-                        catalogEntries.asSequence().filter { it.topic == searchTopic && matchesTopicSection(it, activeSection) }
+                    searchTopic != null || projectView && inCatalog -> SearchScope(
+                        activeSection?.takeUnless { it == UnassignedSection } ?: searchTopic ?: "Проект",
+                        displayedEntries.asSequence().filter { (searchTopic == null || it.topic == searchTopic) && matchesTopicSection(it, activeSection) }
                             .map(LibraryEntry::id).toSet())
                     else -> null
                 }
             }
-            LibrarySearchSheet(query.takeIf { inCatalog }.orEmpty(), searchResume, all, store,
+            LibrarySearchSheet(query.takeIf { inCatalog && searchInitialCategory == SearchCategory.All.name }.orEmpty(),
+                searchResume, all, store,
                 onClose = { searchOpen = false },
-                onApply = { value ->
-                    val savedSort = materialFilters.sort
-                    resetCatalog()
-                    materialFilters = materialFilters.copy(sort = savedSort)
-                    query = value
-                    searchOpen = false
-                    nav = "Библиотека"
-                },
+                onApply = { value -> showSearchInCatalog(returnToResults = false) { query = value } },
                 onOpen = { entry, hits ->
                     searchOpen = false
                     returnToSearch = true
@@ -959,13 +1376,18 @@ private fun RecoveryLibrary(
                 },
                 currentScope = scope,
                 history = recentSearches,
+                savedTopics = savedTopics,
+                topicLabels = topicLabels,
+                onOpenDestination = ::openSearchDestination,
+                initialCategory = SearchCategory.valueOf(searchInitialCategory),
+                catalogEntries = catalogEntries,
             )
         }
         if (layoutOpen) CatalogLayoutSheet(columns, feedView, onClose = { layoutOpen = false },
             onReels = { openReels() }, onSelect = ::selectCatalogLayout)
         if (topicDesignOpen) TopicDesignSheet(illustratedTopics, onClose = { topicDesignOpen = false }) { illustrated ->
             illustratedTopics = illustrated
-            prefs.edit().putBoolean("illustrated-topics", illustrated).apply()
+            synchronized(topicAppearanceLock) { prefs.edit().putBoolean("illustrated-topics", illustrated).apply() }
             topicDesignOpen = false
         }
         if (newTopicOpen) CatalogTopicNameSheet(availableTopics, onClose = { newTopicOpen = false },
@@ -975,14 +1397,16 @@ private fun RecoveryLibrary(
             scope.launch {
                 try {
                     if (photo != null) {
-                        val existingTopics = savedTopics.toSet()
                         topicPhotos = withContext(Dispatchers.IO) {
-                            topicPhotoPreferences.save(name, photo, namedTopics = existingTopics)
+                            topicPhotoPreferences.save(name, photo)
                         }
                     }
                     if (cover != null) storeTopicPreset(name, cover)
-                    savedTopics = (savedTopics + name).distinct()
-                    prefs.edit().putStringSet("named-topics", savedTopics.toSet()).apply()
+                    synchronized(topicAppearanceLock) {
+                        val names = prefs.getStringSet("named-topics", emptySet()).orEmpty() + name
+                        prefs.edit().putStringSet("named-topics", names).apply()
+                        savedTopics = names.toList()
+                    }
                     topic = name
                     materialFilters = materialFilters.copy(section = null)
                     newTopicOpen = false
@@ -996,44 +1420,99 @@ private fun RecoveryLibrary(
             }
         }
         if (addOpen) AddMaterialSheet(
-            share = pendingShare,
+            share = activeShare,
             linkedArticle = linkedArticle,
             store = store,
             collections = collections,
-            initialCollection = currentCollection?.takeIf { it.settings.rule == null }?.id,
-            initialTopic = topic.takeIf { inCatalog && pendingShare == null && linkedArticle == null },
-            initialSection = activeSection?.takeIf { inCatalog && it.isNotBlank() && pendingShare == null && linkedArticle == null },
+            initialCollection = currentCollection?.takeIf { it.settings.rule == null && !showingSharedDraft }?.id,
+            initialTopic = topic.takeIf { inCatalog && !showingSharedDraft && linkedArticle == null },
+            initialSection = activeSection?.takeIf { inCatalog && it.isNotBlank() && !showingSharedDraft && linkedArticle == null },
             pickedFiles = pendingFiles,
+            ownedFileGrants = retainedFileGrants.toSet(),
+            onFilesQueued = ::markFilesQueued,
+            aiSettingsOpen = aiConnectionsOpen,
+            onOpenAiSettings = {
+                aiChatSession.reloadSettings()
+                aiConnectionsOpen = true
+            },
             availableTopics = assignableTopics,
-            availableTags = remember(catalogEntries, tagAliases) { alphabeticalTags(tagAliases.display(catalogEntries.flatMap { it.tags })) },
+            tagAliases = tagAliases,
             onDismiss = {
-                addOpen = false; linkedArticle = null; clearPickedFiles(); onShareHandled()
+                addOpen = false
+                linkedArticle = null
+                clearPickedFiles()
+                if (showingSharedDraft) onShareHandled()
+                showingSharedDraft = false
+            },
+            onCreateTopic = { name ->
+                synchronized(topicAppearanceLock) {
+                    val names = prefs.getStringSet("named-topics", emptySet()).orEmpty() + name
+                    prefs.edit().putStringSet("named-topics", names).apply()
+                    savedTopics = names.toList()
+                }
+            },
+            onOpenExisting = { id ->
+                addOpen = false
+                linkedArticle = null
+                clearPickedFiles()
+                if (showingSharedDraft) onShareHandled()
+                showingSharedDraft = false
+                clearReaderHistory()
+                selectedFromCatalog = false
+                initialCollectionAttachment = null
+                initialFullscreenPosition = null
+                initialFullscreenPlayback = null
+                detailIds = listOf(id)
+                selected = id
             },
             onFiles = { pickFiles.launch(arrayOf("image/*", "video/*", "application/pdf")) },
             onBuildCarousel = {
                 addOpen = false
+                linkedArticle = null
+                clearPickedFiles()
                 organizationError = null
                 buildingCarousel = true
             },
-            onSaved = { ids, attachmentError, destination ->
+            onSaved = { ids, attachmentError, destination, collectionId ->
                 addOpen = false
                 linkedArticle = null
                 clearPickedFiles()
-                onShareHandled()
-                if (destination == SaveDestination.Collections) openCollection(null)
+                if (showingSharedDraft) onShareHandled()
+                showingSharedDraft = false
+                restoreCatalogBeforeSearch()
+                if (destination == CaptureDestination.Collections) {
+                    recentCollectionsOpen = false
+                    recentCollectionRoot = null
+                    openCollection(collectionId)
+                }
+                else if (destination == CaptureDestination.Notes) {
+                    notesSelectionReset++
+                    nav = "Заметки"
+                }
                 else {
+                    if (catalogLayout == CatalogLayout.Project) {
+                        selectCatalogLayout(regularLayout.columns, regularLayout == CatalogLayout.Feed)
+                    }
                     resetCatalog()
                     nav = "Библиотека"
                     saveRevision++
                 }
                 searchOpen = false
+                searchCatalogReturn = null
                 returnToSearch = false
                 selectedFromCatalog = false
+                clearReaderHistory()
                 selected = null
                 initialCollectionAttachment = null
+                initialFullscreenPosition = null
+                initialFullscreenPlayback = null
                 scope.launch {
                     snackbar.currentSnackbarData?.dismiss()
-                    val location = if (destination == SaveDestination.Collections) "В коллекциях" else "В темах"
+                    val location = when (destination) {
+                        CaptureDestination.Collections -> "В коллекциях"
+                        CaptureDestination.Notes -> "В заметках"
+                        CaptureDestination.Library -> "Сохранено"
+                    }
                     val confirmation = "$location · ${materialCount(ids.size)}"
                     val result = snackbar.showSnackbar(attachmentError ?: confirmation, actionLabel = "Открыть",
                         duration = SnackbarDuration.Long)
@@ -1044,35 +1523,26 @@ private fun RecoveryLibrary(
                 }
             },
         )
-        fun closeFilters() {
-            filterTagsExpanded = false
-            sheet = null
-        }
         when (sheet) {
-            "Фильтры" -> {
-                val count = remember(filterScope, filterDraft, tagAliases) {
-                    filterDraft.matching(filterScope, tagAliases).size
-                }
+            "Фильтры" -> stateHolder.SaveableStateProvider("material-filters") {
+                val filters = filterDraft.normalized(tagAliases)
+                val awaitingProjectClassification = !projectScopeReady && (projectView || !favoritesOnly)
+                val evaluation = rememberFilterEvaluation(
+                    queryEngine.takeUnless { filtering || filterError != null || awaitingProjectClassification }, filters, filterDate,
+                )
                 MaterialFiltersSheet(
-                    filterDraft,
-                    scopeLabel = listOfNotNull(topic?.let { topicLabels[it] ?: if (it == "Без темы") "Входящие" else it },
-                        catalogSourceLabel(source).takeIf { source != ALL_CATALOG_SOURCES },
-                        "Избранное".takeIf { favoritesOnly },
+                    filters, evaluation, tagAliases,
+                    onChange = { filterDraft = it },
+                    onApply = { materialFilters = filters; sheet = null },
+                    onClose = { sheet = null },
+                    sectionLabel = filters.section?.ifBlank { "Без раздела" },
+                    onOpenSections = { sheet = "Разделы" }.takeIf { eligibleTopic != null },
+                    scopeLabel = listOfNotNull("Проект".takeIf { projectView }, topic?.let { topicLabels[it] ?: if (it == "Без темы") "Входящие" else it },
+                        selectedSource?.let(::catalogSourceLabel),
+                        "Избранное".takeIf { favoritesOnly }, searchTagScope?.let { "#$it" },
                         normalizedQuery.takeIf(String::isNotBlank)?.let { "«$it»" },
                     ).joinToString(" · "),
-                    count = count.takeUnless { filtering || filterError != null },
-                    scopedEntries = filterScope, aliases = tagAliases,
-                    tagsExpanded = filterTagsExpanded,
-                    onToggleTags = { filterTagsExpanded = !filterTagsExpanded },
-                    onRenameTag = { old, new ->
-                        task { store.mergeTagsAsAliases(listOf(old), new); "Тег обновлён" }
-                    },
-                    onResetCatalog = { resetCatalog(); closeFilters() },
-                    hasSections = eligibleTopic != null,
-                    onChange = { filterDraft = it },
-                    onOpen = { sheet = it },
-                    onApply = { materialFilters = filterDraft; closeFilters() },
-                    onClose = ::closeFilters,
+                    today = filterDate.today, error = filterError,
                 )
             }
             "Разделы" -> if (eligibleTopic != null) {
@@ -1104,19 +1574,24 @@ private fun RecoveryLibrary(
                     }
                 }
             }
-            "Управление тегами" -> TagManager(catalogEntries, store) { sheet = "Фильтры" }
+            "Управление тегами" -> TagManager(catalogEntries, store) { sheet = null }
         }
         if (buildingCarousel) {
             PhotoCarouselSheet(all, store, eligibleTopic.takeIf { inCatalog },
                 activeSection?.takeIf { inCatalog && it.isNotBlank() }, organizing, organizationError,
-                onClose = { buildingCarousel = false }, onSave = { photos, title, saveTopic, saveSection ->
+                collections, assignableTopics, tagAliases, currentCollection?.takeIf { it.settings.rule == null }?.id,
+                onClose = { buildingCarousel = false }, onSave = { photos, title, saveTopic, saveSection, carouselOrganization ->
                     if (!organizing) {
                         organizing = true
                         organizationError = null
                         scope.launch {
                             try {
-                                val id = withContext(Dispatchers.IO) { store.savePhotoCarousel(photos, title, saveTopic, saveSection) }
+                                val id = withContext(Dispatchers.IO) { store.savePhotoCarousel(photos, title, saveTopic, saveSection, carouselOrganization) }
                                 buildingCarousel = false
+                                restoreCatalogBeforeSearch()
+                                if (catalogLayout == CatalogLayout.Project) {
+                                    selectCatalogLayout(regularLayout.columns, regularLayout == CatalogLayout.Feed)
+                                }
                                 resetCatalog()
                                 nav = "Библиотека"
                                 topic = saveTopic
@@ -1135,18 +1610,21 @@ private fun RecoveryLibrary(
         }
         quickEditId?.let { id ->
             materialById[id]?.let { entry ->
+                var quickEditError by rememberSaveable(id) { mutableStateOf<String?>(null) }
                 MaterialTopicSheet(entry, catalogEntries, savingQuickEdit, onClose = { quickEditId = null },
-                    savedTopics = assignableTopics, editTitle = true) { title, organization ->
+                    savedTopics = assignableTopics, editTitle = true, error = quickEditError) { title, organization ->
                     if (!savingQuickEdit) {
                         savingQuickEdit = true
+                        quickEditError = null
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) { store.updateMaterialMetadata(id, title, organization) }
                                 quickEditId = null
+                                postNotice("Материал обновлён")
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                message = e.message?.take(250) ?: "Не удалось сохранить материал"
+                                quickEditError = e.message?.take(250) ?: "Попробуйте сохранить изменения ещё раз."
                             } finally {
                                 savingQuickEdit = false
                             }
@@ -1157,15 +1635,44 @@ private fun RecoveryLibrary(
         }
         editId?.let { id ->
             all.find { it.id == id }?.let { entry ->
-                MaterialEditor(entry, onDismiss = { editId = null }, onSave = { title, note, newTopic, newTags ->
-                    task(onSuccess = { editId = null }) {
-                        store.edit(id) { record ->
-                            note?.let { record.put("note", it) }
-                            title?.let { record.put("title", it).put("recoveryTitleOrigin", "user") }
-                            newTopic?.let { record.put("topic", it).put("recoveryTopicEdited", true) }
-                            newTags?.let { record.put("tags", JSONArray(it)).put("recoveryTagsEdited", true) }
+                var saving by remember(id) { mutableStateOf(false) }
+                var error by rememberSaveable(id) { mutableStateOf<String?>(null) }
+                MaterialEditor(entry,
+                    suggestions = remember(catalogEntries, tagCatalog, tagAliases) { tagCatalog.ownTags(catalogEntries.flatMap(LibraryEntry::manualTags), tagAliases) }, aliases = tagAliases,
+                    topics = assignableTopics, saving = saving, error = error,
+                    onDismiss = { editId = null }, onSave = { title, note, newTopic, newTags ->
+                    if (!saving) {
+                        if (title == null && note == null && newTopic == null && newTags == null) {
+                            editId = null
+                            return@MaterialEditor
                         }
-                        null
+                        saving = true
+                        error = null
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    store.edit(id, requirePresent = true) { record ->
+                                        note?.let { record.put("note", it) }
+                                        title?.let {
+                                            if (entry.source == "Instagram" && record.text("recoveryTitleOrigin") != "user") {
+                                                record.put("recoverySourceHeading", entry.title)
+                                            }
+                                            record.put("title", it).put("recoveryTitleOrigin", "user")
+                                        }
+                                        newTopic?.let { record.put("topic", it).put("recoveryTopicEdited", true) }
+                                        newTags?.let { record.put("tags", JSONArray(it)).put("recoveryTagsEdited", true) }
+                                    }
+                                }
+                                editId = null
+                                postNotice("Материал обновлён")
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                error = failure.message?.take(250) ?: "Не удалось сохранить материал"
+                            } finally {
+                                saving = false
+                            }
+                        }
                     }
                 })
             }
@@ -1232,34 +1739,47 @@ private fun RecoveryLibrary(
         collectionItem?.let { id ->
             var chosen by rememberSaveable(id) { mutableStateOf<List<String>?>(null) }
             var updating by remember(id) { mutableStateOf(false) }
+            var query by rememberSaveable(id) { mutableStateOf("") }
+            var updateError by rememberSaveable(id) { mutableStateOf<String?>(null) }
             val destinations = collections.filter { it.settings.rule == null }
             LaunchedEffect(id) {
                 if (chosen == null) chosen = withContext(Dispatchers.IO) { store.collectionsFor(id).toList() }
             }
             PostActionSheet("В коллекцию", { collectionItem = null }, busy = updating) {
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(destinations, key = { it.id }) { entry ->
-                        CollectionCheck(collectionPath(entry, collectionsById), entry.id in chosen.orEmpty(),
-                            chosen != null && !updating) { checked ->
-                            val current = chosen.orEmpty()
-                            chosen = if (checked) current + entry.id else current - entry.id
-                        }
+                HubSearchField(query, { query = it.take(100) }, "Поиск коллекции", enabled = !updating)
+                Text("Выбрано: ${chosen.orEmpty().size}", style = HubType.Metadata, color = HubPalette.Muted)
+                val matching = destinations.filter { collectionPath(it, collectionsById).contains(query.trim(), true) }
+                LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(matching, key = { it.id }) { entry ->
+                        HubCollectionRow(entry, collectionPath(entry, collectionsById), materialById, store,
+                            entry.id in chosen.orEmpty(), onClick = {
+                                val current = chosen.orEmpty()
+                                chosen = if (entry.id in current) current - entry.id else current + entry.id
+                            }, enabled = chosen != null && !updating)
                     }
                 }
-                if (destinations.isNotEmpty()) PostAction("check", "Сохранить выбор") {
+                if (matching.isEmpty()) Text(if (query.isBlank()) "У вас пока нет коллекций" else "Коллекции не найдены",
+                    style = HubType.Body)
+                updateError?.let {
+                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = HubType.Body, color = MaterialTheme.colorScheme.error)
+                }
+                if (destinations.isNotEmpty()) HubPrimaryButton("Сохранить выбор", enabled = chosen != null, busy = updating, onClick = {
                     if (chosen != null && !updating) {
+                        updateError = null
                         updating = true
                         scope.launch {
                             try {
                                 val shown = destinations.mapTo(hashSetOf(), LibraryCollection::id)
                                 withContext(Dispatchers.IO) { store.setMaterialCollections(id, chosen.orEmpty().toSet().intersect(shown), shown) }
                                 collectionItem = null
+                                postNotice("Коллекции обновлены")
                             } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { message = "Не удалось обновить коллекции" }
+                            catch (_: Exception) { updateError = "Не удалось обновить коллекции. Попробуйте ещё раз." }
                             finally { updating = false }
                         }
                     }
-                }
+                })
                 PostAction("add", "Новая коллекция") {
                     if (!updating) {
                         collectionItem = null
@@ -1269,7 +1789,16 @@ private fun RecoveryLibrary(
                 }
             }
         }
-        message?.let{text->AlertDialog(onDismissRequest={message=null},title={Text("Результат операции")},text={Text(text)},confirmButton={TextButton(onClick={message=null}){Text("Понятно")}})}
+        mediaFileError?.let { error ->
+            AlertDialog(onDismissRequest = { mediaFileError = null }, title = { Text("Не удалось сохранить файл") },
+                text = { Text(error) },
+                confirmButton = { TextButton(onClick = { mediaFileError = null }) { Text("Закрыть") } })
+        }
+        if (shareError) {
+            AlertDialog(onDismissRequest = { shareError = false },
+                title = { Text("Не удалось открыть меню «Поделиться»") },
+                confirmButton = { TextButton(onClick = { shareError = false }) { Text("Закрыть") } })
+        }
     }
 }
 
@@ -1293,259 +1822,49 @@ internal fun sharedPayloadText(intent: Intent?): String {
     }.filter { it.isNotBlank() }.distinct().joinToString("\n")
 }
 
-@Composable private fun AddMaterialSheet(
-    share: Intent?,
-    linkedArticle: String?,
-    store: LibraryStore,
-    availableTopics: List<String>,
-    availableTags: List<String>,
-    collections: List<LibraryCollection>,
-    initialCollection: String?,
-    initialTopic: String?,
-    initialSection: String?,
-    pickedFiles: List<String>,
-    onDismiss: () -> Unit,
-    onFiles: () -> Unit,
-    onBuildCarousel: () -> Unit,
-    onSaved: (List<String>, String?, SaveDestination) -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val sharedText = remember(share) { sharedPayloadText(share) }
-    val sharedLinks = remember(sharedText) { importLinksFromText(sharedText) }
-    var value by rememberSaveable(share, linkedArticle) { mutableStateOf(linkedArticle ?: sharedLinks.joinToString("\n")) }
-    var linkFormOpen by rememberSaveable(share, linkedArticle) { mutableStateOf(share != null || linkedArticle != null) }
-    val formOpen = linkFormOpen || pickedFiles.isNotEmpty()
-    var destination by rememberSaveable(share) { mutableStateOf(SaveDestination.Topics) }
-    var collectionIds by rememberSaveable(initialCollection, share) { mutableStateOf(listOfNotNull(initialCollection)) }
-    var collectionName by rememberSaveable(share) { mutableStateOf("") }
-    var newCollection by rememberSaveable(share) { mutableStateOf(false) }
-    var rail by rememberSaveable(share) { mutableStateOf<String?>(null) }
-    var topic by rememberSaveable(share, initialTopic) { mutableStateOf(initialTopic) }
-    var tags by rememberSaveable(share) { mutableStateOf(emptyList<String>()) }
-    var newTag by rememberSaveable(share) { mutableStateOf(false) }
-    var tagText by rememberSaveable(share) { mutableStateOf("") }
-    var saving by remember(share) { mutableStateOf(false) }
-    var saveError by remember(share) { mutableStateOf<String?>(null) }
-    val links = remember(value) { importLinksFromText(value) }
-    val inputError = when {
-        links.size > MAX_LINKS_PER_SAVE -> "Максимум $MAX_LINKS_PER_SAVE ссылок за раз"
-        value.isNotBlank() && links.isEmpty() -> "Вставьте полную ссылку с https:// или http://"
-        else -> null
-    }
-    val uris = remember(share, pickedFiles) {
-        (if (share == null) emptyList() else buildList {
-            when (share.action) {
-                Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(share, Intent.EXTRA_STREAM, Uri::class.java)?.let(::add)
-                Intent.ACTION_SEND_MULTIPLE -> addAll(
-                    IntentCompat.getParcelableArrayListExtra(share, Intent.EXTRA_STREAM, Uri::class.java).orEmpty(),
-                )
-            }
-            share.clipData?.let { clip ->
-                for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let(::add)
-            }
-        }).plus(pickedFiles.map(Uri::parse)).filter { it.scheme in setOf("content", "file") }.distinct()
-    }
-    val sharedBody = sharedText.takeIf { it.isNotBlank() && sharedLinks.isEmpty() }
-    val draftTopic = remember(links, sharedText, sharedLinks) {
-        when (links.size) {
-            0 -> sharedBody?.let { organizeLink("", sharedCaption = it).topic }
-            1 -> organizeLink(links.single(), sharedCaption = sharedText.takeIf { sharedLinks.size == 1 &&
-                canonicalUrl(sharedLinks.single()) == canonicalUrl(links.single()) }.orEmpty()).topic
-            else -> null
-        }
-    }
-    RecoverySheet(onDismiss = onDismiss, busy = saving, containerColor = HubPalette.Background) {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            RecoverySheetHeader("Добавить материал", "Закрыть добавление", onDismiss, saving)
-            if (!formOpen) {
-                Button(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("paste-link"),
-                    onClick = {
-                        val clip = runCatching { context.getSystemService(ClipboardManager::class.java)?.primaryClip }.getOrNull()
-                        val copied = buildList {
-                            if (clip != null) for (index in 0 until clip.itemCount) {
-                                val item = clip.getItemAt(index)
-                                item.text?.toString()?.let(::add)
-                                item.uri?.toString()?.let(::add)
-                            }
-                        }.joinToString("\n")
-                        value = importLinksFromText(copied).joinToString("\n")
-                        linkFormOpen = true
-                    },
-                ) {
-                    Glyph("clipboard", androidx.compose.material3.MaterialTheme.colorScheme.onPrimary, 18.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Вставить ссылку")
-                }
-                OutlinedButton(enabled = !saving, onClick = onFiles, modifier = Modifier.fillMaxWidth()) {
-                    Text("Выбрать файлы на устройстве")
-                }
-                OutlinedButton(enabled = !saving, onClick = onBuildCarousel, modifier = Modifier.fillMaxWidth()) {
-                    Text("Собрать карусель из библиотеки")
-                }
-                return@Column
-            }
-            if (linkFormOpen && (share == null || sharedLinks.isNotEmpty() || uris.isEmpty() && sharedBody == null)) OutlinedTextField(value, { value = it; saveError = null }, label = { Text("Ссылка") },
-                placeholder = { Text("Введите одну или несколько ссылок") },
-                modifier = Modifier.fillMaxWidth(), enabled = !saving, maxLines = 4,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), isError = inputError != null)
-            if (uris.isNotEmpty()) Text("Передано файлов: ${uris.size}", color = HubPalette.Muted)
-            sharedBody?.let { Text(it, maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
-            if (links.isNotEmpty()) {
-                val sourceLabel = if (links.size == 1) Uri.parse(links.single()).host.orEmpty().removePrefix("www.")
-                    else "Найдено ссылок: ${links.size}"
-                Text(sourceLabel, fontSize = 13.sp, color = HubPalette.Muted)
-            }
-            Text("Сохранить в", fontWeight = FontWeight.SemiBold)
-            SaveDestinationSelector(destination, !saving) { choice ->
-                destination = choice
-                if (choice == SaveDestination.Topics && rail == "collection") rail = null
-            }
-            val destinations = collections.filter { it.settings.rule == null }
-            val byId = collections.associateBy(LibraryCollection::id)
-            val generalTarget = remember(collections) { generalCollectionTarget(collections) }
-            val activeCollections = collectionIds.intersect(destinations.mapTo(hashSetOf(), LibraryCollection::id))
-            val targetCount = activeCollections.size + if (newCollection) 1 else 0
-            val targetLabel = when (targetCount) {
-                0 -> generalTarget.first
-                1 -> if (newCollection) collectionName.ifBlank { "Новая коллекция" }
-                    else activeCollections.firstNotNullOf { byId[it]?.name }
-                else -> "Выбрано коллекций · $targetCount"
-            }
-            val automatic = draftTopic?.let { "Автоматически · $it" } ?: "Автоматически"
-            fun toggle(section: String) { rail = section.takeUnless { rail == it } }
-            val inheritedSection = initialSection.takeIf { topic == initialTopic }
-            val topicSummary = listOfNotNull(topic, inheritedSection).joinToString(" · ").ifBlank { automatic }
-            OrganizationRail("folder", "Выбрать тему", topicSummary, rail == "topic", !saving, { toggle("topic") }) {
-                TopicChoices(availableTopics, topic, !saving) { topic = it }
-            }
-            if (destination == SaveDestination.Collections) {
-                OrganizationRail("folder", "Выбрать коллекцию", targetLabel, rail == "collection", !saving, { toggle("collection") }) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("organization-collections")) {
-                        item { CompactChip("Новая коллекция", newCollection) { if (!saving) newCollection = !newCollection } }
-                        item { CompactChip(generalTarget.first, targetCount == 0 ||
-                                (targetCount == 1 && generalTarget.second?.id in activeCollections)) {
-                            if (!saving) { collectionIds = emptyList(); newCollection = false }
-                        } }
-                        items(destinations.filterNot { it.id == generalTarget.second?.id }, key = LibraryCollection::id) { item ->
-                            CompactChip(collectionPath(item, byId), item.id in activeCollections) {
-                                if (!saving) collectionIds = if (item.id in activeCollections) collectionIds - item.id else collectionIds + item.id
-                            }
-                        }
-                    }
-                    if (newCollection) OutlinedTextField(collectionName, { collectionName = it.take(120) },
-                        Modifier.fillMaxWidth(), label = { Text("Название коллекции") }, singleLine = true, enabled = !saving)
-                }
-            }
-            OrganizationRail("tag", "Выбрать тег", tags.joinToString(", ").ifBlank { "Автоматически" }, rail == "tags", !saving, { toggle("tags") }) {
-                val options = remember(tags, availableTags) { alphabeticalTags(tags + availableTags) }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("organization-tags")) {
-                    item { CompactChip("Новый тег", newTag, "add") { if (!saving) newTag = !newTag } }
-                    items(options) { tag ->
-                        val marked = tags.any { it.equals(tag, ignoreCase = true) }
-                        CompactChip(tag, marked, dense = true) {
-                            if (!saving) tags = if (marked) tags.filterNot { it.equals(tag, ignoreCase = true) } else cleanTags(tags + tag)
-                        }
-                    }
-                }
-                if (newTag) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(tagText, { tagText = it.take(80) }, Modifier.weight(1f), label = { Text("Название тега") },
-                        enabled = !saving, singleLine = true)
-                    TextButton(enabled = !saving && cleanTags(listOf(tagText)).isNotEmpty(), onClick = {
-                        tags = cleanTags(tags + tagText); tagText = ""; newTag = false
-                    }) { Text("Добавить тег") }
-                }
-            }
-            val organization = SaveOrganization(destination, topic, cleanTags(tags + if (newTag) listOf(tagText) else emptyList()),
-                if (destination == SaveDestination.Collections) activeCollections else emptySet(),
-                collectionName.trim().takeIf { newCollection && destination == SaveDestination.Collections })
-            (inputError ?: saveError)?.let { Text(it, color = HubPalette.Danger, fontSize = 13.sp) }
-            Button(enabled = !saving && inputError == null && (links.isNotEmpty() || uris.isNotEmpty() || sharedBody != null) &&
-                (organization.newCollection == null || organization.newCollection.isNotBlank()),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
-                    saving = true
-                    saveError = null
-                    scope.launch {
-                        val selectedTopic = organization.topic
-                        val selectedTags = organization.tags
-                        val (ids, attachmentError) = try {
-                            withContext(Dispatchers.IO) {
-                                val newName = organization.newCollection
-                                val saved = if (links.isEmpty()) emptyList() else
-                                    store.saveLinks(links, selectedTopic, selectedTags, sharedText,
-                                        newCollectionName = newName, retryIncomplete = true, collectionIds = organization.collections,
-                                        generalCollection = organization.generalCollection, topicSection = inheritedSection)
-                                if (saved.isEmpty()) {
-                                    val attachments = readSharedAttachments(context, store, uris, share?.type)
-                                    listOf(store.saveSharedContent(sharedBody.orEmpty(), attachments, selectedTopic,
-                                        selectedTags, newCollectionName = newName, collectionIds = organization.collections,
-                                        generalCollection = organization.generalCollection, topicSection = inheritedSection)) to null
-                                } else if (uris.isEmpty()) saved to null else {
-                                    try {
-                                        val attachments = readSharedAttachments(context, store, uris, share?.type)
-                                        val origin = links.singleOrNull()?.takeIf(::canAssociateSharedMedia)
-                                        val id = if (origin != null) {
-                                            saved.single().also { store.attachFiles(it, attachments.objects()) }
-                                        } else {
-                                            store.saveSharedContent(sharedText, attachments, selectedTopic, selectedTags,
-                                                newCollectionName = newName, collectionIds = organization.collections,
-                                                generalCollection = organization.generalCollection, topicSection = inheritedSection)
-                                        }
-                                        (saved + id).distinct() to null
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        saved to "Ссылки сохранены. Вложения недоступны"
-                                    }
-                                }
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            saveError = e.message ?: "Сохранить не удалось"
-                            return@launch
-                        } finally {
-                            saving = false
-                        }
-                        onSaved(ids, attachmentError, organization.destination)
-                    }
-                }) {
-                if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else Text("Сохранить")
-            }
-        }
-    }
-}
 internal fun readSharedAttachments(
     context: android.content.Context,
     store: LibraryStore,
     uris: List<Uri>,
     mimeHint: String? = null,
+    stagingDirectory: File? = null,
+    checkActive: () -> Unit = {},
+    fileCopied: (Int) -> Unit = {},
+    imageOnly: Boolean = false,
+    draftMediaRoot: File? = null,
 ): JSONArray {
     require(uris.size<=40){"Можно добавить до 40 файлов за раз"}
     val arrays=JSONArray()
-    for(uri in uris) {
+    for ((index, uri) in uris.withIndex()) {
+        checkActive()
+        val checkpoint = stagingDirectory?.resolve("$index.json")?.let(::androidAtomicFile)
+        val prior = checkpoint?.let { runCatching { JSONObject(it.readFully().decodeToString()) }.getOrNull() }
+        if (prior != null && store.localFile(prior)?.let { it.length() == prior.optLong("byteSize") } == true) {
+            arrays.put(prior)
+            fileCopied(index + 1)
+            continue
+        }
         val resolver = context.contentResolver
         val displayName = runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
-        }.getOrNull()?.substringAfterLast('/')?.substringAfterLast('\\')?.take(160).orEmpty()
+        }.getOrNull()?.substringAfterLast('/')?.substringAfterLast('\\')?.take(160)
+            ?: uri.lastPathSegment?.takeIf { uri.scheme == "file" }?.take(160).orEmpty()
         val extension = displayName.substringAfterLast('.', "").lowercase()
         val types = MimeTypeMap.getSingleton()
         val mime = sequenceOf(resolver.getType(uri), types.getMimeTypeFromExtension(extension), mimeHint)
             .filterNotNull().firstOrNull {
                 !it.endsWith("/*") && (it.startsWith("image/") || it.startsWith("video/") || it == "application/pdf")
-            } ?: error("Формат файла не поддерживается")
-        val tmp = File(store.mediaRoot, ".incoming-${UUID.randomUUID()}")
+            } ?: throw IllegalArgumentException("Формат файла не поддерживается")
+        require(!imageOnly || mime.startsWith("image/")) { "В заметку можно добавить только изображения" }
+        val targetRoot = draftMediaRoot ?: store.mediaRoot
+        val tmp = if (stagingDirectory == null) File(targetRoot, ".incoming-${UUID.randomUUID()}")
+            else stagingDirectory.resolve("$index.part")
         try {
             resolver.openInputStream(uri)?.use { input ->
                 java.io.FileOutputStream(tmp).use { out ->
-                    copyBounded(input, out, 64L * 1024 * 1024)
+                    copyBounded(input, out, 64L * 1024 * 1024, checkActive)
                     out.fd.sync()
                 }
             } ?: error("Нет доступа к файлу")
@@ -1572,11 +1891,23 @@ internal fun readSharedAttachments(
                     retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let{attachment.put("durationMs",it)}
                 }catch(_:RuntimeException){ /* Original bytes remain available for the platform player. */ }finally{retriever.release()}
             }
-            val target = File(store.mediaRoot, sha)
-            if (target.exists()) require(hash(target) == sha) { "Сохранённый файл повреждён" }
-            else require(tmp.renameTo(target)) { "Не удалось переместить файл в библиотеку" }
+            checkActive()
+            installVerifiedMediaDownload(tmp, targetRoot)
+            if (checkpoint != null) {
+                val output = checkpoint.startWrite()
+                try {
+                    output.write(attachment.toString().toByteArray())
+                    checkpoint.finishWrite(output)
+                } catch (failure: Exception) {
+                    checkpoint.failWrite(output)
+                    throw failure
+                }
+            }
             arrays.put(attachment)
+            fileCopied(index + 1)
         }finally{tmp.delete()}
     }
     return arrays
 }
+
+private fun androidAtomicFile(file: File) = android.util.AtomicFile(file)

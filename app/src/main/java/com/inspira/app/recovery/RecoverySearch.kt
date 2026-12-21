@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -58,27 +60,36 @@ internal fun HubSearchField(
     onValueChanged: (String) -> Unit,
     hint: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    invalid: Boolean = false,
+    imeAction: ImeAction = ImeAction.Search,
+    trailingAction: (@Composable () -> Unit)? = null,
     onSearch: () -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(HubDimensions.FieldRadius)
     BasicTextField(
         value = value,
         onValueChange = onValueChanged,
+        enabled = enabled,
         modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = hint },
         textStyle = TextStyle(color = HubPalette.Ink, fontSize = 15.sp, lineHeight = 20.sp),
         cursorBrush = SolidColor(HubPalette.Accent),
         singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+        keyboardOptions = KeyboardOptions(imeAction = imeAction),
+        keyboardActions = KeyboardActions(onSearch = { onSearch() }, onDone = { onSearch() }),
         decorationBox = { input ->
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
                     .background(HubPalette.Surface, shape)
-                    .border(if (focused) 2.dp else 1.dp, if (focused) HubPalette.Accent else HubPalette.Muted, shape)
-                    .padding(start = 12.dp, end = if (value.isBlank()) 12.dp else 0.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .border(if (focused) 2.dp else 1.dp, when {
+                        invalid -> HubPalette.Danger
+                        focused -> HubPalette.Accent
+                        else -> HubPalette.Border
+                    }, shape)
+                    .padding(start = 12.dp, end = if (value.isBlank() && trailingAction == null) 12.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Glyph("search", HubPalette.Muted, 18.dp)
@@ -87,13 +98,18 @@ internal fun HubSearchField(
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     input()
                 }
-                if (value.isNotEmpty()) HubIcon("close", "Очистить запрос", { onValueChanged("") })
+                if (trailingAction != null) trailingAction()
+                else if (value.isNotEmpty()) HubIcon("close", "Очистить запрос", { onValueChanged("") }, enabled = enabled)
             }
         },
     )
 }
 
 internal data class SearchScope(val label: String, val materialIds: Set<String>)
+
+internal enum class SearchCategory(val title: String, val kind: SearchDestinationKind? = null) {
+    All("Все"), Topics("Темы", SearchDestinationKind.Topic), Tags("Теги", SearchDestinationKind.Tag), Materials("Материалы"),
+}
 
 private data class SearchResults(val hits: List<LibrarySearchHit>, val complete: Boolean = false, val failed: Boolean = false)
 
@@ -137,31 +153,65 @@ internal fun LibrarySearchSheet(
     onImportUrl: ((String) -> Unit)? = null,
     currentScope: SearchScope? = null,
     history: SearchHistory? = null,
+    savedTopics: List<String> = emptyList(),
+    topicLabels: Map<String, String> = emptyMap(),
+    onOpenDestination: ((SearchDestination) -> Unit)? = null,
+    initialCategory: SearchCategory = SearchCategory.All,
+    catalogEntries: List<LibraryEntry> = entries.filterNot { it.collectionOnly || it.savedInNotes || it.catalogProjectReason() != null },
 ) {
     var draft by rememberSaveable { mutableStateOf(initialQuery) }
     var restricted by rememberSaveable { mutableStateOf(false) }
     var format by rememberSaveable { mutableStateOf<String?>(null) }
+    var categoryName by rememberSaveable { mutableStateOf(initialCategory.name) }
+    val category = SearchCategory.valueOf(categoryName)
     var formatMenu by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     var recent by remember(history) { mutableStateOf(history?.read().orEmpty()) }
     val query = draft.trim()
     val aliases by store.tagAliases.collectAsState()
+    val hiddenLegacyTags by store.hiddenLegacyTagKeys.collectAsState()
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val list = rememberLazyListState()
-    val searchKey = listOf(query, format.orEmpty(), restricted.toString()).joinToString("\n")
+    val searchKey = listOf(query, format.orEmpty(), restricted.toString(), categoryName).joinToString("\n")
     var settledSearch by rememberSaveable { mutableStateOf(searchKey) }
-    val allowedIds = remember(entries, restricted, currentScope, format) {
-        val scope = currentScope?.materialIds?.takeIf { restricted }
-        if (format == null) scope else entries.asSequence()
-            .filter { (scope == null || it.id in scope) && it.format == format }.map(LibraryEntry::id).toSet()
+    val restoredKey = remember {
+        searchKey.takeIf { resumeResults && (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0) }
     }
-    val result = key(query, allowedIds, retry, aliases) {
+    val restoringScroll = restoredKey == searchKey
+    val scope = currentScope?.materialIds?.takeIf { restricted }
+    val selectedFormat = format
+    val allowedIds = if (selectedFormat == null) scope else key(entries, scope, selectedFormat) {
+        produceState<Set<String>?>(null) {
+            value = withContext(Dispatchers.Default) {
+                val inScope = if (scope == null) entries else entries.filter { it.id in scope }
+                MaterialFilters(formats = listOf(selectedFormat)).matching(inScope, TagAliases())
+                    .mapTo(hashSetOf(), LibraryEntry::id)
+            }
+        }.value
+    }
+    val computingFormat = selectedFormat != null && allowedIds == null
+    val showsMaterials = category == SearchCategory.All || category == SearchCategory.Materials
+    val showsDestinations = category.kind != null || category == SearchCategory.All && query.isNotBlank()
+    val catalogIds = remember(catalogEntries) { catalogEntries.mapTo(hashSetOf(), LibraryEntry::id) }
+    val destinations = key(catalogEntries, savedTopics, topicLabels, aliases, hiddenLegacyTags, onOpenDestination != null) {
+        produceState<SearchDestinations?>(null) {
+            if (onOpenDestination != null) value = withContext(Dispatchers.Default) {
+                SearchDestinations(catalogEntries, savedTopics, topicLabels, aliases, hiddenLegacyTags)
+            }
+        }.value
+    }
+    val foundDestinations = key(destinations, query, showsDestinations) {
+        produceState<Map<SearchDestinationKind, List<SearchDestinationMatch>>?>(null) {
+            if (destinations != null && showsDestinations) value = withContext(Dispatchers.Default) { destinations.find(query) }
+        }.value
+    }
+    val result = key(query, allowedIds, computingFormat, retry, aliases, showsMaterials) {
         produceState<SearchResults?>(null, query, entries, allowedIds) {
-            if (query.isBlank()) return@produceState
+            if (query.isBlank() || computingFormat || !showsMaterials) return@produceState
             delay(120)
             try {
-                if (!resumeResults || list.firstVisibleItemIndex == 0) {
+                if (!restoringScroll) {
                     val titles = try {
                         withContext(Dispatchers.IO) { store.rankedTitlePreview(query, allowedIds, limit = 24) { ensureActive() } }
                     } catch (e: CancellationException) {
@@ -181,8 +231,9 @@ internal fun LibrarySearchSheet(
         }.value
     }
     val hits = result?.hits
-    val newItems = remember(entries, allowedIds) {
-        entries.asSequence().filter { allowedIds == null || it.id in allowedIds }.take(6).toList()
+    val newItems = remember(entries, allowedIds, computingFormat) {
+        if (computingFormat) emptyList()
+        else entries.asSequence().filter { allowedIds == null || it.id in allowedIds }.take(6).toList()
     }
     val materials = remember(query, hits, newItems) {
         if (query.isBlank()) newItems else hits.orEmpty().map(LibrarySearchHit::entry)
@@ -195,8 +246,8 @@ internal fun LibrarySearchSheet(
         focusManager.clearFocus()
         update()
     }
-    LaunchedEffect(searchKey, result) {
-        if ((query.isEmpty() || result != null) && settledSearch != searchKey) {
+    LaunchedEffect(searchKey, result, computingFormat) {
+        if ((!computingFormat || !showsMaterials) && (query.isEmpty() || !showsMaterials || result != null) && settledSearch != searchKey) {
             list.scrollToItem(0)
             settledSearch = searchKey
         }
@@ -205,25 +256,39 @@ internal fun LibrarySearchSheet(
         decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(HubPalette.Background).safeDrawingPadding()
             .imePadding().padding(horizontal = 16.dp).testTag("library-search-screen")) {
-            RecoverySheetHeader("Поиск", "Закрыть поиск", onClose)
-            HubSearchField(draft, { draft = it.take(256) }, "Название, текст, заметка, теги",
+            HubPageHeader("Поиск") { HubIcon("close", "Закрыть поиск", onClose) }
+            val hint = when (category) {
+                SearchCategory.Topics -> "Найти тему"
+                SearchCategory.Tags -> "Найти тег"
+                else -> "Название, текст, заметка, теги"
+            }
+            HubSearchField(draft, { draft = it.take(256) }, hint,
                 modifier = Modifier.focusRequester(focus).testTag("library-search"),
                 onSearch = { rememberQuery(); focusManager.clearFocus() })
-            LaunchedEffect(Unit) { if (!resumeResults) focus.requestFocus() }
+            LaunchedEffect(Unit) { if (!resumeResults && initialCategory == SearchCategory.All) focus.requestFocus() }
 
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+            if (onOpenDestination != null) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp)
+                    .testTag("search-categories"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SearchCategory.entries.forEach { option ->
+                        CompactChip(option.title, selected = category == option) {
+                            changeScope { categoryName = option.name }
+                        }
+                    }
+                }
+            }
+            if (showsMaterials) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (currentScope != null) {
-                    CompactChip("Вся библиотека", !restricted, "stack") { changeScope { restricted = false } }
+                    CompactChip("Вся библиотека", !restricted, "library") { changeScope { restricted = false } }
                     CompactChip(currentScope.label, restricted, "folder") { changeScope { restricted = true } }
                 }
                 Box {
                     CompactChip(format ?: "Формат", format != null, filterChoiceIcons[format] ?: "stack") {
                         changeScope { formatMenu = true }
                     }
-                    DropdownMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
-                        listOf(null, "Статья", "Видео", "Фото", "Карусель", "Документ", "Скан", "Текст", "Ссылка")
-                            .forEach { option ->
+                    HubMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
+                        (listOf(null) + materialFormats).forEach { option ->
                                 DropdownMenuItem(text = { Text(option ?: "Любой формат") },
                                     leadingIcon = { Glyph(filterChoiceIcons[option] ?: "stack", HubPalette.Accent, 18.dp) }, onClick = {
                                     format = option
@@ -233,59 +298,126 @@ internal fun LibrarySearchSheet(
                     }
                 }
             }
-            InstagramSearchOptions(query, onImportUrl = onImportUrl?.let { open -> { url -> rememberQuery(); open(url) } },
-                onExpand = { focusManager.clearFocus() })
-            if (query.isNotBlank() && result != null) {
-                val status = when {
-                    result.failed -> if (materials.isEmpty()) "Не удалось выполнить поиск" else "Не удалось загрузить все совпадения"
-                    result.complete -> materialCount(result.hits.size)
-                    else -> "Проверяем остальные совпадения…"
-                }
-                Text(status, Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    color = HubPalette.Muted, fontSize = 12.sp)
+            if (query.isNotBlank() && result != null && !result.complete && (!result.failed || materials.isNotEmpty())) {
+                Text(if (result.failed) "Не удалось загрузить все совпадения" else "Проверяем остальные совпадения…",
+                    Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    color = HubPalette.Muted, style = HubType.Metadata)
                 if (result.failed) TextButton(onClick = { retry++ }) { Text("Повторить поиск") }
-                if (!result.complete && !result.failed) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list,
+            if (restoringScroll && ((onOpenDestination != null && showsDestinations && foundDestinations == null) ||
+                    (result == null && query.isNotBlank() && showsMaterials))) {
+                HubLoadingState("Ищем в библиотеке", Modifier.weight(1f))
+            } else LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("search-results"), state = list,
                 contentPadding = PaddingValues(bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (query.isBlank() && recent.isNotEmpty()) {
+                if (query.isBlank() && category == SearchCategory.All && recent.isNotEmpty()) {
                     item(key = "recent-label") {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Недавние запросы", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = HubPalette.Ink)
+                            Text("Недавние запросы", Modifier.weight(1f), style = HubType.CardTitle, color = HubPalette.Ink)
                             TextButton(onClick = { history?.clear(); recent = emptyList() }) { Text("Очистить историю") }
                         }
                     }
-                    items(recent, key = { "query:$it" }) { value ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
-                            rememberQuery(value)
-                            draft = value
-                            focusManager.clearFocus()
-                        }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Glyph("search", HubPalette.Muted, 18.dp)
-                            Text(value, color = HubPalette.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    item(key = "recent-queries") {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            recent.forEach { value ->
+                                CompactChip(value.take(44).let { if (value.length > 44) "$it…" else it }, icon = "clock") {
+                                    rememberQuery(value)
+                                    draft = value
+                                    focusManager.clearFocus()
+                                }
+                            }
                         }
                     }
                 }
-                when {
-                    result?.failed == true && materials.isEmpty() -> Unit
-                    query.isNotBlank() && hits == null -> item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    materials.isEmpty() -> item(key = "empty") {
-                        Text(if (query.isBlank()) "Нет материалов для просмотра" else "Ничего не найдено",
-                            color = HubPalette.Muted)
-                        if (format != null || restricted) TextButton(onClick = { format = null; restricted = false }) {
-                            Text("Сбросить фильтры")
+                val visibleKinds = if (category == SearchCategory.All && query.isNotBlank()) SearchDestinationKind.entries
+                    else listOfNotNull(category.kind)
+                for (kind in visibleKinds) {
+                    val found = foundDestinations?.get(kind).orEmpty()
+                    val previewCount = if (kind == SearchDestinationKind.Topic) 2 else 3
+                    if (found.isNotEmpty()) {
+                        item(key = "destinations:${kind.name}") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${kind.title} (${found.size})", Modifier.weight(1f).semantics { heading() },
+                                    style = HubType.Section, color = HubPalette.Ink)
+                                if (category == SearchCategory.All && found.size > previewCount) {
+                                    TextButton(onClick = {
+                                        changeScope { categoryName = SearchCategory.entries.first { it.kind == kind }.name }
+                                    }) { Text(if (kind == SearchDestinationKind.Topic) "Все темы" else "Все теги") }
+                                }
+                            }
                         }
+                        val preview = category == SearchCategory.All
+                        if (preview && kind == SearchDestinationKind.Tag) {
+                            item(key = "tag-destination-preview") {
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    found.take(previewCount).forEach { match ->
+                                        SearchDestinationRow(match, Modifier.width(128.dp), compact = true) {
+                                            rememberQuery()
+                                            onOpenDestination?.invoke(match.destination)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            items(if (preview) found.take(previewCount) else found,
+                                key = { "destination:${kind.name}:${it.destination.key}" }) { match ->
+                                SearchDestinationRow(match) {
+                                    rememberQuery()
+                                    onOpenDestination?.invoke(match.destination)
+                                }
+                            }
+                        }
+                    } else if (category.kind == kind) item(key = "no-destinations") {
+                        if (foundDestinations == null) HubLoadingState("Загружаем результаты")
+                        else HubScreenState("search", if (kind == SearchDestinationKind.Topic) "Темы не найдены" else "Теги не найдены")
+                    }
+                }
+                if (query.isNotBlank() && showsMaterials && instagramSearchActions(query).isNotEmpty()) item(key = "instagram-options") {
+                    InstagramSearchOptions(query, onImportUrl = onImportUrl?.let { open -> { url -> rememberQuery(); open(url) } },
+                        onExpand = { focusManager.clearFocus() })
+                }
+                if (showsMaterials) when {
+                    computingFormat -> item(key = "format-loading") { HubLoadingState("Отбираем материалы по формату") }
+                    result?.failed == true && materials.isEmpty() -> item(key = "error") {
+                        HubScreenState("info", "Не удалось выполнить поиск", error = true,
+                            action = "Повторить поиск", onAction = { retry++ })
+                    }
+                    query.isNotBlank() && hits == null -> item(key = "loading") { HubLoadingState("Ищем в библиотеке") }
+                    materials.isEmpty() -> item(key = "empty") {
+                        val filtered = format != null || restricted
+                        val hasDestinations = visibleKinds.any { foundDestinations?.get(it).orEmpty().isNotEmpty() }
+                        HubScreenState("search", when {
+                            query.isBlank() -> "Нет материалов для просмотра"
+                            allowedIds != null -> "Нет материалов с этими фильтрами"
+                            hasDestinations -> "В материалах совпадений нет"
+                            else -> "Ничего не найдено"
+                        },
+                            action = "Сбросить фильтры".takeIf { filtered },
+                            onAction = { format = null; restricted = false })
                     }
                     else -> {
-                        if (query.isBlank()) item(key = "materials-label") {
-                            Text("Недавно сохранённые", fontSize = 14.sp, color = HubPalette.Ink, fontWeight = FontWeight.SemiBold)
+                        item(key = "materials-label") {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(if (query.isBlank()) "Недавно сохранённые" else "Материалы",
+                                    Modifier.semantics { heading() }, style = HubType.Section, color = HubPalette.Ink)
+                                if (allowedIds != null && onOpenDestination != null) {
+                                    val scopeLabel = currentScope?.label?.takeIf { restricted }
+                                    Text(listOfNotNull(scopeLabel, format).joinToString(" · "),
+                                        style = HubType.Metadata, color = HubPalette.Muted)
+                                }
+                                if (result?.complete == true) Text(materialCount(result.hits.size),
+                                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                    color = HubPalette.Muted, style = HubType.Metadata)
+                            }
                         }
                         items(materials, key = { "material:${it.id}" }) { entry ->
                             val hit = matched[entry.id]
                             MaterialTile(entry, store, columns = 1,
                                 cardTag = "search-hit-${entry.id}",
-                                searchHint = hit?.let { "${it.field.label} · ${entry.sourceLabel()}" },
+                                searchHint = hit?.field?.let { "${it.label} · ${entry.sourceLabel()}" },
                                 searchExcerpt = hit?.snippet?.takeIf { it.isNotBlank() }?.let { searchHighlight(it, query) }) {
                                 rememberQuery()
                                 onOpen(entry, materials)
@@ -294,11 +426,39 @@ internal fun LibrarySearchSheet(
                     }
                 }
             }
-            if (query.isNotBlank() && result?.complete == true && !hits.isNullOrEmpty() && allowedIds == null) {
+            if (showsMaterials && query.isNotBlank() && result?.complete == true &&
+                materials.any { it.id in catalogIds } && allowedIds == null) {
                 OutlinedButton(onClick = { rememberQuery(); onApply(query) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(bottom = 4.dp)) { Text("Показать в каталоге") }
             }
         }
+    }
+}
+
+@Composable
+private fun SearchDestinationRow(
+    match: SearchDestinationMatch,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val kind = match.destination.kind
+    Row(modifier.fillMaxWidth().heightIn(min = 52.dp)
+        .clip(RoundedCornerShape(HubDimensions.FieldRadius)).background(HubPalette.Surface)
+        .clickable(onClickLabel = "Открыть материалы", onClick = onClick)
+        .testTag("search-destination-${kind.name}-${match.destination.key}")
+        .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!compact) {
+            if (kind == SearchDestinationKind.Topic) TopicIllustration(match.destination.key, 24.dp)
+            else Glyph(kind.icon, HubPalette.Accent, 20.dp)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(match.label, style = if (compact) HubType.Body else HubType.CardTitle, color = HubPalette.Ink,
+                maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+            Text(materialCount(match.count), style = HubType.Metadata, color = HubPalette.Muted)
+        }
+        if (!compact) Glyph("next", HubPalette.Muted, 18.dp)
     }
 }
 
@@ -350,7 +510,7 @@ private fun InstagramSearchOptions(query: String, onImportUrl: ((String) -> Unit
                         InstagramSearchKind.HASHTAG -> "Хэштег #${action.term} · Instagram"
                         InstagramSearchKind.PUBLIC_INDEX -> "Точная фраза · Google"
                         InstagramSearchKind.PUBLICATION -> "Открыть публикацию в Instagram"
-                    }, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }, style = HubType.Body)
                 }
             }
             error?.let { Text(it, color = HubPalette.Danger, fontSize = 12.sp) }

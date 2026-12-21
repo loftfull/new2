@@ -32,7 +32,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ExecutionException
 
-private class SourceResponseException(val status: Int) : IOException("Источник вернул HTTP $status")
+internal class SourceResponseException(val status: Int) : IOException("Источник вернул HTTP $status")
 
 internal fun publicAddress(ip: InetAddress): Boolean {
     val b=ip.address.map { it.toInt() and 255 }
@@ -41,7 +41,33 @@ internal fun publicAddress(ip: InetAddress): Boolean {
     if(b.size==16 && (b[0] and 0xfe)==0xfc) return false
     return true
 }
+internal class InstagramNetworkWindow(private val clock: () -> Long = System::nanoTime) {
+    val metadataDeadline = clock() + TimeUnit.SECONDS.toNanos(65)
+    private var transferDeadline: Long? = null
+
+    // Large carousels need time for each response body. Retries keep their own bounded attempt.
+    fun mediaDeadline(expectedAssets: Int): Long = transferDeadline ?: (
+        clock() + TimeUnit.SECONDS.toNanos(55L + expectedAssets.coerceIn(1, 24) * 9L)
+    ).also { transferDeadline = it }
+
+    fun <T> metadata(action: () -> T): T = PublicHttp.withDeadline(transferDeadline ?: metadataDeadline, action)
+    fun <T> media(action: () -> T): T = PublicHttp.withDeadline(mediaDeadline(1), action)
+}
+
 internal object PublicHttp {
+    private val deadlineNanos = ThreadLocal<Long>()
+
+    // Import readers are synchronous, including the complete response body.
+    fun <T> withDeadline(deadline: Long, action: () -> T): T {
+        val previous = deadlineNanos.get()
+        deadlineNanos.set(if (previous == null) deadline else minOf(previous, deadline))
+        try {
+            return action()
+        } finally {
+            if (previous == null) deadlineNanos.remove() else deadlineNanos.set(previous)
+        }
+    }
+
     private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .dns(object:Dns { override fun lookup(hostname:String):List<InetAddress> = Dns.SYSTEM.lookup(hostname).also { require(it.isNotEmpty() && it.all(::publicAddress)) { "Локальные адреса недоступны для импорта" } } })
         .connectTimeout(15,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).callTimeout(45,TimeUnit.SECONDS).build()
@@ -51,6 +77,24 @@ internal object PublicHttp {
             input.use { copyBounded(it, output, limit) }
             Triple(output.toByteArray(), mime, url)
         }
+
+    fun socialJson(url: String, authorization: String): JSONObject {
+        val uri = URI(url)
+        require(uri.scheme == "https" && uri.userInfo == null && uri.port == -1 &&
+            (uri.host == "api.vk.com" && uri.path == "/method/wall.getById" ||
+                uri.host == "platform-api2.max.ru" &&
+                    (uri.path.startsWith("/messages/") || uri.path.startsWith("/videos/"))))
+        val request = Request.Builder().url(url).header("Authorization", authorization).build()
+        val call = client.newCall(request)
+        call.timeout().timeout(12, TimeUnit.SECONDS)
+        return call.execute().use { response ->
+            if (!response.isSuccessful) throw SourceResponseException(response.code)
+            val output = java.io.ByteArrayOutputStream()
+            val body = response.body ?: throw IOException("Пустой ответ источника")
+            body.byteStream().use { copyBounded(it, output, 2L * 1024 * 1024) }
+            JSONObject(output.toString(Charsets.UTF_8.name()))
+        }
+    }
 
     fun <T> read(start: String, limit: Long, allowUrl: (String) -> Boolean = { true },
         consume: (java.io.InputStream, String, String) -> T): T {
@@ -63,7 +107,13 @@ internal object PublicHttp {
                 "Автозагрузка требует доменное имя источника"
             }
             val request=Request.Builder().url(url).header("User-Agent","Mozilla/5.0 (Android; KnowledgeHub personal reader)").build()
-            client.newCall(request).execute().use { r ->
+            val call = client.newCall(request)
+            deadlineNanos.get()?.let { deadline ->
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) throw InstagramWindowExpired()
+                call.timeout().timeout(minOf(remaining, TimeUnit.SECONDS.toNanos(45)), TimeUnit.NANOSECONDS)
+            }
+            call.execute().use { r ->
                 if(r.code in setOf(301,302,303,307,308)) { url=u.resolve(r.header("Location") ?: error("Пустое перенаправление")).toString();return@repeat }
                 if(!r.isSuccessful) throw SourceResponseException(r.code)
                 val body=r.body ?: throw IOException("Пустой ответ")
@@ -73,6 +123,7 @@ internal object PublicHttp {
         };throw IOException("Слишком много перенаправлений")
     }
 }
+internal class InstagramWindowExpired : java.net.SocketTimeoutException("Истекло время попытки загрузки Instagram")
 internal data class ExtractedPage(
     val title: String,
     val description: String,
@@ -90,19 +141,65 @@ internal data class ExtractedPage(
     val coverAlternates: List<String> = emptyList(),
     val iconCandidates: List<String> = emptyList(),
     val xExpectedAssets: Int = 0,
+    val instagramPermalinkRoute: String = "",
+    val durationMs: Long? = null,
+    val authorUrl: String = "",
+    val sourceNotice: String = "",
 )
+internal const val INSTAGRAM_ACCESS_REQUIRED =
+    "Instagram ограничил доступ. Откройте исходную ссылку в Instagram или прикрепите доступные файлы."
+internal const val INSTAGRAM_CONTENT_UNAVAILABLE =
+    "Instagram не предоставил содержимое. Откройте исходную ссылку или прикрепите доступные файлы."
+
+internal fun sourceOpeningUrl(raw: String): String? {
+    val url = raw.trim()
+    val uri = runCatching { URI(url) }.getOrNull() ?: return null
+    if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) return null
+    return url
+}
+
+internal fun instagramPublicRequestUrl(raw: String): String? {
+    if (instagramPostIdentity(raw) == null) return null
+    val url = sourceOpeningUrl(raw) ?: return null
+    val uri = URI(url)
+    val queryNames = uri.rawQuery.orEmpty().split('&').map { it.substringBefore('=') }
+    return if (uri.scheme.equals("https", ignoreCase = true) && queryNames.any { it in setOf("jplx", "cnvx") }) {
+        url.substringBefore('#')
+    } else canonicalUrl(url)
+}
+
+internal fun unsupportedInstagramLink(url: String): Boolean =
+    sourceName(url) == "Instagram" && instagramPostIdentity(url) == null
+
+internal const val INSTAGRAM_LINK_ONLY =
+    "Ссылка Instagram сохранена. Для загрузки медиа добавьте ссылку на отдельную публикацию или Reel."
+
+internal fun saveUnsupportedInstagramLink(store: LibraryStore, entry: LibraryEntry, revision: Long? = null): Boolean {
+    if (!unsupportedInstagramLink(entry.url)) return false
+    store.editImport(entry.id, revision) { it.put("state", "PARTIAL").put("error", INSTAGRAM_LINK_ONLY) }
+    return true
+}
+
 private fun ExtractedPage.withInstagramEmbed(media: InstagramPublicMedia?): ExtractedPage {
-    if (media == null || media.assets.isEmpty() ||
+    if (media == null ||
         (instagramKind == "CAROUSEL" && media.kind != "CAROUSEL")) return this
+    if (media.assets.isEmpty()) return copy(
+        title = title.ifBlank { media.author }, description = description.ifBlank { media.caption }, author = author.ifBlank { media.author },
+        authorUrl = authorUrl.ifBlank { media.authorUrl },
+        instagramKind = instagramKind.ifBlank { media.kind },
+        instagramExpectedAssets = maxOf(instagramExpectedAssets, media.count),
+    )
     if (blocks.length() >= media.assets.size &&
         !(media.kind == "VIDEO" && blocks.objects().none { it.text("kind") == "VIDEO" })) {
-        return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption })
+        return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption },
+            author = author.ifBlank { media.author }, authorUrl = authorUrl.ifBlank { media.authorUrl })
     }
     val originals = JSONArray(media.assets.map { asset ->
         if (asset.kind == "VIDEO") videoBlock("VIDEO", asset.url).put("alternateVideoUrls", JSONArray(asset.alternates))
         else imageBlock(asset.url, asset.alternates)
     })
-    return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption },
+    return copy(title = title.ifBlank { media.author }, description = description.ifBlank { media.caption }, author = author.ifBlank { media.author },
+        authorUrl = authorUrl.ifBlank { media.authorUrl },
         blocks = originals, instagramKind = media.kind,
         instagramExpectedAssets = maxOf(instagramExpectedAssets, media.count))
 }
@@ -115,6 +212,11 @@ internal fun extractPageBytes(bytes:ByteArray,contentType:String,url:String,requ
 }
 internal fun extractPage(html:String,url:String,requestedUrl: String = url):ExtractedPage {
     val doc=Jsoup.parse(html,url)
+    vkWallPost(requestedUrl)?.let { return vkPublicPage(doc, requestedUrl, url, it) }
+    val maxMessage = maxMessagePath(requestedUrl)
+    if (maxMessage != null && (maxMessagePath(url) != maxMessage || isMaxMessageShell(doc))) {
+        return ExtractedPage("", "", JSONArray(), "", null, requestedUrl)
+    }
     fun meta(vararg selectors: String): String = selectors.firstNotNullOfOrNull { selector ->
         doc.selectFirst(selector)?.attr("content")?.trim()?.takeIf(String::isNotBlank)
     }.orEmpty()
@@ -130,14 +232,20 @@ internal fun extractPage(html:String,url:String,requestedUrl: String = url):Extr
     }
     if (sourceName(requestedUrl) == "Instagram") {
         val identity = instagramPostIdentity(requestedUrl)
+        val accessNotice = instagramAccessNotice(doc, url)
+        if (accessNotice.isNotBlank()) return ExtractedPage("", "", JSONArray(), "", null, url, sourceNotice = accessNotice)
         val publicPost = meta("meta[property=og:url]").ifBlank { doc.selectFirst("link[rel=canonical]")?.absUrl("href").orEmpty() }
         if (identity == null || (publicPost.isNotBlank() && identity.second != instagramPostIdentity(publicPost)?.second)) {
+            return ExtractedPage("", "", JSONArray(), "", null, url)
+        }
+        if (instagramPostIdentity(url)?.second != identity.second) {
             return ExtractedPage("", "", JSONArray(), "", null, url)
         }
         val originals = instagramPublicMedia(doc, identity.second)
         if (publicPost.isBlank() && originals == null) return ExtractedPage("", "", JSONArray(), "", null, url)
         val (title, titleCaption) = splitInstagramHeading(
-            openGraphTitle.ifBlank { meta("meta[name=twitter:title]", "meta[property=twitter:title]") },
+            openGraphTitle.ifBlank { meta("meta[name=twitter:title]", "meta[property=twitter:title]") }
+                .takeUnless { it.lowercase() in setOf("instagram", "log in", "log in to instagram", "вход в instagram") }.orEmpty(),
         )
         val publicVideo = meta("meta[property=og:video:secure_url]", "meta[property=og:video:url]", "meta[property=og:video]")
         val blocks = JSONArray()
@@ -156,11 +264,18 @@ internal fun extractPage(html:String,url:String,requestedUrl: String = url):Extr
             openGraphType == "video" || openGraphType.startsWith("video.") ||
             meta("meta[name=medium]").equals("video", ignoreCase = true)
         val instagramKind = originals?.kind.orEmpty().ifBlank { if (videoHint) "VIDEO" else "" }
-        return ExtractedPage(originals?.author.orEmpty().ifBlank { title }, caption, blocks, "",
+        val author = originals?.author.orEmpty().ifBlank { title }
+        val authorUrl = originals?.authorUrl.orEmpty().ifBlank {
+            listOf(meta("meta[property=article:author]"), meta("meta[name=twitter:creator]")).firstNotNullOfOrNull { value ->
+                normalizeAuthorProfile(value, "Instagram") ?: value.takeIf { it.startsWith('@') }?.let(::instagramProfileForHandle)
+            }.orEmpty()
+        }
+        return ExtractedPage(title.ifBlank { author }, caption, blocks, "",
             instagramCovers.firstOrNull(), url,
-            instagramKind = instagramKind,
+            instagramKind = instagramKind, author = author,
             instagramExpectedAssets = originals?.count ?: if (instagramKind == "VIDEO") 1 else blocks.length(),
-            coverAlternates = instagramCovers.drop(1))
+            coverAlternates = instagramCovers.drop(1),
+            instagramPermalinkRoute = instagramPostIdentity(publicPost)?.first.orEmpty(), authorUrl = authorUrl)
     }
     pinterestCarousel(doc, url)?.let { return it }
     val structured = articleStructuredData(doc, url)
@@ -353,7 +468,8 @@ internal fun extractPage(html:String,url:String,requestedUrl: String = url):Extr
         sourceTags,
         author = authorMetadata(doc, structured),
         publishedAt = meta("meta[property=article:published_time]").ifBlank { structured?.text("datePublished").orEmpty() },
-        coverAlternates = coverChoices.drop(1), iconCandidates = sameOriginIconCandidates(doc, url))
+        coverAlternates = coverChoices.drop(1), iconCandidates = sameOriginIconCandidates(doc, url),
+        authorUrl = authorProfileFromPost(requestedUrl, sourceName(requestedUrl)) ?: articleAuthorProfile(doc, structured).orEmpty())
 }
 private fun JSONArray.hasArticleBody() = objects().any { block ->
     block.text("kind") in setOf("PARAGRAPH", "LIST_ITEM", "QUOTE", "CODE", "TABLE_ROW") &&
@@ -385,8 +501,10 @@ internal fun videoBlock(kind: String, url: String) = JSONObject().put("kind", ki
     .put("embedOriginUrl", url).put("runs", JSONArray())
 internal fun downloadImage(url:String,store:LibraryStore,role:String, instagram: Boolean = false,
     allowUrl: (String) -> Boolean = { true }):JSONObject {
-    val (bytes,mime,_)=PublicHttp.fetch(url,8L*1024*1024) { (!instagram || isInstagramMediaUrl(it)) && allowUrl(it) }
-    require(mime.substringBefore(';') in setOf("image/jpeg","image/png","image/webp","image/gif")) { "Формат изображения не поддерживается" }
+    val (bytes,mime,resolved)=PublicHttp.fetch(url,8L*1024*1024) { (!instagram || isInstagramMediaUrl(it)) && allowUrl(it) }
+    val mediaType = mime.substringBefore(';').trim().lowercase()
+    if (mediaType == "text/html" || mediaType == "application/xhtml+xml") throw DirectAttachmentHtml(bytes, mime, resolved)
+    require(mediaType in setOf("image/jpeg","image/png","image/webp","image/gif")) { "Формат изображения не поддерживается" }
     val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true };BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
     require(bounds.outWidth>0 && bounds.outHeight>0 && bounds.outWidth.toLong()*bounds.outHeight<=100_000_000L)
     val temp=File(store.mediaRoot,".download-${UUID.randomUUID()}")
@@ -394,8 +512,8 @@ internal fun downloadImage(url:String,store:LibraryStore,role:String, instagram:
         java.io.FileOutputStream(temp).use { it.write(bytes);it.fd.sync() }
         val file = installVerifiedMediaDownload(temp, store.mediaRoot)
         val digest = file.name
-        return JSONObject().put("id",UUID.randomUUID().toString()).put("fileName","$digest.${when(mime.substringBefore(';')){"image/png"->"png";"image/webp"->"webp";"image/gif"->"gif";else->"jpg"}}")
-            .put("mimeType",mime.substringBefore(';')).put("byteSize",bytes.size).put("sha256",digest).put("role",role).put("originUrl",url).put("width",bounds.outWidth).put("height",bounds.outHeight)
+        return JSONObject().put("id",UUID.randomUUID().toString()).put("fileName","$digest.${when(mediaType){"image/png"->"png";"image/webp"->"webp";"image/gif"->"gif";else->"jpg"}}")
+            .put("mimeType",mediaType).put("byteSize",bytes.size).put("sha256",digest).put("role",role).put("originUrl",url).put("width",bounds.outWidth).put("height",bounds.outHeight)
     } finally { temp.delete() }
 }
 /** Keep originals and bind reader references to the actual retained attachment IDs. */
@@ -417,6 +535,7 @@ internal fun mergePublication(target:JSONObject,web:JSONObject,assets:JSONArray)
             }
             if ((web.text("instagramKind").isNotBlank() || web.optInt("pinterestExpectedAssets") > 0 ||
                     xPostId(web.text("resolvedUrl")) != null ||
+                    vkWallPost(web.text("resolvedUrl")) != null || maxMessagePath(web.text("resolvedUrl")) != null ||
                     telegramLinkHost(runCatching { URI(web.text("resolvedUrl")).host }.getOrNull())) && asset.text("role") == "CONTENT" &&
                 existing.text("role") in setOf("POSTER", "COVER") &&
                 existing.text("id") != target.text("recoverySnapshotAttachmentId")) {
@@ -500,7 +619,9 @@ internal fun mergePublication(target:JSONObject,web:JSONObject,assets:JSONArray)
             original.put("readerBlocks", JSONArray(mergeReaderMedia(existing.ifEmpty { incoming }, incoming)))
         } else {
             original.put("readerBlocks", JSONArray(mergeReaderMedia(incoming.ifEmpty { existing }, existing)))
-            for (key in listOf("author", "publishedAt", "articleCoverId", "resolvedUrl")) {
+            if (web.text("author").isNotBlank() && !sameReaderText(original.text("author"), web.text("author")) &&
+                web.text("authorUrl").isBlank()) original.remove("authorUrl")
+            for (key in listOf("author", "authorUrl", "publishedAt", "articleCoverId", "resolvedUrl")) {
                 if (web.text(key).isNotBlank()) original.put(key, web.text(key))
             }
         }
@@ -530,6 +651,8 @@ private fun mergeReaderMedia(preferred: List<JSONObject>, supplemental: List<JSO
     }
     return blocks
 }
+private val instagramDownloadSlots = kotlinx.coroutines.sync.Semaphore(4)
+
 class PublicationImportWorker(context:Context,parameters:WorkerParameters):CoroutineWorker(context,parameters) {
     override suspend fun doWork():Result=withContext(Dispatchers.IO) {
         val id = inputData.getString("id") ?: return@withContext Result.failure()
@@ -537,10 +660,16 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
         if (!validLibraryProjectId(projectId)) return@withContext Result.failure()
         val store = LibraryStore.get(applicationContext, projectId)
         val revision = inputData.getLong("revision", 0)
-        val entry = store.claimImport(id, revision) ?: return@withContext Result.success()
+        val pending = store.find(id) ?: return@withContext Result.success()
+        val instagramSlot = pending.source == "Instagram"
+        if (instagramSlot) instagramDownloadSlots.acquire()
         try {
+            val entry = store.claimImport(id, revision) ?: return@withContext Result.success()
             val youtube = youtubeVideoId(entry.url)
             val xPost = xPostId(entry.url)
+            val vkPost = vkWallPost(entry.url)
+            val maxPath = maxMessagePath(entry.url)
+            val directFile = directPublicFileKind(entry.url)
             var retryMedia = false
             when {
                 youtube != null -> {
@@ -548,12 +677,12 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                     if (local) store.editImport(id, revision) { it.put("state", "READY").remove("error") }
                     else {
                         val original = fetchPublicYouTubeVideo(youtube, store)
-                        if (original != null) importDirectVideo(store, entry, original, revision)
+                        if (original != null) importDirectAttachment(store, entry, original, revision)
                         else importYouTubePreview(store, entry, youtube, revision)
                     }
                 }
                 isDirectVideoUrl(entry.url) -> {
-                    importDirectVideo(store, entry, downloadPublicVideo(entry.url, store), revision)
+                    importDirectAttachment(store, entry, downloadPublicVideo(entry.url, store), revision)
                 }
                 xPost != null -> {
                     val result = fetchXPost(xPost) { retryMedia = retryMedia || retryableImportFailure(it) }
@@ -579,8 +708,30 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                         retryMedia = retryMedia || retryDownload
                     }
                 }
+                vkPost != null || maxPath != null -> {
+                    retryMedia = importSocialPublication(applicationContext, store, entry, revision)
+                }
+                directFile != null && pending.source != "Instagram" -> {
+                    val imageOrPdf = try {
+                        when (directFile) {
+                            PublicFileKind.Image -> downloadImage(entry.url, store, "CONTENT")
+                            PublicFileKind.Pdf -> downloadPublicPdf(entry.url, store)
+                        }
+                    } catch (page: DirectAttachmentHtml) {
+                        retryMedia = applyImportedPage(store, entry, page.content, page.mime, page.resolved,
+                            revision = revision, downloadVideo = { mediaUrl ->
+                                entry.localImportAsset(mediaUrl, store) ?: downloadPublicVideo(mediaUrl, store)
+                            }) { imageUrl, role ->
+                            entry.localImportAsset(imageUrl, store)?.takeIf { it.text("role") == role }
+                                ?: downloadImage(imageUrl, store, role)
+                        }
+                        null
+                    }
+                    if (imageOrPdf != null) importDirectAttachment(store, entry, imageOrPdf, revision)
+                }
                 else -> {
                     val instagramIdentity = instagramPostIdentity(entry.url)
+                    if (saveUnsupportedInstagramLink(store, entry, revision)) return@withContext Result.success()
                     val instagram = instagramIdentity != null
                     val url = if (instagram) canonicalUrl(entry.url) else {
                         val destination = webDestination(entry.url)
@@ -594,13 +745,31 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                         telegramEmbed ?: destination
                     }
                     val limit = 4L * 1024 * 1024
+                    var accessNotice = ""
+                    val instagramWindow = InstagramNetworkWindow().takeIf { instagram }
+                    fun <T> metadata(action: () -> T): T = if (instagramWindow != null) instagramWindow.metadata(action) else action()
+                    fun <T> transfer(action: () -> T): T = if (instagramWindow != null) instagramWindow.media(action) else action()
                     var (bytes, mime, resolved) = if (instagram) {
                         try {
-                            PublicHttp.fetch(url, limit)
+                            metadata {
+                                PublicHttp.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(18)) {
+                                    val original = instagramPublicRequestUrl(entry.url) ?: url
+                                    val expected = requireNotNull(instagramIdentity).second
+                                    fun load(address: String) = PublicHttp.fetch(address, limit) {
+                                        instagramPostIdentity(it)?.second == expected || isInstagramAccessUrl(it)
+                                    }
+                                    try { load(original) } catch (error: SourceResponseException) {
+                                        if (original != url && error.status in setOf(404, 410)) load(url) else throw error
+                                    }
+                                }
+                            }
                         } catch (error: IOException) {
-                            if (error is SourceResponseException && error.status !in setOf(401, 403, 404, 429) &&
+                            if (error is SourceResponseException && error.status !in setOf(401, 403, 404, 410, 429) &&
                                 error.status !in 500..599) throw error
                             retryMedia = retryableImportFailure(error)
+                            if (error is SourceResponseException && error.status in setOf(401, 403)) {
+                                accessNotice = INSTAGRAM_ACCESS_REQUIRED
+                            }
                             Triple(byteArrayOf(), "text/html", url)
                         }
                     } else PublicHttp.fetch(url, limit)
@@ -617,27 +786,36 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                         }
                     }
                     val attemptedPrimaryRetry = retryMedia
-                    retryMedia = applyImportedPage(store, entry, bytes, mime, resolved, revision = revision,
-                        cacheSourceIcons = { icons -> SourceIconCache(applicationContext).cacheForImportedUrl(entry.url, declaredIcons = icons) }, downloadVideo = { mediaUrl ->
-                        entry.localImportAsset(mediaUrl, store) ?: downloadPublicVideo(mediaUrl, store, instagram)
-                    }, getInstagramEmbed = if (instagram) ({ fetchInstagramEmbed(url, "embed/") }) else null,
-                        getCaptionedEmbed = if (instagram) ({ fetchInstagramEmbed(url, "embed/captioned/") }) else null,
+                    val response = if (!instagram) null else if (accessNotice.isNotEmpty()) {
+                        ExtractedPage("", "", JSONArray(), "", null, resolved, sourceNotice = accessNotice)
+                    } else extractPageBytes(bytes, mime, resolved, entry.url)
+                    retryMedia = applyImportedPage(store, entry, bytes, mime, resolved, revision = revision, extracted = response,
+                        cacheSourceIcons = { icons -> if (!instagram) SourceIconCache(applicationContext).cacheForImportedUrl(entry.url, declaredIcons = icons) },
+                        startInstagramTransfer = instagramWindow?.let { window -> { count -> window.mediaDeadline(count); Unit } },
+                        downloadVideo = { mediaUrl ->
+                        entry.localImportAsset(mediaUrl, store) ?: transfer { downloadPublicVideo(mediaUrl, store, instagram) }
+                    }, getInstagramEmbed = if (instagram) ({ metadata { fetchInstagramEmbed(url, "embed/") } }) else null,
+                        getCaptionedEmbed = if (instagram) ({ metadata { fetchInstagramEmbed(url, "embed/captioned/") } }) else null,
                         getAlternateVideoEmbed = instagramIdentity?.takeIf { it.first == "p" }?.let { (_, shortcode) ->
-                            { fetchInstagramEmbed("https://www.instagram.com/reel/$shortcode/", "embed/") }
+                            { metadata { fetchInstagramEmbed("https://www.instagram.com/reel/$shortcode/", "embed/") } }
                         }) { imageUrl, role ->
                         entry.localImportAsset(imageUrl, store)?.takeIf { it.text("role") == role }
-                            ?: downloadImage(imageUrl, store, role, instagram)
+                            ?: transfer { downloadImage(imageUrl, store, role, instagram) }
                     }
-                    retryMedia = retryMedia || (attemptedPrimaryRetry && store.find(id)?.state == "PARTIAL")
+                    val saved = store.find(id)
+                    retryMedia = (retryMedia || attemptedPrimaryRetry && saved?.state == "PARTIAL") &&
+                        saved?.error?.contains(INSTAGRAM_ACCESS_REQUIRED) != true
                 }
             }
             // The user already requested this origin's import. Catalog rendering itself never contacts it.
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            SourceIconCache(applicationContext).cacheForImportedUrl(entry.url)
+            if (!instagramSlot) SourceIconCache(applicationContext).cacheForImportedUrl(entry.url)
             if (retryMedia && runAttemptCount < 2) {
                 val pending = store.requeueImport(id, revision)
-                if (pending) Result.retry() else Result.success()
-            } else Result.success()
+                if (pending) return@withContext Result.retry()
+            }
+            if (instagramSlot) scheduleInstagramEnrichment(applicationContext, store, id, revision)
+            Result.success()
         } catch(e:Exception) {
             if(e is kotlinx.coroutines.CancellationException)throw e
             val retry = retryableImportFailure(e) && runAttemptCount < 2
@@ -646,27 +824,64 @@ class PublicationImportWorker(context:Context,parameters:WorkerParameters):Corou
                     .put("error", e.message?.take(220) ?: "Обработка недоступна. Ссылка сохранена.")
             }
             if (retry && saved) Result.retry() else Result.success()
+        } finally {
+            if (instagramSlot) instagramDownloadSlots.release()
         }
     }
 }
 
-private fun fetchInstagramEmbed(canonicalPost: String, suffix: String): InstagramPublicMedia? {
+internal suspend fun refineInstagramFromLocalSpeech(context: Context, store: LibraryStore, id: String, revision: Long) {
+    val language = automaticReelSpeechLanguage(context, store.projectId) ?: return
+    val current = store.find(id) ?: return
+    if (current.state != "READY" || current.topic != "Без темы" || current.json.optBoolean("recoveryTopicEdited") ||
+        current.hasReaderBodyOverride || current.importRevision != revision) return
+    val video = current.content.firstOrNull { it.text("mimeType").startsWith("video/") } ?: return
+    if (current.videoTranscripts(video.text("id")).isNotEmpty()) return
+    val file = store.usableVideoFile(video, verifySha256 = true) ?: return
+    val speech = try {
+        transcribeLocalVideo(context, file, language, maxDurationMs = 45_000L)
+    } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+        return
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return
+    } catch (_: LinkageError) {
+        return
+    }
+    if (automaticReelSpeechLanguage(context, store.projectId) != language) return
+    store.refineInstagramTopic(id, revision, listOf(current.description, current.sharedCaption),
+        current.activeSearchScans().take(4), complete = false, media = setOf(video.text("id") to video.text("sha256")),
+        audioEvidence = speech.evidenceExcerpt())
+}
+
+internal fun fetchInstagramEmbed(canonicalPost: String, suffix: String): InstagramPublicMedia? {
     val url = canonicalPost + suffix
     val path = URI(url).path
     val shortcode = instagramPostIdentity(canonicalPost)?.second ?: return null
-    val (body, contentType, resolved) = PublicHttp.fetch(url, 4L * 1024 * 1024) {
-        val target = URI(it)
-        target.host == "www.instagram.com" && (target.path == path ||
-            (target.path.endsWith("/$suffix") && shortcode ==
-                instagramPostIdentity(it.substringBefore('?').removeSuffix(suffix))?.second))
+    val (body, contentType, resolved) = try {
+        PublicHttp.fetch(url, 4L * 1024 * 1024) { address ->
+            val target = URI(address)
+            isInstagramAccessUrl(address) || target.host == "www.instagram.com" && (target.path == path ||
+                (target.path.endsWith("/$suffix") && shortcode ==
+                    instagramPostIdentity(address.substringBefore('?').removeSuffix(suffix))?.second))
+        }
+    } catch (e: SourceResponseException) {
+        if (e.status !in setOf(401, 403)) throw e
+        return restrictedInstagramMedia()
     }
+    if (isInstagramAccessUrl(resolved)) return restrictedInstagramMedia()
     return if (contentType.contains("html", ignoreCase = true)) {
         instagramEmbedMedia(body.toString(Charsets.UTF_8), resolved, canonicalPost)
     } else null
 }
 
-private fun LibraryEntry.localImportAsset(url: String, store: LibraryStore): JSONObject? =
-    visualAttachments.firstOrNull { it.text("originUrl") == url && store.verifiedImportAsset(it) }
+internal fun LibraryEntry.localImportAsset(url: String, store: LibraryStore): JSONObject? =
+    attachments.firstOrNull {
+        if (it.text("role") !in setOf("", "CONTENT", "ORIGINAL", "POSTER") || hidesMedia(it)) return@firstOrNull false
+        val saved = it.text("originUrl")
+        saved.isNotBlank() && mediaIdentity(saved) == mediaIdentity(url) && store.verifiedImportAsset(it)
+    }
 
 private fun LibraryStore.verifiedImportAsset(asset: JSONObject): Boolean {
     val file = when (asset.text("mimeType").substringBefore('/')) {
@@ -699,13 +914,20 @@ private fun LibraryEntry.hasCompleteXMedia(verified: Set<VerifiedImportAsset>): 
     return media.size >= expected && media.all { it.text("attachmentId") in ids }
 }
 
-private fun retryableImportFailure(error: Exception): Boolean = error is IOException &&
+internal fun retryableImportFailure(error: Exception): Boolean = error is IOException &&
     (error !is SourceResponseException || error.status in 500..599 || error.status == 429)
 
-private fun importDirectVideo(store: LibraryStore, entry: LibraryEntry, asset: JSONObject, revision: Long) {
+private fun importDirectAttachment(store: LibraryStore, entry: LibraryEntry, asset: JSONObject, revision: Long) {
     store.editImport(entry.id, revision) { record ->
         val existing = record.optJSONArray("attachments") ?: JSONArray()
-        if (existing.objects().none { it.text("sha256") == asset.text("sha256") }) existing.put(asset)
+        val duplicate = existing.objects().firstOrNull { it.text("sha256") == asset.text("sha256") }
+        if (duplicate == null) existing.put(asset)
+        else {
+            if (duplicate.text("role") in setOf("POSTER", "COVER")) duplicate.put("role", "CONTENT")
+            for (key in listOf("mimeType", "byteSize", "width", "height", "durationMs")) {
+                asset.opt(key)?.let { duplicate.put(key, it) }
+            }
+        }
         if (record.text("recoveryTitleOrigin") == "fallback") {
             val name = URI(entry.url).path.orEmpty().substringAfterLast('/').trim()
             if (name.isNotBlank()) record.put("title", name)
@@ -717,10 +939,11 @@ private fun importDirectVideo(store: LibraryStore, entry: LibraryEntry, asset: J
 private fun importYouTubePreview(store: LibraryStore, entry: LibraryEntry, videoId: String, revision: Long) {
     val assets = JSONArray()
     val watch = "https://www.youtube.com/watch?v=$videoId"
-    val title = runCatching {
+    val metadata = runCatching {
         val (bytes, _, _) = PublicHttp.fetch("https://www.youtube.com/oembed?url=$watch&format=json", 64 * 1024L)
-        JSONObject(bytes.toString(Charsets.UTF_8)).text("title")
-    }.getOrDefault("")
+        JSONObject(bytes.toString(Charsets.UTF_8))
+    }.getOrNull()
+    val title = metadata?.text("title").orEmpty()
     try {
         assets.put(downloadImage("https://i.ytimg.com/vi/$videoId/hqdefault.jpg", store, "POSTER"))
     } catch (_: IOException) {
@@ -730,6 +953,10 @@ private fun importYouTubePreview(store: LibraryStore, entry: LibraryEntry, video
     }
     val web = JSONObject().put("requestedUrl", entry.url).put("resolvedUrl", entry.url)
         .put("title", title).put("readerBlocks", JSONArray().put(videoBlock("EMBED", watch)))
+    metadata?.let { data ->
+        web.put("author", data.text("author_name"))
+        normalizeAuthorProfile(data.text("author_url"), "YouTube")?.let { web.put("authorUrl", it) }
+    }
     store.editImport(entry.id, revision) { record ->
         if (record.text("recoveryTitleOrigin") == "fallback" && title.isNotBlank()) record.put("title", title)
         if (!LibraryEntry(record).hasReaderBodyOverride) record.applyAutomaticOrganization(
@@ -780,6 +1007,8 @@ internal suspend fun applyImportedPage(
     revision: Long? = null,
     cacheSourceIcons: ((List<String>) -> Unit)? = null,
     extracted: ExtractedPage? = null,
+    instagramVisualText: (suspend (List<Pair<File, JSONObject>>) -> List<String>)? = null,
+    startInstagramTransfer: ((Int) -> Unit)? = null,
     download: (url: String, role: String) -> JSONObject,
 ): Boolean {
     val id = entry.id
@@ -787,12 +1016,18 @@ internal suspend fun applyImportedPage(
     val instagram = entry.source == "Instagram"
     val telegram = telegramLinkHost(URI(resolved).host)
     val xPost = extracted != null && xPostId(resolved) != null
+    val social = vkWallPost(entry.url) != null || maxMessagePath(entry.url) != null
     val extractedPage = extracted ?: extractPageBytes(bytes, mime, resolved, entry.url)
-    val expectsVideo = instagram && entry.expectsInstagramVideo()
+    val photoAlias = instagramPostIdentity(entry.url)?.first == "reel" &&
+        extractedPage.instagramKind != "VIDEO" && !entry.expectsInstagramVideo(allowRouteHint = false) &&
+        entry.content.none { it.text("mimeType").startsWith("video/") }
+    val verifiedPrimaryPhoto = photoAlias && extractedPage.instagramPermalinkRoute == "p" &&
+        extractedPage.instagramKind == "PHOTO" && extractedPage.blocks.length() == 1
+    val expectsVideo = instagram && entry.expectsInstagramVideo() && !verifiedPrimaryPhoto
     val primary = if (expectsVideo && extractedPage.instagramKind == "PHOTO") {
         extractedPage.copy(
             cover = extractedPage.cover ?: extractedPage.blocks.optJSONObject(0)?.text("imageOriginUrl")?.takeIf(String::isNotBlank),
-            blocks = JSONArray(), instagramKind = "VIDEO", instagramExpectedAssets = 1,
+            blocks = JSONArray(), instagramKind = "", instagramExpectedAssets = 1,
         )
     } else extractedPage
     if (!instagram && sourceIconOrigin(entry.url) == sourceIconOrigin(resolved) && primary.iconCandidates.isNotEmpty()) {
@@ -801,27 +1036,47 @@ internal suspend fun applyImportedPage(
         catch (_: Exception) { /* Source artwork cannot turn a saved publication into an import failure. */ }
     }
     var retryMedia = false
+    val transferFailures = linkedSetOf<String>()
+    fun recordMediaFailure(stage: String, error: Exception) {
+        retryMedia = retryMedia || retryableImportFailure(error)
+        if (!instagram) return
+        val reason = if (error is SourceResponseException) "HTTP ${error.status}" else error.javaClass.simpleName
+        transferFailures += "$stage/$reason"
+    }
     val alternateVideo = getAlternateVideoEmbed?.takeUnless { primary.instagramKind == "CAROUSEL" }
     val videoEmbed = alternateVideo?.let { load ->
-        { load()?.takeIf { it.kind == "VIDEO" && it.assets.any { asset -> asset.kind == "VIDEO" } } }
+        { load()?.takeIf { it.restricted || it.kind == "VIDEO" && it.assets.any { asset -> asset.kind == "VIDEO" } } }
     }
     val embeds = listOfNotNull(getInstagramEmbed, getCaptionedEmbed, videoEmbed).map { load ->
         lazy { runCatching { load() } }
     }
+    var restrictedInstagramEmbed = false
     fun embedMedia() = embeds.asSequence().mapNotNull { source ->
-        source.value.getOrElse { error ->
+        val media = source.value.getOrElse { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error
-            if (error is Exception) retryMedia = retryMedia || retryableImportFailure(error)
+            if (error is Exception) recordMediaFailure("embed", error)
             null
         }
+        media
+    }.takeWhile { media ->
+        if (media.restricted) restrictedInstagramEmbed = true
+        !media.restricted
     }
-    val knownVideo = expectsVideo || primary.instagramKind == "VIDEO"
-    val page = if (instagram &&
+    var knownVideo = expectsVideo || primary.instagramKind == "VIDEO"
+    val page = if (instagram && primary.sourceNotice != INSTAGRAM_ACCESS_REQUIRED &&
         (primary.blocks.length() == 0 || primary.blocks.length() < primary.instagramExpectedAssets ||
             knownVideo && primary.blocks.objects().none { it.text("kind") == "VIDEO" })) {
         var result = primary
         for (media in embedMedia()) {
-            if (knownVideo && media.assets.none { it.kind == "VIDEO" }) continue
+            if (knownVideo && media.kind != "VIDEO" && media.assets.none { it.kind == "VIDEO" }) {
+                // A reel-shaped address may point at a photo. Require Instagram's matching
+                // post permalink and keep the video expectation of previously verified videos.
+                val confirmedPhoto = media.kind == "PHOTO" && media.permalinkRoute == "p" &&
+                    photoAlias && media.assets.isNotEmpty()
+                if (!confirmedPhoto) continue
+                knownVideo = false
+                result = extractedPage
+            }
             result = result.withInstagramEmbed(media)
             if (result.blocks.length() > 0 && result.blocks.length() >= result.instagramExpectedAssets) break
         }
@@ -834,6 +1089,7 @@ internal suspend fun applyImportedPage(
     val vcArticle = sourceName(resolved) == "VC"
     val canPersist = xPost || hasBody || hasMetadata || hasVideo || hasPhoto || page.pinterestExpectedAssets > 0
     val failures = linkedSetOf<String>()
+    if (page.sourceNotice.isNotBlank()) failures += page.sourceNotice
     if ((entry.web?.optInt("pinterestExpectedAssets") ?: 0) > 0 && page.pinterestExpectedAssets == 0) {
         val verified = store.verifiedOriginals(entry.attachments)
         store.editImport(id, revision) { record ->
@@ -847,16 +1103,35 @@ internal suspend fun applyImportedPage(
         failures += "Текст для чтения офлайн не найден. Ссылка сохранена."
     }
     if (!canPersist) {
-        val reason = if (instagram) "Instagram не предоставил данные поста. Ссылка сохранена." else failures.joinToString(". ")
-        val verified = if (knownVideo) store.verifiedOriginals(entry.attachments) else emptySet()
-        store.editImport(id, revision) {
-            val hasLocalVideo = knownVideo && LibraryEntry(it).attachments.any { asset ->
-                asset.text("mimeType").startsWith("video/") && asset.importKey() in verified
-            }
-            it.put("state", if (hasLocalVideo) "READY" else "PARTIAL")
-            if (hasLocalVideo) it.remove("error") else it.put("error", reason)
+        val reason = when {
+            instagram && (restrictedInstagramEmbed || page.sourceNotice == INSTAGRAM_ACCESS_REQUIRED) -> INSTAGRAM_ACCESS_REQUIRED
+            instagram -> INSTAGRAM_CONTENT_UNAVAILABLE
+            maxMessagePath(entry.url) != null -> "Текст и вложения сообщения доступны в MAX. Ссылка сохранена."
+            else -> failures.joinToString(". ")
         }
-        return retryMedia && store.find(id)?.state == "PARTIAL"
+        val verified = if (instagram) store.verifiedOriginals(entry.attachments) else emptySet()
+        store.editImport(id, revision) {
+            val saved = LibraryEntry(it)
+            val verifiedAttachments = saved.attachments.filter { asset -> asset.importKey() in verified }
+            val videoAvailable = verifiedAttachments.any { asset -> asset.text("mimeType").startsWith("video/") }
+            val expected = saved.web?.optInt("instagramExpectedAssets") ?: 0
+            val ids = verifiedAttachments.mapTo(hashSetOf()) { asset -> asset.text("id") }
+            val savedOrder = saved.instagramMediaOrder()
+            val retained = savedOrder.count { id -> id in ids }
+            val complete = (expected > 0 && retained >= expected && (!knownVideo || videoAvailable)) ||
+                (knownVideo && videoAvailable && savedOrder.isEmpty() && expected <= 1)
+            it.put("state", if (complete) "READY" else "PARTIAL")
+            when {
+                complete -> it.remove("error")
+                retained > 0 && expected > retained -> {
+                    val details = "Сохранено медиа: $retained из $expected."
+                    it.put("error", if (reason == INSTAGRAM_ACCESS_REQUIRED) "$details $reason" else details)
+                }
+                else -> it.put("error", reason)
+            }
+        }
+        return !restrictedInstagramEmbed && page.sourceNotice != INSTAGRAM_ACCESS_REQUIRED &&
+            retryMedia && store.find(id)?.state == "PARTIAL"
     }
 
     val classificationUrl = if (instagram) entry.url else resolved
@@ -866,13 +1141,25 @@ internal suspend fun applyImportedPage(
         .put("title", page.title).put("description", page.description)
         .put("readableText", if (hasBody) page.readable else "").put("readerBlocks", page.blocks)
         .put("fetchedAt", System.currentTimeMillis())
-        .put("pageSha256", java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+    if (bytes.isNotEmpty()) {
+        web.put("pageSha256", java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+    }
     if (page.author.isNotBlank()) web.put("author", page.author)
+    if (page.authorUrl.isNotBlank()) web.put("authorUrl", page.authorUrl)
     if (page.publishedAt.isNotBlank()) web.put("publishedAt", page.publishedAt)
     if (xPost) web.put("xImported", true)
+    if (instagram && page.instagramKind.isNotBlank()) {
+        web.put("instagramKind", page.instagramKind).put("instagramExpectedAssets", page.instagramExpectedAssets)
+    }
     val staged = store.editImport(id, revision) { record ->
-        if (record.text("recoveryTitleOrigin") == "fallback" && page.title.isNotBlank()) record.put("title", page.title)
-        if (!LibraryEntry(record).hasReaderBodyOverride) record.applyAutomaticOrganization(organization)
+        if (record.text("recoveryTitleOrigin") == "fallback" && page.title.isNotBlank()) {
+            val display = importPreviewTitle(page.title, page.author, page.description.ifBlank { page.readable }, entry.source)
+            if (instagram) record.put("recoverySourceHeading", page.title)
+            record.put("title", display).remove("recoveryTitleFromCaption")
+        }
+        if (!LibraryEntry(record).hasReaderBodyOverride) {
+            record.applyAutomaticOrganization(if (instagram) organization.copy(topic = null, confidence = 0) else organization)
+        }
         if (record.optJSONObject("webPublication") == null) {
             // Text stays available if background photo download is interrupted.
             mergePublication(record, JSONObject(web.toString()), JSONArray())
@@ -880,14 +1167,77 @@ internal suspend fun applyImportedPage(
     }
     if (!staged) return false
     val assets = JSONArray()
+    if (instagram) startInstagramTransfer?.invoke(page.instagramExpectedAssets)
     val byUrl = mutableMapOf<String, JSONObject>()
+    fun checkpoint(asset: JSONObject): Boolean = store.editImport(id, revision) { record ->
+        val previous = LibraryEntry(record).web
+        val currentKind = previous?.text("instagramKind").orEmpty().ifBlank { page.instagramKind }
+        val progress = JSONObject().put("instagramKind", currentKind)
+            .put("readableText", previous?.text("readableText").orEmpty())
+            .put("readerBlocks", JSONArray(page.blocks.toString()))
+        mergePublication(record, progress, JSONArray().put(asset))
+    }
+    val videos = page.blocks.objects().filter { it.text("kind") == "VIDEO" }
+    suspend fun downloadVideos(): Boolean {
+        for (block in videos.take(when { instagram -> 24; telegram -> 10; xPost -> 4; else -> 3 })) {
+            try {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val address = block.text("embedOriginUrl")
+                val candidates = listOf(address) + block.optJSONArray("alternateVideoUrls")?.strings().orEmpty()
+                val asset = downloadVideo?.let { fetch ->
+                    try {
+                        firstDownload(candidates, fetch)
+                    } catch (failure: Exception) {
+                        if (failure is kotlinx.coroutines.CancellationException) throw failure
+                        if (!instagram) throw failure
+                        val singleVideo = page.instagramKind == "VIDEO" && page.instagramExpectedAssets == 1 && videos.size == 1
+                        if (!singleVideo && page.instagramKind != "CAROUSEL") throw failure
+                        recordMediaFailure("video", failure)
+                        val attempted = candidates.toMutableSet()
+                        var usable: JSONObject? = null
+                        var lastFailure = failure
+                        for (source in embedMedia()) {
+                            val alternative = if (singleVideo) source.assets.singleOrNull()?.takeIf { it.kind == "VIDEO" }
+                                else matchingInstagramCarouselAsset(source, page.instagramExpectedAssets, "VIDEO", candidates)
+                            if (alternative == null) continue
+                            val remaining = (listOf(alternative.url) + alternative.alternates).filter(attempted::add)
+                            if (remaining.isEmpty()) continue
+                            try {
+                                usable = firstDownload(remaining, fetch)
+                                break
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (retryableImportFailure(e)) lastFailure = e
+                            }
+                        }
+                        usable ?: throw lastFailure
+                    }
+                }
+                if (asset != null) {
+                    block.put("attachmentId", asset.text("id"))
+                    assets.put(asset)
+                    if (instagram && revision != null) {
+                        // A complete, validated video is playable even while other slides are being fetched.
+                        if (!checkpoint(asset)) return false
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (error: Exception) {
+                recordMediaFailure("video", error)
+            }
+        }
+        return true
+    }
+    if (instagram && !downloadVideos()) return false
     val images = web.getJSONArray("readerBlocks").objects().filter { it.text("kind") == "IMAGE" }
     val imageUrls = images.map { it.text("imageOriginUrl") }.toSet()
     val urls = (if (vcArticle) listOfNotNull(page.cover) + imageUrls else imageUrls + listOfNotNull(page.cover)).distinct()
     for (url in urls.take(24)) {
         try {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val role = if (url == page.cover && (url !in imageUrls || !(instagram || telegram || vcArticle || xPost))) "POSTER" else "CONTENT"
+            val role = if (url == page.cover && (url !in imageUrls || !(instagram || telegram || vcArticle || xPost || social))) "POSTER" else "CONTENT"
             val alternatives = images.firstOrNull { it.text("imageOriginUrl") == url }
                 ?.optJSONArray("alternateImageUrls")?.strings().orEmpty() +
                 if (url == page.cover) page.coverAlternates else emptyList()
@@ -896,16 +1246,18 @@ internal suspend fun applyImportedPage(
                 firstDownload(candidates) { download(it, role) }
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
-                // A verified single-photo embed can expose another public CDN URL for the same photo.
-                // Do not substitute the first visible image for a missing carousel slide or poster.
-                if (!instagram || role != "CONTENT" || page.instagramKind != "PHOTO" || images.size != 1 ||
-                    page.instagramExpectedAssets != 1) throw failure
+                if (!instagram || role != "CONTENT") throw failure
+                val singlePhoto = page.instagramKind == "PHOTO" && images.size == 1 && page.instagramExpectedAssets == 1
+                if (!singlePhoto && page.instagramKind != "CAROUSEL") throw failure
+                recordMediaFailure("image", failure)
                 val attempted = candidates.toMutableSet()
                 var usable: JSONObject? = null
                 var lastFailure = failure
                 for (source in embedMedia()) {
-                    if (source.kind != "PHOTO" || source.count != 1) continue
-                    val image = source.assets.singleOrNull()?.takeIf { it.kind == "IMAGE" } ?: continue
+                    val image = if (singlePhoto) source.assets.singleOrNull()
+                        ?.takeIf { source.kind == "PHOTO" && source.count == 1 && it.kind == "IMAGE" }
+                    else matchingInstagramCarouselAsset(source, page.instagramExpectedAssets, "IMAGE", candidates)
+                    if (image == null) continue
                     val remaining = (listOf(image.url) + image.alternates).filter(attempted::add)
                     if (remaining.isEmpty()) continue
                     try {
@@ -921,13 +1273,18 @@ internal suspend fun applyImportedPage(
             }
             assets.put(asset)
             byUrl[url] = asset
+            if (instagram && revision != null && role == "CONTENT") {
+                images.filter { it.text("imageOriginUrl") == url }.forEach { it.put("attachmentId", asset.text("id")) }
+                if (!checkpoint(asset)) return false
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (error: Exception) {
-            retryMedia = retryMedia || retryableImportFailure(error)
+            recordMediaFailure(if (url in imageUrls) "image" else "poster", error)
             if (!instagram && !xPost && page.pinterestExpectedAssets == 0) failures += "Часть изображений недоступна"
         }
     }
+    if (!instagram && !downloadVideos()) return false
     if (!instagram && page.pinterestExpectedAssets == 0 && urls.size > 24) failures += "Загружены первые 24 изображения"
     if (!instagram) {
         val cover = byUrl[page.cover] ?: if (vcArticle) images.firstNotNullOfOrNull { byUrl[it.text("imageOriginUrl")] } else null
@@ -939,56 +1296,8 @@ internal suspend fun applyImportedPage(
         }
     for (block in images) byUrl[block.text("imageOriginUrl")]?.let { block.put("attachmentId", it.text("id")) }
     if (page.pinterestExpectedAssets > 0) web.put("pinterestExpectedAssets", page.pinterestExpectedAssets)
-    val videos = page.blocks.objects().filter { it.text("kind") == "VIDEO" }
-    for (block in videos.take(when { instagram -> 24; telegram -> 10; xPost -> 4; else -> 3 })) {
-        try {
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val address = block.text("embedOriginUrl")
-            val candidates = listOf(address) + block.optJSONArray("alternateVideoUrls")?.strings().orEmpty()
-            val asset = downloadVideo?.let { fetch ->
-                try {
-                    firstDownload(candidates, fetch)
-                } catch (failure: Exception) {
-                    if (failure is kotlinx.coroutines.CancellationException) throw failure
-                    // A single video may be shared as /p/ too. Never borrow another carousel slide.
-                    if (!instagram || page.instagramKind != "VIDEO" || page.instagramExpectedAssets != 1 || videos.size != 1) throw failure
-                    val attempted = candidates.toMutableSet()
-                    var usable: JSONObject? = null
-                    var lastFailure = failure
-                    for (source in embedMedia()) {
-                        val alternative = source.assets.singleOrNull()?.takeIf { it.kind == "VIDEO" } ?: continue
-                        val remaining = (listOf(alternative.url) + alternative.alternates).filter(attempted::add)
-                        if (remaining.isEmpty()) continue
-                        try {
-                            usable = firstDownload(remaining, fetch)
-                            break
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            if (retryableImportFailure(e)) lastFailure = e
-                        }
-                    }
-                    usable ?: throw lastFailure
-                }
-            }
-            if (asset != null) {
-                block.put("attachmentId", asset.text("id"))
-                assets.put(asset)
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (error: Exception) {
-            retryMedia = retryMedia || retryableImportFailure(error)
-        }
-    }
     val originalIds = page.blocks.objects().map { it.text("attachmentId") }.filter(String::isNotBlank)
-    if (instagram) {
-        if (page.instagramKind.isNotBlank()) {
-            web.put("instagramKind", page.instagramKind)
-            web.put("instagramExpectedAssets", page.instagramExpectedAssets)
-            if (originalIds.isNotEmpty()) web.put("instagramOriginalIds", JSONArray(originalIds))
-        }
-    } else if (!xPost && page.blocks.objects().any { it.text("kind") == "EMBED" || (it.text("kind") == "VIDEO" && it.text("attachmentId").isBlank()) }) {
+    if (!instagram && !xPost && page.blocks.objects().any { it.text("kind") == "EMBED" || (it.text("kind") == "VIDEO" && it.text("attachmentId").isBlank()) }) {
         failures += "Видео доступно в источнике."
     }
     val verified = when {
@@ -999,6 +1308,11 @@ internal suspend fun applyImportedPage(
         else -> emptySet()
     }
     val requiresVideo = knownVideo || page.instagramKind == "VIDEO"
+    val hasInstagramOriginals = instagram && verified.isNotEmpty()
+    val captions = listOf(page.description.ifBlank { entry.description }, entry.sharedCaption)
+    val instagramTopic = if (hasInstagramOriginals) {
+        InstagramTopicEvidence.match(captions, emptyList(), store.instagramTopics(), entry.boundTopicSpeech())
+    } else null
     val savedCurrent = store.editImport(id, revision) { record ->
         val saved = LibraryEntry(record)
         if (xPost) {
@@ -1041,6 +1355,23 @@ internal suspend fun applyImportedPage(
             val validIds = durableContent.map { it.text("id") }.toSet()
             val verifiedExisting = oldOrder.count { it in validIds }
             val oldCount = saved.web?.optInt("instagramExpectedAssets") ?: 0
+            val incoming = page.blocks.objects()
+            if (page.instagramKind == "CAROUSEL" && incoming.size == page.instagramExpectedAssets &&
+                oldCount <= page.instagramExpectedAssets) {
+                val oldByUrl = saved.web?.optJSONArray("readerBlocks")?.objects().orEmpty()
+                    .filter { it.text("attachmentId") in validIds }
+                    .associateBy { it.text("kind") to it.instagramMediaAddress() }
+                for (slide in incoming.filter { it.text("attachmentId").isBlank() }) {
+                    val address = slide.instagramMediaAddress().takeIf(String::isNotBlank) ?: continue
+                    oldByUrl[slide.text("kind") to address]?.let { slide.put("attachmentId", it.text("attachmentId")) }
+                }
+            }
+            val incomingIds = incoming.map { it.text("attachmentId") }.filter(String::isNotBlank)
+            if (page.instagramKind.isNotBlank()) {
+                web.put("instagramKind", page.instagramKind).put("instagramExpectedAssets", page.instagramExpectedAssets)
+                web.put("instagramVideoVerified", page.instagramKind == "VIDEO")
+                if (incomingIds.isNotEmpty()) web.put("instagramOriginalIds", JSONArray(incomingIds))
+            }
             val legacyCount = saved.json.optJSONObject("publication")?.optInt("contentCount") ?: 0
             val legacyKind = saved.json.optJSONObject("publication")?.text("kind").orEmpty()
             val legacyContent = durableContent.filter { isInstagramMediaUrl(it.text("originUrl")) }
@@ -1052,7 +1383,7 @@ internal suspend fun applyImportedPage(
             // A fallback embed can expose only the first slide of a known carousel.
             // Its self-reported count must not shrink the gallery or mask a missing local slide.
             val weakerResponse = oldCount > page.instagramExpectedAssets
-            val complete = !weakerResponse && originalIds.isNotEmpty() && originalIds.size == page.instagramExpectedAssets &&
+            val complete = !weakerResponse && incomingIds.isNotEmpty() && incomingIds.size == page.instagramExpectedAssets &&
                 (!requiresVideo || assets.objects().any { it.text("mimeType").startsWith("video/") && it.importKey() in verified })
             val retained = oldCount > 0 && verifiedExisting >= oldCount && oldCount >= page.instagramExpectedAssets
             if (weakerResponse || (retained && !complete)) {
@@ -1060,15 +1391,18 @@ internal suspend fun applyImportedPage(
                 web.remove("instagramOriginalIds")
                 web.remove("instagramExpectedAssets")
                 web.remove("instagramKind")
+                web.remove("instagramVideoVerified")
             }
             if (!complete && !(retained && (!requiresVideo || durableVideo)) && !(durableLegacy && (!requiresVideo || durableVideo)) &&
                 !(requiresVideo && durableVideo && page.instagramExpectedAssets <= 1 && oldCount <= 1)) {
-                val count = maxOf(originalIds.size, verifiedExisting)
+                val count = maxOf(incomingIds.size, verifiedExisting)
                 val expected = maxOf(page.instagramExpectedAssets, oldCount)
                 val hasPoster = byUrl[page.cover]?.text("role") == "POSTER" ||
                     saved.localCover(store)?.text("role") == "POSTER"
+                if (restrictedInstagramEmbed) failures += INSTAGRAM_ACCESS_REQUIRED
                 failures += when {
                     count > 0 && expected > count -> "Сохранено медиа: $count из $expected."
+                    restrictedInstagramEmbed -> INSTAGRAM_ACCESS_REQUIRED
                     requiresVideo && hasPoster -> "Сохранена обложка. Видео недоступно для загрузки из Instagram."
                     requiresVideo -> "Видео недоступно для загрузки из Instagram."
                     hasPoster -> "Сохранена обложка. Instagram не предоставил файл публикации."
@@ -1077,12 +1411,49 @@ internal suspend fun applyImportedPage(
             }
         }
         mergePublication(record, web, assets)
+        if (instagram && !LibraryEntry(record).hasReaderBodyOverride) {
+            val preservedDecision = record.optBoolean("recoveryInstagramTopic")
+            record.applyInstagramTopic(instagramTopic, verifiedContent = hasInstagramOriginals &&
+                failures.isEmpty() && !preservedDecision)
+        }
         if (page.pinterestExpectedAssets > 0) missingPinterestSlides(record, verified, page.pinterestExpectedAssets)?.let(failures::add)
         record.put("state", if (failures.isEmpty()) "READY" else "PARTIAL")
         if (failures.isEmpty()) record.remove("error") else record.put("error", failures.joinToString(". "))
     }
-    return savedCurrent && retryMedia && store.find(id)?.state == "PARTIAL"
+    if (savedCurrent && instagramVisualText != null && hasInstagramOriginals &&
+        store.instagramTopics().isNotEmpty() && !entry.json.optBoolean("recoveryTopicEdited") && !entry.hasReaderBodyOverride) {
+        val current = store.find(id)
+        if (current != null && !current.json.optBoolean("recoveryTopicEdited") && !current.hasReaderBodyOverride) {
+            val ids = current.web?.optJSONArray("instagramOriginalIds")?.strings().orEmpty().toSet()
+            val instagramFiles = galleryAssets(current, null)
+                .filter { it.importKey() in verified && (ids.isEmpty() || it.text("id") in ids) }
+                .mapNotNull { asset -> store.localFile(asset)?.let { it to asset } }
+            if (instagramFiles.isNotEmpty()) {
+                val visualText = instagramVisualText(instagramFiles)
+                store.refineInstagramTopic(id, revision, captions, visualText, complete = failures.isEmpty(),
+                    media = instagramFiles.mapTo(hashSetOf()) { (_, asset) -> asset.text("id") to asset.text("sha256") })
+            }
+        }
+    }
+    if (revision != null && transferFailures.isNotEmpty()) {
+        android.util.Log.i("PublicationImport", "Instagram transfer: ${store.find(id)?.state}, expected=${page.instagramExpectedAssets}, failures=$transferFailures")
+    }
+    return savedCurrent && retryMedia && !restrictedInstagramEmbed && store.find(id)?.state == "PARTIAL"
 }
+
+internal fun matchingInstagramCarouselAsset(
+    source: InstagramPublicMedia, expected: Int, kind: String, candidates: List<String>,
+): InstagramAsset? {
+    if (source.restricted || source.kind != "CAROUSEL" || expected < 2 || source.count != expected) return null
+    val paths = candidates.filter(::isInstagramMediaUrl).mapTo(hashSetOf(), ::mediaIdentity)
+    return source.assets.singleOrNull { slide ->
+        slide.kind == kind && (listOf(slide.url) + slide.alternates).any {
+            isInstagramMediaUrl(it) && mediaIdentity(it) in paths
+        }
+    }
+}
+
+private fun JSONObject.instagramMediaAddress(): String = mediaIdentity(text("imageOriginUrl").ifBlank { text("embedOriginUrl") })
 internal fun importWorkName(id: String, revision: Long, projectId: String = ""): String {
     val prefix = if (projectId.isEmpty()) "publication" else "publication-project-$projectId"
     return if (revision == 0L) "$prefix-$id" else "$prefix-$id-$revision"
@@ -1097,9 +1468,10 @@ internal fun cancelScheduledImport(context: Context, id: String, revision: Long,
 }
 
 internal fun scheduleImport(context: Context, id: String, revision: Long, projectId: String = "") {
+    val network = if (ImportPreferences(context, projectId).read().unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
     val work = OneTimeWorkRequestBuilder<PublicationImportWorker>()
         .setInputData(workDataOf("id" to id, "revision" to revision, "libraryProject" to projectId))
-        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
     val workName = importWorkName(id, revision, projectId)
     try {

@@ -294,7 +294,10 @@ class LibraryRecoveryTest {
 
     @Test fun removingAllTagsKeepsAutomaticTagsHiddenAfterReopen() {
         val id = store.saveUrl("https://example.org/tag-edit")
-        store.edit(id) { it.put("recoveryAutoTags", JSONArray(listOf("Старый тег"))) }
+        store.edit(id) {
+            it.remove(ConfirmedImportTagsKey)
+            it.put("recoveryAutoTags", JSONArray(listOf("Старый тег")))
+        }
         assertEquals(listOf("Старый тег"), store.find(id)!!.tags)
         store.setMaterialTags(id, listOf("Новыйтег", "#новыйтег"))
         assertEquals(listOf("Новыйтег"), store.find(id)!!.tags)
@@ -340,7 +343,8 @@ class LibraryRecoveryTest {
         assertEquals("READY", item.state)
         assertEquals("Статья", item.format)
         assertEquals("Нейросети", item.topic)
-        assertTrue("DeepSeek" in item.tags)
+        assertTrue(item.tags.isEmpty())
+        assertTrue(id in store.search("DeepSeek"))
         assertEquals("Моя заметка", item.note)
         assertEquals(hash(capture.resolve("practicum-cover.img")), hash(requireNotNull(store.localFile(item.cover!!))))
         assertTrue(id in store.search("первоисточники"))
@@ -1013,7 +1017,7 @@ class LibraryRecoveryTest {
         val entry = store.find(id)!!
         assertEquals(raw, entry.url)
         assertEquals("Моя тема", entry.topic)
-        assertEquals(listOf("Метка", "Избранное", "Instagram", "Reels"), entry.tags)
+        assertEquals(listOf("Метка", "Избранное"), entry.tags)
         assertEquals(setOf(id), store.search("Метка"))
         assertEquals(listOf("https://example.org/wiki/Java_(language)"),
             linksFromText("См. (https://example.org/wiki/Java_(language))."))
@@ -1036,7 +1040,7 @@ class LibraryRecoveryTest {
             val result = store.find(id)!!
             println("source=${saved.sourceLabel()} index=$index text=${page.readable.length} caption=${page.description.length} cover=${page.cover != null} topic=${result.topic} tags=${result.tags.size} state=${result.state}")
             assertEquals(links[index], result.url)
-            assertTrue(result.tags.isNotEmpty())
+            assertTrue("Unexpected auto tags for ${saved.url}", result.tags.isEmpty())
             if (index >= 5) assertTrue(page.readable.isNotBlank())
             if (index < 5) assertEquals("PARTIAL", result.state)
         }
@@ -1054,7 +1058,6 @@ class LibraryRecoveryTest {
             .put("title", "Полный заголовок публикации")
             .put("webPublication", JSONObject().put("description", "Краткий SEO-текст")))
         assertTrue(titled.hasCatalogTitle())
-        assertFalse(showCatalogDescription(titled))
         assertEquals("Полный заголовок публикации", catalogTitle(titled))
 
         val linkOnly = LibraryEntry(JSONObject()
@@ -1063,8 +1066,8 @@ class LibraryRecoveryTest {
             .put("title", "https://example.com/link-only")
             .put("webPublication", JSONObject().put("description", "Полное доступное описание без заголовка")))
         assertFalse(linkOnly.hasCatalogTitle())
-        assertTrue(showCatalogDescription(linkOnly))
-        assertEquals("Internet", catalogTitle(linkOnly))
+        assertEquals("", catalogTitle(linkOnly))
+        assertEquals("Полное доступное описание без заголовка", linkOnly.readerBody)
 
         val longTitle = "Очень длинный\nзаголовок публикации для компактного каталога, который должен читаться без огромной карточки"
         assertEquals("Очень длинный заголовок публикации для компактного каталога, который должен читаться без огромной карточки", compactCatalogTitle(longTitle))

@@ -1,6 +1,10 @@
 package com.inspira.app.recovery
 
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.key as keyedContent
@@ -26,10 +31,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -37,11 +45,31 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import com.inspira.app.R
 import java.io.File
 import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+private val SourceSquircle = GenericShape { size, _ ->
+    val w = size.width
+    val h = size.height
+    moveTo(w * .5f, 0f)
+    cubicTo(w * .9f, 0f, w, h * .1f, w, h * .5f)
+    cubicTo(w, h * .9f, w * .9f, h, w * .5f, h)
+    cubicTo(w * .1f, h, 0f, h * .9f, 0f, h * .5f)
+    cubicTo(0f, h * .1f, w * .1f, 0f, w * .5f, 0f)
+    close()
+}
+
+internal val SourceIconShape.badgeShape
+    get() = when (this) {
+        SourceIconShape.ROUND -> CircleShape
+        SourceIconShape.ROUNDED_SQUARE -> RoundedCornerShape(22)
+        SourceIconShape.SQUIRCLE -> SourceSquircle
+    }
 
 internal enum class SourceBrand { Instagram, YouTube, Telegram, Pinterest, VC, VK, X }
 
@@ -62,6 +90,108 @@ internal fun sourceBrand(key: String, url: String? = null): SourceBrand? {
     }
 }
 
+private data class OrbitBrandArtwork(
+    @param:DrawableRes val icon: Int,
+    val color: Color,
+    val size: Dp = 24.dp,
+    @param:DrawableRes val activeIcon: Int = icon,
+    val keepColorOnActive: Boolean = false,
+)
+
+private val orbitBrandArtwork = mapOf(
+    "Instagram" to OrbitBrandArtwork(R.drawable.ic_orbit_source_instagram, Color(0xFFFF0069), 22.dp),
+    "YouTube" to OrbitBrandArtwork(R.drawable.ic_orbit_source_youtube, Color(0xFFFF0000), 28.dp),
+    "Pinterest" to OrbitBrandArtwork(R.drawable.ic_orbit_source_pinterest, Color(0xFFBD081C), 23.dp),
+    "X" to OrbitBrandArtwork(R.drawable.ic_orbit_source_x, Color.Black, 21.dp),
+    "VK" to OrbitBrandArtwork(R.drawable.ic_orbit_source_vk, Color(0xFF0077FF), 26.dp),
+    "Telegram" to OrbitBrandArtwork(R.drawable.ic_orbit_source_telegram, Color(0xFF26A5E4)),
+    "GitHub" to OrbitBrandArtwork(R.drawable.ic_orbit_source_github, Color.Black),
+    "Reddit" to OrbitBrandArtwork(R.drawable.ic_orbit_source_reddit, Color(0xFFFF4500), keepColorOnActive = true),
+    "Дзен" to OrbitBrandArtwork(R.drawable.ic_orbit_source_dzen_dark, Color(0xFF202022), 22.dp,
+        activeIcon = R.drawable.ic_orbit_source_dzen_light),
+    "MAX" to OrbitBrandArtwork(R.drawable.ic_orbit_source_max, Color.Black),
+)
+
+internal fun hasOrbitBrandArtwork(key: String): Boolean = key in orbitBrandArtwork
+
+private fun orbitIconContrast(color: Color, fill: Color): Float {
+    val foreground = color.luminance() + .05f
+    val background = fill.luminance() + .05f
+    return maxOf(foreground, background) / minOf(foreground, background)
+}
+
+/** Artwork only. The parent supplies the target, source name and selection semantics. */
+@Composable
+internal fun OrbitSourceBadge(key: String, active: Boolean, shape: SourceIconShape, modifier: Modifier = Modifier) {
+    val artwork = orbitBrandArtwork[key]
+    val color = artwork?.color ?: HubPalette.Accent
+    val selection by animateFloatAsState(if (active) 1f else 0f, tween(150), label = "Источник")
+    val fill = lerp(HubPalette.Surface, color, selection)
+    val whiteContrast = orbitIconContrast(Color.White, fill)
+    val brandContrast = orbitIconContrast(color, fill)
+    val ink = when {
+        selection == 0f -> color
+        selection == 1f -> Color.White
+        brandContrast >= 3f && brandContrast >= whiteContrast -> color
+        whiteContrast >= 3f && whiteContrast >= orbitIconContrast(Color.Black, fill) -> Color.White
+        artwork?.activeIcon != artwork?.icon -> color
+        else -> Color.Black
+    }
+    Box(modifier.testTag("orbit-source-badge-$key"), contentAlignment = Alignment.Center) {
+        val shapeTag = when (shape) {
+            SourceIconShape.ROUND -> "source-round-$key"
+            SourceIconShape.ROUNDED_SQUARE -> "source-square-$key"
+            SourceIconShape.SQUIRCLE -> "source-squircle-$key"
+        }
+        Box(Modifier.fillMaxSize().clip(shape.badgeShape).background(fill).testTag(shapeTag),
+            contentAlignment = Alignment.Center) {
+            if (artwork != null) {
+                // Preserve Reddit OrangeRed and a separate neutral surface for the mark in both states.
+                val logoBackground = if (artwork.keepColorOnActive) Modifier.background(Color.White, RoundedCornerShape(7.dp)) else Modifier
+                val resource = if (ink == Color.White) artwork.activeIcon else artwork.icon
+                Image(painterResource(resource), contentDescription = null,
+                    modifier = Modifier.size(artwork.size).then(logoBackground),
+                    colorFilter = when {
+                        artwork.activeIcon != artwork.icon -> null
+                        artwork.keepColorOnActive -> ColorFilter.tint(color)
+                        else -> ColorFilter.tint(ink)
+                    })
+            } else {
+                OrbitFallbackArtwork(key, ink)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrbitFallbackArtwork(key: String, ink: Color) {
+    val cacheKey = orbitSourceIconCacheKey(key)
+    val context = LocalContext.current.applicationContext
+    val cache = remember(context) { SourceIconCache(context) }
+    val revision by sourceIconCacheRevision.collectAsState()
+    val cached by keyedContent(cacheKey, revision) {
+        produceState<File?>(null) {
+            value = withContext(Dispatchers.IO) { cache.cachedIcon(cacheKey) }
+        }
+    }
+    val icon = when (key) {
+        "Файлы" -> "folder"
+        "Internet" -> "link"
+        else -> null
+    }
+    when {
+        cached != null -> LocalPicture(cached, "", Modifier.size(22.dp).clip(RoundedCornerShape(4.dp)), fit = true, target = 48)
+        icon != null -> Glyph(icon, ink, 22.dp)
+        else -> {
+            val initial = catalogSourceLabel(key).firstOrNull(Char::isLetterOrDigit)?.uppercaseChar()
+            val lettering = with(LocalDensity.current) { 16.dp.toSp() }
+            if (initial == null) Glyph("link", ink, 22.dp)
+            else Text(initial.toString(), color = ink, fontSize = lettering, lineHeight = lettering,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
 /** Labels and filter semantics stay on the parent. Reading this icon never performs networking. */
 @Composable
 internal fun SourceIcon(key: String, modifier: Modifier = Modifier.size(16.dp), originUrl: String? = null,
@@ -70,17 +200,23 @@ internal fun SourceIcon(key: String, modifier: Modifier = Modifier.size(16.dp), 
 ) {
     val context = LocalContext.current.applicationContext
     val brand = remember(key, originUrl) { sourceBrand(key, originUrl) }
+    val max = key == "MAX"
     val cache = remember(context) { SourceIconCache(context) }
     val revision by sourceIconCacheRevision.collectAsState()
     val cached by keyedContent(key, originUrl, revision, brand) {
         produceState<File?>(null) {
-            if (brand == null) value = withContext(Dispatchers.IO) { cache.cachedIcon(key, originUrl) }
+            if (brand == null && !max) value = withContext(Dispatchers.IO) { cache.cachedIcon(key, originUrl) }
         }
     }
     Box(Modifier.testTag("source-icon-$key").then(modifier).clearAndSetSemantics {
         accessibilityLabel?.let { contentDescription = it }
     }, contentAlignment = Alignment.Center) {
         when {
+            max -> Box(Modifier.fillMaxSize().clip(shape?.badgeShape ?: RoundedCornerShape(24))
+                .background(if (monochrome) Color.Black else HubPalette.Accent), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Image(painterResource(R.drawable.ic_orbit_source_max), null,
+                    Modifier.fillMaxSize(.74f))
+            }
             shape != null -> SourceBadgeArtwork(key, brand, cached, monochrome, shape)
             brand == SourceBrand.VC || brand == SourceBrand.VK || brand == SourceBrand.X -> {
                 Box(Modifier.fillMaxSize().background(if (!monochrome && brand == SourceBrand.VK) Color(0xFF1677FF) else Color.Black,
@@ -112,7 +248,7 @@ internal fun SourceIcon(key: String, modifier: Modifier = Modifier.size(16.dp), 
 @Composable
 private fun SourceBadgeArtwork(key: String, brand: SourceBrand?, cached: File?, monochrome: Boolean, shape: SourceIconShape) {
     val round = shape == SourceIconShape.ROUND
-    val outline = if (round) CircleShape else RoundedCornerShape(22)
+    val outline = shape.badgeShape
     val background = when {
         monochrome && brand != null -> Color.Black
         brand == SourceBrand.Instagram -> Color(0xFFE94677)
@@ -124,7 +260,11 @@ private fun SourceBadgeArtwork(key: String, brand: SourceBrand?, cached: File?, 
         else -> TopicColor.entries[key.hashCode().mod(TopicColor.entries.size)].surface
     }
     Box(Modifier.fillMaxSize().clip(outline).background(background)
-        .testTag(if (round) "source-round-$key" else "source-square-$key"),
+        .testTag(when (shape) {
+            SourceIconShape.ROUND -> "source-round-$key"
+            SourceIconShape.ROUNDED_SQUARE -> "source-square-$key"
+            SourceIconShape.SQUIRCLE -> "source-squircle-$key"
+        }),
         contentAlignment = Alignment.Center) {
         when {
             brand == SourceBrand.Instagram || brand == SourceBrand.Telegram ||

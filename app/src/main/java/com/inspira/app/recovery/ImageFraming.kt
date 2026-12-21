@@ -89,12 +89,12 @@ internal fun LibraryStore.setImageFraming(entryId: String, asset: JSONObject, fr
     }
 }
 
-internal class ImageFramingGeometry(private val viewport: Size, source: Size) {
+internal class ImageFramingGeometry(private val viewport: Size, source: Size, fillBounds: Boolean = false) {
     private val widthScale = viewport.width / source.width
     private val heightScale = viewport.height / source.height
     private val fillScale = maxOf(widthScale, heightScale)
     private val base = Size(source.width * fillScale, source.height * fillScale)
-    val minimumScale = minOf(widthScale, heightScale) / fillScale
+    val minimumScale = if (fillBounds) 1f else minOf(widthScale, heightScale) / fillScale
     private val center = Offset(viewport.width / 2f, viewport.height / 2f)
 
     fun drawSize(framing: ImageFraming): Size {
@@ -134,15 +134,16 @@ internal fun FramedImage(
     modifier: Modifier,
     colorFilter: ColorFilter?,
     onChange: ((ImageFraming) -> Unit)?,
+    fillBounds: Boolean = false,
 ) {
     val source = remember(bitmap) { Size(bitmap.width.toFloat(), bitmap.height.toFloat()) }
     val latestFraming by rememberUpdatedState(framing)
     val latestChange by rememberUpdatedState(onChange)
-    val gestures = if (onChange != null) Modifier.pointerInput(source) {
+    val gestures = if (onChange != null) Modifier.pointerInput(source, fillBounds) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false).consume()
             val viewport = Size(size.width.toFloat(), size.height.toFloat())
-            val geometry = ImageFramingGeometry(viewport, source)
+            val geometry = ImageFramingGeometry(viewport, source, fillBounds)
             var live = latestFraming
             do {
                 val event = awaitPointerEvent(PointerEventPass.Main)
@@ -161,7 +162,7 @@ internal fun FramedImage(
         if (description.isNotBlank()) contentDescription = description
     }) {
         if (size.width <= 0 || size.height <= 0) return@Canvas
-        val geometry = ImageFramingGeometry(size, source)
+        val geometry = ImageFramingGeometry(size, source, fillBounds)
         val image = geometry.drawSize(framing)
         val origin = geometry.drawOrigin(framing, image)
         drawImage(bitmap, dstOffset = IntOffset(origin.x.roundToInt(), origin.y.roundToInt()),
@@ -178,22 +179,25 @@ private val imageFramingSaver = listSaver<ImageFraming, Float>(
 @Composable
 internal fun rememberPhotoRatio(asset: JSONObject?, file: File?): Float? {
     val metadata = assetAspectRatio(asset)
-    val updated by produceState<Float?>(metadata, file, asset) {
-        value = withContext(Dispatchers.IO) { orientedPhotoRatio(asset, file) }
+    return key(file, asset) {
+        val ratio by produceState<Float?>(metadata) {
+            value = withContext(Dispatchers.IO) { orientedPhotoRatio(asset, file) }
+        }
+        ratio
     }
-    return updated
 }
 
 internal fun orientedPhotoRatio(asset: JSONObject?, file: File?): Float? {
     val metadata = assetAspectRatio(asset)
-    val mime = asset?.text("mimeType").orEmpty()
-    if (file == null || !mime.startsWith("image/") || (metadata != null && mime != "image/jpeg")) return metadata
+    if (file == null || asset?.text("mimeType")?.startsWith("image/") != true) return metadata
     val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
     android.graphics.BitmapFactory.decodeFile(file.path, options)
     if (options.outWidth <= 0 || options.outHeight <= 0) return metadata
-    val orientation = if (mime == "image/jpeg") runCatching {
-        android.media.ExifInterface(file.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
-    }.getOrDefault(1) else 1
+    val orientation = if (options.outMimeType in setOf("image/jpeg", "image/png", "image/webp", "image/heif", "image/heic")) {
+        runCatching {
+            android.media.ExifInterface(file.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+        }.getOrDefault(1)
+    } else 1
     return if (orientation in 5..8) options.outHeight.toFloat() / options.outWidth else options.outWidth.toFloat() / options.outHeight
 }
 
@@ -208,9 +212,12 @@ internal fun ImageFramingSheet(
     fillByDefault: Boolean = true,
     videoFrameSource: File? = null,
     videoFrameRatio: Float? = null,
+    fillBounds: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
-    val initial = entry.imageFraming(asset)
+    val initial = entry.imageFraming(asset)?.let { frame ->
+        if (fillBounds) frame.copy(scale = frame.scale.coerceAtLeast(1f)) else frame
+    }
     val safeRatio = ratio.coerceIn(.4f, 3f)
     val sourceRatio = videoFrameRatio ?: rememberPhotoRatio(asset, file) ?: safeRatio
     val fitScale = minOf(sourceRatio / safeRatio, safeRatio / sourceRatio)
@@ -232,7 +239,7 @@ internal fun ImageFramingSheet(
                 LocalPicture(file, "Рамка кадрирования", Modifier.widthIn(max = 340.dp * safeRatio).fillMaxWidth()
                     .aspectRatio(safeRatio).clip(frame).background(HubPalette.Soft).testTag("image-framing-viewport"),
                     target = 1440, videoFile = videoFrameSource, preferVideoFrame = videoFrameSource != null,
-                    framing = if (edited) adjustment else original,
+                    framing = if (edited) adjustment else original, fillFramingBounds = fillBounds,
                     onFramingChange = if (busy) null else { value ->
                         adjustment = value
                         edited = true

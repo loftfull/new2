@@ -3,9 +3,13 @@ package com.inspira.app.recovery
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,9 +24,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -64,7 +70,7 @@ internal fun CatalogPill(
     onClick: () -> Unit,
 ) {
     val ink = if (active) Color.White else HubPalette.Ink
-    Box(modifier.heightIn(min = hitHeight).clickable(role = Role.Button, onClick = onClick)
+    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = hitHeight).clickable(role = Role.Button, onClick = onClick)
         .semantics {
             selected = active
             if (description != null) contentDescription = description
@@ -95,14 +101,22 @@ internal fun CatalogIconPill(icon: String, label: String, tag: String? = null,
 internal fun CatalogBareIcon(
     icon: String, label: String, active: Boolean = false, width: Dp = 48.dp,
     tag: String? = null, height: Dp = 48.dp, glyphSize: Dp = 19.dp,
-    glyphEndInset: Dp? = null, onClick: () -> Unit,
+    glyphEndInset: Dp? = null, layoutChoice: Boolean = false, actionLabel: String? = null,
+    accessibilityState: String? = null, onClick: () -> Unit,
 ) {
+    val action = if (layoutChoice) Modifier.selectable(active, interactionSource = null, indication = null,
+        role = Role.RadioButton, onClick = onClick)
+    else Modifier.clickable(interactionSource = null, indication = null, role = Role.Button,
+        onClickLabel = actionLabel, onClick = onClick)
     Box(Modifier.size(width, height)
-        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = label; selected = active }
+        .then(action)
+        .semantics {
+            contentDescription = label
+            if (accessibilityState != null) stateDescription = accessibilityState
+        }
         .then(if (tag == null) Modifier else Modifier.testTag(tag)), contentAlignment = Alignment.Center) {
         Box(if (glyphEndInset == null) Modifier else Modifier.align(Alignment.CenterEnd).padding(end = glyphEndInset)) {
-            Glyph(icon, if (active) HubPalette.Accent else HubPalette.Ink, glyphSize)
+            Glyph(icon, if (active) HubPalette.Accent else HubPalette.Ink, glyphSize, active = active)
         }
         if (active) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).size(12.dp, 2.dp)
             .background(HubPalette.Accent, RoundedCornerShape(1.dp)))
@@ -115,22 +129,66 @@ internal fun CatalogMoreMenu(
 ) {
     Box {
         CatalogBareIcon("more", label, glyphSize = 16.dp, glyphEndInset = 8.dp) { onExpanded(true) }
-        DropdownMenu(expanded, { onExpanded(false) }, content = content)
+        HubMenu(expanded, { onExpanded(false) }, content = content)
     }
 }
 
 @Composable
-internal fun CatalogLayoutBar(columns: Int, feedView: Boolean, onLayoutSelect: (Int, Boolean) -> Unit) {
-    Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-        val options = listOf("Лента" to "feed", "В строку" to "list", "2 столбца" to "grid2", "3 столбца" to "grid3")
-        options.forEachIndexed { index, (label, icon) ->
-            val active = if (feedView) index == 0 else index == columns
-            CatalogBareIcon(icon, label, active, width = 36.dp, height = 40.dp, glyphSize = 17.dp, tag = "catalog-mode-$index") {
-                onLayoutSelect(index.coerceAtLeast(1), index == 0)
+internal fun CatalogLayoutBar(
+    columns: Int, feedView: Boolean, activeFilterCount: Int, onFilters: () -> Unit, onLayoutSelect: (Int, Boolean) -> Unit,
+    singleColumn: Boolean, onChooseLayout: () -> Unit,
+) {
+    val selectedLayout = CatalogLayout.selected(columns, feedView)
+    Row(Modifier.fillMaxWidth().testTag("catalog-layout-bar"), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).testTag("catalog-layout-modes").horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            for (layout in CatalogLayout.entries) {
+                val feed = layout == CatalogLayout.Feed
+                val tag = when (layout) {
+                    CatalogLayout.Feed -> "catalog-mode-0"
+                    CatalogLayout.Automatic -> "catalog-mode-auto"
+                    CatalogLayout.Project -> "catalog-mode-project"
+                    else -> "catalog-mode-${layout.columns}"
+                }
+                val requester = remember { BringIntoViewRequester() }
+                val active = layout == selectedLayout
+                LaunchedEffect(active) {
+                    if (active) {
+                        withFrameNanos { }
+                        requester.bringIntoView()
+                    }
+                }
+                Box(Modifier.bringIntoViewRequester(requester)) {
+                    CatalogBareIcon(layout.icon, layout.label, active, tag = tag, layoutChoice = true) {
+                        onLayoutSelect(if (feed) columns else layout.columns, feed)
+                    }
+                }
             }
+        }
+        CatalogLayoutOptions(selectedLayout, singleColumn, onChooseLayout)
+        Box {
+            CatalogBareIcon("filter", "Фильтры", active = activeFilterCount > 0, tag = "catalog-filter",
+                accessibilityState = if (activeFilterCount > 0) "Применено фильтров: $activeFilterCount" else null,
+                onClick = onFilters)
+            if (activeFilterCount > 0) Text(activeFilterCount.toString(),
+                Modifier.align(Alignment.TopEnd).padding(top = 3.dp).testTag("active-filter-count")
+                    .background(HubPalette.Accent, androidx.compose.foundation.shape.CircleShape)
+                    .padding(horizontal = 4.dp).clearAndSetSemantics {},
+                color = Color.White, fontSize = 8.sp, lineHeight = 10.sp)
         }
     }
 }
+
+@Composable
+private fun CatalogLayoutOptions(layout: CatalogLayout, singleColumn: Boolean, onChooseLayout: () -> Unit) {
+    CatalogBareIcon("down", "Вид каталога: ${layout.displayLabel(singleColumn)}", tag = "catalog-layout-trigger", glyphSize = 16.dp,
+        actionLabel = "Открыть варианты отображения и Reels", onClick = onChooseLayout)
+}
+
+internal fun CatalogLayout.displayLabel(singleColumn: Boolean): String =
+    if (singleColumn && (this == CatalogLayout.TwoColumns || this == CatalogLayout.ThreeColumns || this == CatalogLayout.Automatic))
+        "один столбец при крупном шрифте"
+    else label
 
 @Composable
 internal fun CatalogIndexSheet(
@@ -144,6 +202,7 @@ internal fun CatalogIndexSheet(
     leading: @Composable (String?) -> Unit,
     onEdit: ((String) -> Unit)? = null,
     onCreate: (() -> Unit)? = null,
+    selectedKeys: List<String>? = null,
     onSelect: (String?) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -155,19 +214,26 @@ internal fun CatalogIndexSheet(
             val matching = choices.filter { (key, _) ->
                 key.contains(query.trim(), ignoreCase = true) || labelFor(key).contains(query.trim(), ignoreCase = true)
             }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp).selectableGroup(),
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp)
+                .then(if (selectedKeys == null) Modifier.selectableGroup() else Modifier),
                 contentPadding = PaddingValues(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (query.isBlank()) item {
-                    CatalogIndexRow(allLabel, allCount, selected == null, { leading(null) },
+                if (selectedKeys != null || query.isBlank()) item {
+                    CatalogIndexRow(allLabel, allCount, selectedKeys?.isEmpty() ?: (selected == null), { leading(null) },
+                        multiple = selectedKeys != null,
                         onEdit = onEdit?.let { edit -> { edit(ALL_TOPICS_COVER) } }) { onSelect(null) }
                 }
                 items(matching, key = { it.first }) { (key, count) ->
-                    CatalogIndexRow(labelFor(key), count, key == selected, { leading(key) },
+                    CatalogIndexRow(labelFor(key), count, selectedKeys?.contains(key) ?: (key == selected), { leading(key) },
+                        multiple = selectedKeys != null,
                         onEdit = onEdit?.let { edit -> { edit(key) } }) { onSelect(key) }
                 }
                 if (query.isNotBlank() && matching.isEmpty()) item {
                     Text("Ничего не найдено", Modifier.padding(12.dp), color = HubPalette.Muted)
                 }
+            }
+            if (selectedKeys != null) Button(onClick = onClose,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("catalog-sources-done")) {
+                Text("Готово")
             }
         }
     }
@@ -176,11 +242,12 @@ internal fun CatalogIndexSheet(
 @Composable
 private fun CatalogIndexRow(
     label: String, count: Int, active: Boolean, leading: @Composable () -> Unit,
-    onEdit: (() -> Unit)? = null, onClick: () -> Unit,
+    multiple: Boolean = false, onEdit: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(11.dp))
         .background(if (active) HubPalette.Soft else HubPalette.Surface.copy(alpha = .65f))
-        .selectable(active, role = Role.RadioButton, onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp),
+        .selectable(active, role = if (multiple) Role.Button else Role.RadioButton, onClick = onClick)
+        .padding(horizontal = 10.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { leading() }
         Column(Modifier.weight(1f)) {

@@ -1,66 +1,105 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package com.inspira.app.recovery
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
-@Composable internal fun MaterialTagSheet(entry: LibraryEntry, saving: Boolean, onDismiss: () -> Unit, onSave: (List<String>) -> Unit) {
-    var tags by rememberSaveable(entry.id) { mutableStateOf(ArrayList(alphabeticalTags(entry.tags))) }
-    var input by rememberSaveable(entry.id) { mutableStateOf("") }
-    var editIndex by rememberSaveable(entry.id) { mutableIntStateOf(-1) }
-    val submitted = input.split(',').let(::cleanTags)
-    fun applyInput(): ArrayList<String> = ArrayList(alphabeticalTags(tags.toMutableList().apply {
-        if (submitted.isNotEmpty()) {
-            if (editIndex in indices) removeAt(editIndex)
-            addAll(if (editIndex in 0..size) editIndex else size, submitted)
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MaterialNoteActions(note: String, onPaste: (String) -> Unit, enabled: Boolean = true) {
+    val context = LocalContext.current
+    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    var status by remember { mutableStateOf<String?>(null) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (note.isBlank()) {
+            TextButton(enabled = enabled, onClick = {
+                val text = runCatching {
+                    clipboard?.primaryClip?.getItemAt(0)?.text?.toString()?.takeIf(String::isNotBlank)
+                }.getOrNull()
+                status = if (text == null) "В буфере обмена нет текста" else null
+                if (text != null) onPaste(text)
+            }) {
+                Glyph("clipboard", HubPalette.Accent, 18.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("Вставить")
+            }
+        } else {
+            TextButton(enabled = enabled && clipboard != null, onClick = {
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Заметка", note))
+                status = "Заметка скопирована"
+            }) {
+                Glyph("copy", HubPalette.Accent, 18.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("Копировать")
+            }
+            TextButton(enabled = enabled, onClick = {
+                status = null
+                runCatching {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, note)
+                    context.startActivity(Intent.createChooser(send, "Поделиться заметкой"))
+                }.onFailure { status = "Не удалось открыть меню «Поделиться»" }
+            }) {
+                Glyph("share", HubPalette.Accent, 18.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("Поделиться")
+            }
         }
-    }))
+    }
+    status?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = HubType.Metadata) }
+}
+
+@Composable
+internal fun MaterialNoteSheet(entry: LibraryEntry, saving: Boolean, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var note by rememberSaveable(entry.id) { mutableStateOf(entry.note) }
+    RecoverySheet(onDismiss = onDismiss, busy = saving) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
+            RecoverySheetHeader("Заметка", "Закрыть заметку", onDismiss, saving)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().testTag("material-note"),
+                    enabled = !saving, label = { Text("Моя заметка") }, minLines = 3, maxLines = 7, shape = RoundedCornerShape(HubDimensions.FieldRadius))
+                MaterialNoteActions(note, { note = it }, enabled = !saving)
+            }
+            HubPrimaryButton("Сохранить", { onSave(note) }, Modifier.padding(vertical = 6.dp), busy = saving)
+        }
+    }
+}
+
+@Composable
+internal fun MaterialTagSheet(
+    entry: LibraryEntry, saving: Boolean, onDismiss: () -> Unit,
+    suggestions: List<String> = emptyList(), aliases: TagAliases = TagAliases(),
+    onSave: (List<String>) -> Unit,
+) {
+    var tags by rememberSaveable(entry.id) { mutableStateOf(cleanTags(entry.manualTags)) }
+    var input by rememberSaveable(entry.id) { mutableStateOf("") }
+    var editing by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
     RecoverySheet(onDismiss = onDismiss, busy = saving) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
             RecoverySheetHeader("Теги материала", "Закрыть теги", onDismiss, saving)
-            OutlinedTextField(input, { input = it.take(400) }, Modifier.fillMaxWidth(), singleLine = true,
-                enabled = !saving, label = { Text(if (editIndex == -1) "Новый тег" else "Изменить тег") },
-                trailingIcon = {
-                    IconButton(enabled = !saving && submitted.isNotEmpty(), onClick = {
-                        tags = applyInput()
-                        input = ""
-                        editIndex = -1
-                    }, modifier = Modifier.semantics {
-                        contentDescription = if (editIndex == -1) "Добавить тег" else "Применить имя тега"
-                    }) { Glyph(if (editIndex == -1) "add" else "check", HubPalette.Accent) }
-                })
-            LazyColumn(Modifier.weight(1f, fill = false), contentPadding = PaddingValues(vertical = 4.dp)) {
-                items(tags.size, key = { tags[it] }) { index ->
-                    val tag = tags[index]
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(tag, Modifier.weight(1f), color = HubPalette.Ink)
-                        HubIcon("edit", "Изменить тег $tag", { if (!saving) { input = tag; editIndex = index } })
-                        HubIcon("close", "Удалить тег $tag", {
-                            if (!saving) {
-                                tags = ArrayList(tags).apply { removeAt(index) }
-                                if (index == editIndex) { editIndex = -1; input = "" }
-                                else if (index < editIndex) editIndex--
-                            }
-                        })
-                    }
-                    HorizontalDivider(color = HubPalette.Border)
-                }
-            }
-            Button(onClick = { onSave(applyInput()) }, enabled = !saving && (input.isBlank() || submitted.isNotEmpty()),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                Text("Сохранить теги")
-            }
+            TagPicker(tags, { tags = it }, input, { input = it.take(400) }, suggestions, aliases, !saving,
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                editing = editing, onEdit = { editing = it },
+                sources = TagSuggestionSources(legacy = entry.automaticTags))
+            HubPrimaryButton("Сохранить теги", onClick = {
+                onSave(alphabeticalTags(applyTagInput(tags, input, editing, suggestions, aliases)))
+            }, modifier = Modifier.padding(vertical = 6.dp), busy = saving,
+                enabled = input == editing || tagInputCanSave(input))
         }
     }
 }

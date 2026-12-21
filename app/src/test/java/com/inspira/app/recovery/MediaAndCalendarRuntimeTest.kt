@@ -117,7 +117,7 @@ class MediaAndCalendarRuntimeTest {
         val material = LibraryEntry(org.json.JSONObject().put("id", "demo")
             .put("tags", org.json.JSONArray(listOf("Путешествия", "Путешествия", "Маршрут"))))
         var saved: List<String>? = null
-        compose.setContent { MaterialTagSheet(material, false, {}, { saved = it }) }
+        compose.setContent { MaterialTagSheet(material, false, {}) { saved = it } }
         compose.onNodeWithContentDescription("Удалить тег Маршрут").performClick()
         compose.onNodeWithContentDescription("Изменить тег Путешествия").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("Поездки")
@@ -137,6 +137,74 @@ class MediaAndCalendarRuntimeTest {
         }
     }
 
+    @Test fun unavailableFullscreenAttachmentHasAnExplicitReturnAction() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        LibraryStore(context).use { store ->
+            val video = org.json.JSONObject().put("id", "missing-video").put("mimeType", "video/mp4")
+                .put("role", "CONTENT").put("sha256", "4".repeat(64))
+            val material = LibraryEntry(org.json.JSONObject().put("id", "missing-asset").put("title", "Видео")
+                .put("attachments", org.json.JSONArray().put(video)))
+            var dismissed = false
+            compose.setContent { RecoveryTheme {
+                FullMedia(material, store, "missing-video", { dismissed = true }, { _, _ -> })
+            } }
+            compose.onNodeWithText("Медиафайл недоступен").assertIsDisplayed()
+            compose.onNodeWithText("Вернуться").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertTrue(dismissed) }
+        }
+    }
+
+    @Test fun readerOffersNoLocalActionsForMissingDocumentsAndEmbeddedVideo() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        LibraryStore(context).use { store ->
+            val document = org.json.JSONObject().put("id", "missing-pdf").put("mimeType", "application/pdf")
+                .put("displayName", "Недоступный документ.pdf").put("role", "CONTENT").put("sha256", "5".repeat(64))
+            val video = org.json.JSONObject().put("id", "empty-clip").put("mimeType", "video/mp4")
+                .put("role", "CONTENT").put("sha256", "7".repeat(64))
+            val empty = store.mediaRoot.resolve(video.text("sha256"))
+            empty.writeBytes(byteArrayOf())
+            val web = org.json.JSONObject().put("readableText", "Текст статьи")
+                .put("readerBlocks", org.json.JSONArray().put(org.json.JSONObject().put("kind", "VIDEO")
+                    .put("attachmentId", "empty-clip").put("videoOriginUrl", "https://example.org/clip.mp4")))
+            val entry = LibraryEntry(org.json.JSONObject().put("id", "reader-missing-media").put("title", "Статья с вложениями")
+                .put("sourceUrl", "https://example.org/article").put("webPublication", web)
+                .put("attachments", org.json.JSONArray().put(document).put(video)))
+            try {
+                compose.setContent { RecoveryTheme {
+                    RecoveryDetail(listOf(entry), entry.id, store, {}, {}, {}, {}, {}, {}, {})
+                } }
+                val reader = compose.onNodeWithTag("post-reader-${entry.id}")
+                reader.performScrollToNode(hasText("Файл недоступен на устройстве"))
+                compose.onNodeWithContentDescription("Открыть файл").assertDoesNotExist()
+                reader.performScrollToNode(hasText("Видео не загружено"))
+                compose.onNodeWithText("Смотреть в источнике").assertHasClickAction()
+                compose.onNodeWithText("Воспроизвести сохранённое видео").assertDoesNotExist()
+                compose.onRoot().captureRoboImage("recovery-reader-missing-media.png")
+            } finally { empty.delete() }
+        }
+    }
+
+    @Test fun importDefaultsNeverOfferAutomaticTopicWhenLocalRulesAreDisabled() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val project = "0627ec48-7ed9-4470-9dbb-743c7a21289b"
+        val settings = ImportPreferences(context, project)
+        settings.save(ImportPolicy(classifyLocally = false))
+        compose.setContent { RecoveryTheme {
+            ImportSettingsSheet(project, listOf("Бизнес", "Наука"), emptyList()) {}
+        } }
+        compose.onNodeWithText("Входящие").assertExists()
+        compose.onNodeWithText("Тема по умолчанию").performScrollTo().performClick()
+        compose.onNodeWithText("Автоматически").assertDoesNotExist()
+        val search = compose.onNodeWithContentDescription("Поиск темы")
+        search.performTextInput("Наука")
+        compose.onNodeWithText("Бизнес").assertDoesNotExist()
+        compose.onNode(hasText("Наука") and !hasSetTextAction()).performScrollTo().performClick()
+        compose.onNodeWithText("Импорт материалов").assertIsDisplayed()
+        assertEquals("Наука", settings.read().defaultTopic)
+        assertTrue(!settings.read().classifyLocally)
+        compose.onRoot().captureRoboImage("recovery-import-preferences.png")
+    }
+
     @Test fun fullscreenToolbarSavesSharesScansAndChangesBackground() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val store = LibraryStore.get(context)
@@ -153,7 +221,7 @@ class MediaAndCalendarRuntimeTest {
         val actions = mutableListOf<String>()
         try {
             compose.setContent {
-                FullMedia(entry, store, "photo", {}, {}, { _, _ -> },
+                FullMedia(entry, store, "photo", {}, { _, _ -> },
                     onSave = { actions += "save:${it.text("id")}" },
                     onShare = { actions += "share:${it.text("id")}" },
                     onScan = { actions += "scan:${it.text("id")}" })
@@ -198,14 +266,15 @@ class MediaAndCalendarRuntimeTest {
             .put("attachments", org.json.JSONArray(assets)))
         var next = 0
         try {
-            compose.setContent { FullMedia(entry, store, "slide-1", {}, {}, { _, _ -> }, onNextMaterial = { next++ }) }
+            compose.setContent { FullMedia(entry, store, "slide-1", {}, { _, _ -> }, onNextMaterial = { next++ }) }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("fullscreen-photo").fetchSemanticsNodes().isNotEmpty() }
             val viewer = compose.onNodeWithTag("fullscreen-media")
             fun photo(status: String) = hasTestTag("fullscreen-photo") and
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, status)
             val fit = photo("По размеру экрана")
             val zoomed = photo("Увеличено")
-            viewer.performTouchInput { click(topCenter + Offset(0f, 20f)) }
+            viewer.performTouchInput { click(center) }
+            compose.mainClock.advanceTimeBy(500)
             compose.onNodeWithText("1 / 2").assertIsDisplayed()
             compose.onNode(fit).performTouchInput { doubleClick(center) }
             compose.mainClock.advanceTimeBy(1000)
@@ -337,10 +406,11 @@ class MediaAndCalendarRuntimeTest {
     @Test fun sourceSheetCopiesUrlAndOffersOpeningAndSharing() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val store = LibraryStore.get(context)
-        val url = "https://example.org/source-options"
+        val url = "https://example.org/source-options?reference=${"detail-".repeat(40)}"
         val entry = LibraryEntry(org.json.JSONObject().put("id", "source-test").put("sourceUrl", url).put("title", "Статья"))
         compose.setContent { RecoveryDetail(listOf(entry), entry.id, store, {}, {}, {}, {}, {}, {}, {}) }
         compose.onNodeWithText("Источник").performClick()
+        compose.onNodeWithContentDescription("Закрыть окно «Источник»").assertIsDisplayed()
         compose.onNodeWithText(url).assertIsDisplayed()
         compose.onNodeWithText("Открыть").assertIsDisplayed()
         compose.onNodeWithText("Поделиться").assertIsDisplayed()
@@ -349,6 +419,32 @@ class MediaAndCalendarRuntimeTest {
             val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
             assertEquals(url, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         }
+    }
+
+    @Test fun contextActionsUseTheSameSheetAndDeletionStillNeedsConfirmation() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = LibraryStore.get(context)
+        val entry = LibraryEntry(org.json.JSONObject().put("id", "context-actions-test")
+            .put("sourceUrl", "https://example.org/context-actions").put("title", "Статья"))
+        var deleted: String? = null
+        compose.setContent {
+            RecoveryDetail(listOf(entry), entry.id, store, onBack = {}, onEdit = {}, onCollection = {},
+                onDelete = { deleted = it }, onRetry = {}, onSave = {}, onSend = {})
+        }
+
+        compose.onNodeWithContentDescription("Действия с материалом").performClick()
+        compose.onNodeWithContentDescription("Закрыть окно «Действия»").assertIsDisplayed()
+        compose.onNodeWithText("Удалить материал").performScrollTo().performClick()
+        compose.onNodeWithText("Удалить материал?").assertIsDisplayed()
+        compose.runOnIdle { assertNull(deleted) }
+        compose.onNodeWithText("Отмена").performClick()
+        compose.onNodeWithText("Удалить материал?").assertDoesNotExist()
+        compose.runOnIdle { assertNull(deleted) }
+
+        compose.onNodeWithContentDescription("Действия с материалом").performClick()
+        compose.onNodeWithText("Удалить материал").performScrollTo().performClick()
+        compose.onNodeWithText("Удалить").performClick()
+        compose.runOnIdle { assertEquals(entry.id, deleted) }
     }
 
     @Test fun postTextIsSavedThroughTheCollectionChooser() {
@@ -373,6 +469,29 @@ class MediaAndCalendarRuntimeTest {
         }
     }
 
+    @Test fun detailSingleVideoUsesFullWidthWithControlsOutsideThePicture() {
+        val store = LibraryStore.get(ApplicationProvider.getApplicationContext())
+        val digest = "f".repeat(64)
+        val file = store.mediaRoot.resolve(digest).apply { writeBytes(byteArrayOf(1)) }
+        val clip = org.json.JSONObject().put("id", "single-video").put("sha256", digest)
+            .put("mimeType", "video/mp4").put("role", "CONTENT").put("width", 1080).put("height", 1920)
+        val entry = LibraryEntry(org.json.JSONObject().put("id", "edge-video").put("title", "Одиночное видео")
+            .put("attachments", org.json.JSONArray().put(clip)))
+        try {
+            compose.setContent {
+                RecoveryTheme { RecoveryDetail(listOf(entry), entry.id, store, {}, {}, {}, {}, {}, {}, {}) }
+            }
+            val viewport = compose.onNodeWithTag("post-reader-${entry.id}").getUnclippedBoundsInRoot()
+            val picture = compose.onNodeWithTag("video-picture")
+            assertEquals(viewport.left, picture.getUnclippedBoundsInRoot().left)
+            assertEquals(viewport.right, picture.getUnclippedBoundsInRoot().right)
+            compose.onNodeWithTag("video-touch-surface").performClick()
+            val controls = compose.onNodeWithTag("video-controls").getUnclippedBoundsInRoot()
+            assertTrue(controls.top >= picture.getUnclippedBoundsInRoot().bottom)
+            compose.onNodeWithContentDescription("Развернуть видео").assertExists()
+        } finally { file.delete() }
+    }
+
     @Test fun mixedCarouselKeepsTheSameMediaHeightAndSharesReelsBackground() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val store = LibraryStore.get(context)
@@ -385,7 +504,7 @@ class MediaAndCalendarRuntimeTest {
         val photo = org.json.JSONObject().put("id", "photo").put("sha256", digest)
             .put("mimeType", "image/png").put("role", "CONTENT").put("width", 320).put("height", 420)
         val videoHash = "d".repeat(64)
-        val clip = store.mediaRoot.resolve(videoHash).apply { writeBytes(byteArrayOf()) }
+        val clip = store.mediaRoot.resolve(videoHash).apply { writeBytes(byteArrayOf(1)) }
         val video = org.json.JSONObject().put("id", "video").put("sha256", videoHash)
             .put("mimeType", "video/mp4").put("role", "CONTENT").put("width", 1080).put("height", 1920)
         val entry = LibraryEntry(org.json.JSONObject().put("id", "mixed").put("title", "Карусель")
@@ -393,7 +512,7 @@ class MediaAndCalendarRuntimeTest {
         try {
             compose.setContent {
                 DetailMedia(entry, store, listOf(photo, video), true, null, {}, 440,
-                    onFull = { _, _ -> }, onTools = {}, onEdit = {}, onScan = {}, onFrame = { _, _ -> })
+                    onFull = { _, _ -> }, onEdit = {}, onScan = {}, onFrame = { _, _ -> })
             }
             val viewport = compose.onNodeWithTag("inline-media-mixed")
             val height = viewport.fetchSemanticsNode().boundsInRoot.height
@@ -404,8 +523,8 @@ class MediaAndCalendarRuntimeTest {
             compose.mainClock.advanceTimeBy(450)
             val videoPicture = compose.onNodeWithTag("video-picture")
             assertEquals(height, videoPicture.fetchSemanticsNode().boundsInRoot.height)
-            compose.onNodeWithContentDescription("Скорость и настройки видео").performClick()
-            compose.onNodeWithText("Светлый").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Другие действия с видео").performScrollTo().performClick()
+            compose.onNodeWithText("Фон · Светлый").performClick()
             compose.runOnIdle {
                 assertEquals("Light", context.getSharedPreferences("fullscreen", 0).getString("reelsBackground", null))
             }

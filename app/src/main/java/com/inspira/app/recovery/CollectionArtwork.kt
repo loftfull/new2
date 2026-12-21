@@ -79,6 +79,7 @@ internal fun CollectionArtwork(
     modifier: Modifier = Modifier,
 ) {
     val appearance = remember(name) { topicAppearance(name) }
+    val starter = starterCollections.firstOrNull { it.name.equals(name, ignoreCase = true) }
     val automatic = cover.preset == CoverPreset.Automatic
     val tiles = artworkTiles(if (automatic && file == null) entries else emptyList(), store)
     val preset = cover.preset.takeUnless { automatic } ?: CoverPreset.forName(name)
@@ -93,7 +94,7 @@ internal fun CollectionArtwork(
         CoverStyle.Cool -> TopicColor.Blue
         CoverStyle.Warm -> TopicColor.Clay
         CoverStyle.Mono -> TopicColor.Slate
-        CoverStyle.Natural -> when (preset) {
+        CoverStyle.Natural -> starter?.color?.takeIf { automatic } ?: when (preset) {
             CoverPreset.Tech, CoverPreset.Auto -> TopicColor.Blue
             CoverPreset.Design -> TopicColor.Rose
             CoverPreset.Business -> TopicColor.Teal
@@ -111,6 +112,7 @@ internal fun CollectionArtwork(
             automatic && tiles.isNotEmpty() -> ArtworkMosaic(tiles, "collection-mosaic-$name", Modifier.fillMaxSize(), filter)
             image != null -> Image(painterResource(image), null, Modifier.fillMaxSize()
                 .testTag("collection-preset-cover-$name"), contentScale = ContentScale.Crop, colorFilter = filter)
+            automatic && starter != null -> Glyph(starter.icon, color.ink, 36.dp)
             else -> {
                 val glyph = if (automatic) appearance.icon else when (preset) {
                     CoverPreset.Business -> TopicIcon.Finance
@@ -152,7 +154,7 @@ private fun ArtworkMosaic(
         when (tiles.size) {
             1 -> Tile(0, Modifier.fillMaxSize())
             2 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                Tile(0, Modifier.weight(1f).fillMaxHeight())
+                Tile(0, Modifier.weight(1.6f).fillMaxHeight())
                 Tile(1, Modifier.weight(1f).fillMaxHeight())
             }
             3 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {

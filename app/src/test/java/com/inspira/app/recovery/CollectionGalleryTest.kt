@@ -36,6 +36,72 @@ class CollectionGalleryTest {
 
     @After fun close() { store.close() }
 
+    @Test fun starterBoardShowsRealCountsAndRecentCanOpenTheSameCollection() {
+        store.ensureStarterCollections()
+        val starters = store.collections.value
+        var showingRecent by mutableStateOf(false)
+        var opened = ""
+        compose.setContent { RecoveryTheme {
+            CollectionBoard(starters, 0, store, {}, { opened = it }, {}, {}, onSettings = {},
+                recent = listOf(starters.first()), showingRecent = showingRecent, onRecent = { showingRecent = it })
+        } }
+        compose.onNodeWithText("Мои коллекции").assertIsDisplayed()
+        compose.onNodeWithText("Юмор").assertIsDisplayed()
+        compose.onAllNodesWithText("0 материалов", useUnmergedTree = true).onFirst().assertExists()
+        compose.onRoot().captureRoboImage("collection-starter-board.png")
+        compose.onNodeWithContentDescription("Список коллекций").performClick()
+        compose.onNodeWithText("Недавние").performClick()
+        compose.onNodeWithText("Музыка и танцы").assertDoesNotExist()
+        compose.onNodeWithTag("collection-card-${starters.first().id}").performClick()
+        compose.runOnIdle { assertEquals(starters.first().id, opened) }
+        compose.onNodeWithContentDescription("Все коллекции").performClick()
+        compose.onNodeWithText("Мои коллекции").assertIsDisplayed()
+    }
+
+    @Test fun manualOrderAndBatchRemovalWorkOnDirectMembership() {
+        val folder = store.createCollection("Подборка")
+        val other = store.createCollection("Другая")
+        val first = store.saveSharedContent("Первый материал", JSONArray(), collectionIds = setOf(folder, other))
+        val last = store.saveSharedContent("Второй материал", JSONArray(), collectionIds = setOf(folder))
+        store.edit(first) { it.put("savedAt", 1) }
+        store.edit(last) { it.put("savedAt", 2) }
+        val note = store.saveSharedContent("Заметка", JSONArray(), saveInNotes = true, configureNote = { it.putNoteMaterials(listOf(first)) })
+        var order by mutableStateOf(emptyList<String>())
+        var members by mutableStateOf(listOf(store.find(first)!!, store.find(last)!!))
+        compose.setContent { RecoveryTheme {
+            CollectionGallery("Подборка", members, store, false, null, CollectionMediaFilter.All, false, {}, {}, {}, { _, _, _ -> },
+                manualOrder = order, onMoveMember = { id, direction ->
+                    store.moveCollectionMaterial(folder, id, direction)
+                    order = store.collections.value.single { it.id == folder }.settings.materialOrder
+                }, onRemoveMembers = { ids ->
+                    store.removeCollectionMembers(folder, ids)
+                    members = members.filterNot { it.id in ids }
+                })
+        } }
+        compose.onNodeWithContentDescription("Действия в коллекции").performClick()
+        compose.onNodeWithText("Изменить ручной порядок").performClick()
+        compose.onNodeWithTag("collection-manual-order").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Выше: Первый материал").performClick()
+        compose.runOnIdle { assertEquals(listOf(first, last), order) }
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.onNodeWithTag("collection-list").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Фильтры коллекции").performClick()
+        compose.onNodeWithTag("filter-tab-Sort").performClick()
+        compose.onNodeWithText("Действует ручной порядок коллекции").assertIsDisplayed()
+        compose.onNodeWithText(SortNewest).assertIsNotSelected().performClick()
+        compose.onNodeWithTag("apply-material-filters").performClick()
+        compose.onNodeWithTag("material-$first").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick) { it() }
+        compose.onNodeWithTag("collection-select-$first").assertIsOn()
+        compose.onNodeWithContentDescription("Убрать из коллекции").performClick()
+        compose.onNodeWithText("Убрать").performClick()
+        compose.runOnIdle {
+            assertEquals(setOf(last), store.memberIds(folder))
+            assertEquals(setOf(first), store.memberIds(other))
+            assertEquals(listOf(first), store.find(note)?.noteMaterialIds)
+            assertNotNull(store.find(first))
+        }
+    }
+
     private fun photo(id: String, color: Int, width: Int = 160, height: Int = 90): JSONObject {
         val file = context.cacheDir.resolve("$id.png")
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -55,11 +121,40 @@ class CollectionGalleryTest {
         LibraryEntry(JSONObject().put("id", id).put("title", title).put("savedAt", timestamp)
             .put("attachments", JSONArray(assets.toList())))
 
+    @Test @Config(qualifiers = "w320dp-h740dp-xhdpi")
+    fun boardSearchFindsNestedCollectionsAndKeepsFavoritesSeparate() {
+        val parent = store.createCollection("Работа")
+        val child = store.createCollection("Исследования", parentId = parent)
+        val other = store.createCollection("Путешествия")
+        val collections = store.collections.value
+        var opened: String? = null
+        var favoritesOpened = false
+        compose.setContent { RecoveryTheme {
+            CollectionBoard(collections.filter { it.settings.parentId == null }, 2, store,
+                onFavorite = { favoritesOpened = true }, onOpen = { opened = it }, onCreate = {}, onEdit = {},
+                searchableCollections = collections)
+        } }
+        compose.onNodeWithTag("collection-card-$child").assertDoesNotExist()
+        compose.onNodeWithText("Избранное").performClick()
+        compose.runOnIdle { assertTrue(favoritesOpened) }
+        compose.onRoot().captureRoboImage("workspace-collections-320.png")
+        compose.onNodeWithContentDescription("Поиск коллекций").performClick()
+        compose.onNodeWithTag("collection-board-query").performTextInput("исследования")
+        compose.onNodeWithTag("collection-card-$other").assertDoesNotExist()
+        compose.onNodeWithText("Работа").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("workspace-collections-search-320.png")
+        compose.onNodeWithTag("collection-card-$child").performClick()
+        compose.runOnIdle { assertEquals(child, opened) }
+        compose.onNodeWithContentDescription("Закрыть поиск коллекций").performClick()
+        compose.onNodeWithTag("collection-card-$other").assertIsDisplayed()
+    }
+
     @Test fun flatGalleryIncludesNestedMembersOnceAndUsesCurrentCarouselAssets() {
         val first = photo("gallery-first", 0xFF476E76.toInt())
         val second = photo("gallery-second", 0xFFA47165.toInt())
         val obsolete = photo("gallery-obsolete", 0xFF8C9BB0.toInt())
         val carousel = entry("gallery-carousel", "Ремесло", 5, obsolete, first, second)
+        carousel.json.put("sourceUrl", "https://www.instagram.com/p/CollectionCarouselFixture/")
         carousel.json.put("webPublication", JSONObject().put("instagramOriginalIds",
             JSONArray().put(first.text("id")).put(second.text("id"))))
         val duplicate = entry("gallery-fragment", "Кадр", 3,
@@ -112,14 +207,24 @@ class CollectionGalleryTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("material-${other.id}").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("material-${original.id}").assertIsDisplayed()
         compose.onNodeWithTag("material-${other.id}").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Вид и сортировка коллекции").performClick()
+        compose.onNodeWithText("Порядок").performClick().assertIsSelected()
+        compose.onNodeWithText("Карточки").assertDoesNotExist()
+        compose.onNodeWithText(SortOldest).performClick()
         filter("Фото").performClick()
         compose.onNodeWithTag("material-${article.id}").assertDoesNotExist()
         compose.onNodeWithContentDescription("Вид и сортировка коллекции").performClick()
-        compose.onNodeWithText("Список").performClick()
+        compose.onNodeWithText("3 в ряд").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Вид и сортировка коллекции").assert(
+            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "3 в ряд")
+        )
+        compose.onNodeWithTag("material-${original.id}").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Вид и сортировка коллекции").performClick()
+        compose.onNodeWithText("Список").performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("material-${other.id}").fetchSemanticsNodes().isNotEmpty() }
         filter("Фото").assertIsSelected()
         compose.onNodeWithTag("material-${other.id}").performClick()
-        compose.runOnIdle { assertEquals(other.id to listOf(original.id, other.id), opened) }
+        compose.runOnIdle { assertEquals(other.id to listOf(other.id, original.id), opened) }
         compose.onNodeWithTag("collection-filters").performScrollToIndex(2)
         filter("Статьи").performClick()
         compose.onNodeWithText("Статья о поездке").assertIsDisplayed()
@@ -151,6 +256,25 @@ class CollectionGalleryTest {
         assertTrue(flat.otherMaterials.isEmpty())
     }
 
+    @Test fun posterOnlySourceVideoRemainsInVideosAndOpensItsMaterial() {
+        val poster = photo("reel-cover-only", 0xFF476E76.toInt(), 90, 160).put("role", "POSTER")
+        val item = entry("reel-cover-record", "Ролик у источника", 1, poster)
+        item.json.put("sourceUrl", "https://www.instagram.com/reel/CoverOnlyFixture/")
+        val tile = collectionGalleryContent(listOf(item), store, acrossFolders = true).tiles.single()
+        assertTrue(CollectionMediaFilter.Videos.matches(tile))
+        assertFalse(CollectionMediaFilter.Photos.matches(tile))
+        var opened: Pair<String, String?>? = null
+        compose.setContent { RecoveryTheme {
+            CollectionGallery("Ролики", listOf(item), store, false, null, CollectionMediaFilter.Videos,
+                false, {}, {}, {}, { id, attachment, _ -> opened = id to attachment })
+        } }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("collection-media-${item.id}", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("collection-media-${item.id}", useUnmergedTree = true).onParent().performClick()
+        compose.runOnIdle { assertEquals(item.id to null, opened) }
+    }
+
     @Test fun textOnlyWallOpensNotesDirectlyEvenInFlatMode() {
         val note = entry("notes-only", "План поездки", 1)
         var opened: String? = null
@@ -161,6 +285,44 @@ class CollectionGalleryTest {
         compose.waitForIdle()
         compose.onNodeWithTag("material-notes-only").assertIsDisplayed().performClick()
         assertEquals(note.id, opened)
+    }
+
+    @Test fun advancedFiltersCountTheActiveFolderScopeAndOnlyCommitOnApply() {
+        val direct = entry("filter-direct", "Материал без заметки", 1)
+        val nested = entry("filter-nested", "Материал с заметкой", 2).apply { json.put("note", "Есть заметка") }
+        val child = LibraryCollection("filter-folder", "Вложенная папка", 1, visibleMembers = setOf(nested.id))
+        var folders by mutableStateOf(false)
+        compose.setContent { RecoveryTheme {
+            CollectionGallery("Поездки", listOf(direct), store, false, null, CollectionMediaFilter.All,
+                folders, {}, { folders = it }, {}, { _, _, _ -> }, children = listOf(child),
+                materialById = mapOf(nested.id to nested))
+        } }
+        fun openFilters() {
+            val filterButton = hasContentDescription("Фильтры коллекции") and isEnabled()
+            compose.waitUntil(10_000) { compose.onAllNodes(filterButton).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(filterButton).performClick()
+        }
+        fun shows(count: Int) = compose.onNodeWithTag("apply-material-filters").assertTextContains("Показать $count")
+
+        openFilters()
+        shows(2)
+        compose.onNodeWithTag("filter-tab-Notes").performClick()
+        compose.onNodeWithTag("filter-note-$FilterWithNote").performClick()
+        shows(1)
+        compose.onNodeWithContentDescription("Закрыть фильтры").performClick()
+        compose.onNodeWithTag("material-${direct.id}").assertIsDisplayed()
+
+        openFilters()
+        shows(2)
+        compose.onNodeWithTag("filter-tab-Notes").performClick()
+        compose.onNodeWithTag("filter-note-$FilterWithNote").performClick()
+        compose.onNodeWithTag("apply-material-filters").performClick()
+        compose.onNodeWithTag("material-${direct.id}").assertDoesNotExist()
+        compose.onNodeWithTag("material-${nested.id}").assertIsDisplayed()
+
+        compose.runOnIdle { folders = true }
+        openFilters()
+        shows(0)
     }
 
     @Test fun filtersStayAboveMediaAndGroupedModeAddsContext() {
@@ -179,6 +341,7 @@ class CollectionGalleryTest {
         var folders by mutableStateOf(false)
         var opened: Pair<String, String?>? = null
         var scope = emptyList<String>()
+        var videoSequence: Triple<String, String, List<String>>? = null
         val entries = listOf(carousel, clip, note)
         val media = { id: String -> compose.onNodeWithTag("collection-tile-$id", useUnmergedTree = true) }
         fun waitForTile(id: String) {
@@ -189,7 +352,8 @@ class CollectionGalleryTest {
         compose.setContent {
             RecoveryTheme {
                 CollectionGallery("Медиатека", entries, store, false, null, filter, folders, { filter = it },
-                    { folders = it }, {}, { id, attachment, ids -> opened = id to attachment; scope = ids })
+                    { folders = it }, {}, { id, attachment, ids -> opened = id to attachment; scope = ids },
+                    onWatchVideos = { id, attachment, ids -> videoSequence = Triple(id, attachment, ids) })
             }
         }
 
@@ -202,7 +366,7 @@ class CollectionGalleryTest {
         assertTrue(tall.bottom - tall.top > wide.bottom - wide.top)
         assertTrue(tall.top >= filters.getUnclippedBoundsInRoot().bottom)
         compose.onNodeWithText("Мастерская керамики").assertDoesNotExist()
-        compose.onNodeWithTag("material-${note.id}").assertDoesNotExist()
+        compose.onNodeWithTag("material-${note.id}").assertExists()
         compose.onRoot().captureRoboImage("recovery-collection-flat.png")
         media("gallery-ui-second").performTouchInput { longClick() }
         compose.onNodeWithText("Ракурс изображения").assertIsDisplayed()
@@ -210,11 +374,14 @@ class CollectionGalleryTest {
         media("gallery-ui-second").performTouchInput { click() }
         compose.runOnIdle {
             assertEquals(carousel.id to "gallery-ui-second", opened)
-            assertEquals(listOf(carousel.id, clip.id), scope)
+            assertEquals(listOf(carousel.id, clip.id, note.id), scope)
         }
 
         compose.onNodeWithText("Видео").performClick()
         media("gallery-ui-video").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Действия в коллекции").performClick()
+        compose.onNodeWithText("Видео на весь экран").performClick()
+        compose.runOnIdle { assertEquals(Triple(clip.id, "gallery-ui-video", listOf(clip.id)), videoSequence) }
         compose.onNodeWithTag("material-cover-kind-collection-gallery-ui-video", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("media-play-mark", useUnmergedTree = true).assertDoesNotExist()
         media("gallery-ui-first").assertDoesNotExist()

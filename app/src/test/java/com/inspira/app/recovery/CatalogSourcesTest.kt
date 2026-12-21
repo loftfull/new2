@@ -3,11 +3,8 @@ package com.inspira.app.recovery
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -74,21 +71,77 @@ class CatalogSourcesTest {
             orderedCatalogSources(catalogSources(emptyList()) + CatalogSource("web:removed.example", 0)).map { it.key })
     }
 
-    @Test fun newDomainAppearsAndCanBeSelectedWhileItsPostsReorderTheRow() {
-        var posts by mutableStateOf(listOf(material("https://a.example/a"), material("https://a.example/b")))
-        var active by mutableStateOf(ALL_CATALOG_SOURCES)
-        compose.setContent { CatalogSourceRail(catalogSources(posts), active) { active = it } }
-        compose.onNodeWithTag("catalog-source-web:b.example").assertDoesNotExist()
-
-        compose.runOnIdle { posts = posts + material("https://b.example/a") }
-        compose.onNodeWithTag("catalog-source-web:b.example").assertIsDisplayed().performClick()
-        compose.onNodeWithTag("catalog-source-web:b.example").assertIsSelected()
-        compose.runOnIdle { posts = posts + listOf(material("https://b.example/b"), material("https://b.example/c")) }
-        compose.onNodeWithTag("catalog-source-web:b.example").assertIsSelected()
-        val first = compose.onNodeWithTag("catalog-source-web:b.example").fetchSemanticsNode().boundsInRoot.left
-        val second = compose.onNodeWithTag("catalog-source-web:a.example").fetchSemanticsNode().boundsInRoot.left
-        assertTrue(first < second)
+    @Test fun orbitCatalogGroupsAliasesHidesEmptySourcesAndKeepsThePinnedOrder() {
+        val originals = listOf(
+            material("https://m.youtube.com/watch?v=example"),
+            material("https://youtu.be/example"),
+            material("https://mobile.twitter.com/example/status/1"),
+            material("https://x.com/example/status/2"),
+            material("https://www.pinterest.co.uk/pin/123"),
+            material("https://pin.it/example"),
+            material("https://old.reddit.com/r/fixtures"),
+            material("https://github.com/fixtures/example"),
+            material("https://x.com/attachment", fragment = true),
+        )
+        val additional = orbitCatalogSources(originals)
+        assertEquals(2, additional.single { it.key == "YouTube" }.count)
+        assertEquals(2, additional.single { it.key == "X" }.count)
+        assertEquals(2, additional.single { it.key == "Pinterest" }.count)
+        assertEquals(1, additional.single { it.key == "Reddit" }.count)
+        assertEquals(1, additional.single { it.key == "GitHub" }.count)
+        assertTrue(matchesCatalogSource(originals[7], "web:github.com"))
+        assertFalse(matchesCatalogSource(material("https://github.com.example/p"), "web:github.com"))
+        assertTrue(additional.none { it.key == "Файлы" || it.key == ALL_CATALOG_SOURCES || it.count == 0 })
+        assertEquals(defaultCatalogPins, orbitDockSources(additional, defaultCatalogPins, null).map(CatalogSource::key))
+        assertEquals(0, orbitDockSources(additional, defaultCatalogPins, null).first().count)
+        assertEquals(defaultCatalogPins + "Reddit",
+            orbitDockSources(additional, defaultCatalogPins, "Reddit").map(CatalogSource::key))
+        assertEquals(defaultCatalogPins, orbitDockSources(additional.reversed(), defaultCatalogPins, "YouTube")
+            .map(CatalogSource::key))
+        assertEquals("https://mobile.twitter.com/example/status/1", originals[2].url)
     }
+
+    @Test fun sourceSelectionSwitchesExclusivelyAndSecondTapClearsOnlySource() {
+        val site = material("https://a.example/story")
+        val instagram = material("https://instagram.com/p/Post/")
+        val files = material("")
+        val entries = listOf(site, instagram, files)
+        var selection = emptyList<String>()
+        selection = toggleCatalogSource(selection, "Internet")
+        assertEquals(listOf("Internet"), selection)
+        assertEquals(listOf(site), entries.filter { matchesSelectedCatalogSources(it, selection) })
+        selection = toggleCatalogSource(selection, "Instagram")
+        assertEquals(listOf("Instagram"), selection)
+        assertEquals(listOf(instagram), entries.filter { matchesSelectedCatalogSources(it, selection) })
+        selection = toggleCatalogSource(selection, "Instagram")
+        assertEquals(emptyList<String>(), selection)
+        assertEquals(entries, entries.filter { matchesSelectedCatalogSources(it, selection) })
+    }
+
+    @Test fun newDomainAppearsInExpansionAndMovesToRailUntilDeselected() {
+        var posts by mutableStateOf(listOf(material("https://a.example/a"), material("https://a.example/b")))
+        var active by mutableStateOf<String?>(null)
+        compose.setContent {
+            RecoveryTheme {
+                SourceDock(orbitCatalogSources(posts), active, SourceDisplayMode.ICONS, SourceIconShape.ROUND,
+                    listOf("Instagram"), {}, { active = it.takeUnless { it == active } }, {})
+            }
+        }
+        val more = compose.onNodeWithTag("catalog-source-more")
+        more.performClick()
+        compose.onNodeWithTag("source-expansion-web:b.example").assertDoesNotExist()
+        compose.runOnIdle { posts = posts + material("https://b.example/a") }
+        compose.onNodeWithTag("source-expansion-web:b.example").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("source-expansion-panel").assertDoesNotExist()
+        val activeDomain = compose.onNodeWithTag("catalog-source-web:b.example")
+        activeDomain.assertIsDisplayed().assertIsSelected()
+        activeDomain.performClick().assertDoesNotExist()
+        compose.runOnIdle { posts = posts.filterNot { it.catalogSourceKey() == "web:b.example" } }
+        more.performClick()
+        compose.onNodeWithTag("source-expansion-web:b.example").assertDoesNotExist()
+        compose.onNodeWithTag("source-expansion-web:a.example").assertIsDisplayed()
+    }
+
     @Test fun sourceMetadataSectionAppearsOnlyWithinItsSelectedSpecificTopic() {
         val entry = LibraryEntry(JSONObject().put("topic", "Дизайн"))
         applyTopicSection(entry.json, "Дизайн", "Гайды")

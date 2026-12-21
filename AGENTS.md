@@ -5,6 +5,10 @@
 ## Current owner direction — 2026-12-10
 Owner explicitly requires autonomous recovery and real app changes. Original 0.18 source/key not found in reachable GitHub/Drive backups. Use isolated recovery branch/appId; preserve original APK and personal archive fields. Implement genuine persistent catalog/import/offline reader, no fixtures in runtime. Latest owner-selected compact unified Themes catalog and five accesses supersede historical four-tab layout. Do not claim compatible update or all previous functions recovered; no old-app uninstall/data clear. Independent review required.
 
+## Регрессии импорта медиа
+
+При изменении распознавания ссылок, сетевых адаптеров, очереди и записи вложений запускайте шаг Critical source import contract из Recovery Android. Сохраняйте исходный URL, локальные оригиналы, порядок, ID записи, данные владельца и назначение коллекций. Изменения этой цепочки требуют независимой проверки и записанных результатов целевых тестов. [Контракт источников](docs/SOURCE_IMPORT_REVIEW.md)
+
 # INSTA / Inspira — Agent Rules
 
 ## Absolute visual source of truth

@@ -106,7 +106,11 @@ class CollectionArtworkTest {
                 useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("collection-mosaic-Мозаика-tile-$count", useUnmergedTree = true).assertDoesNotExist()
             val first = compose.onNodeWithTag("collection-mosaic-Мозаика-tile-0", useUnmergedTree = true)
-            first.assertWidthIsEqualTo(if (count == 1) 240.dp else 119.dp)
+            first.assertWidthIsEqualTo(when (count) {
+                1 -> 240.dp
+                2 -> 146.5.dp
+                else -> 119.dp
+            })
             first.assertHeightIsEqualTo(if (count < 4) 150.dp else 74.dp)
             compose.onRoot().captureRoboImage("recovery-collection-mosaic-$count.png")
         }
@@ -131,7 +135,7 @@ class CollectionArtworkTest {
         }
         compose.setContent {
             LibraryCatalog(
-                all, all, store, source = ALL_CATALOG_SOURCES, topic = null, columns = 2, feedView = false,
+                all, all, store, selectedSources = emptyList(), topic = null, columns = 2, feedView = false,
                 filters = MaterialFilters(), collectionName = null, query = "", filterToken = "",
                 filtering = false, filterError = null, onAdd = {},
                 onSource = {}, onTopic = {}, onFilters = {}, onOpen = {},

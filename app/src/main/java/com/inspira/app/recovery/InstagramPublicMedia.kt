@@ -13,17 +13,41 @@ internal data class InstagramPublicMedia(
     val kind: String,
     val count: Int,
     val assets: List<InstagramAsset>,
+    val permalinkRoute: String = "",
+    val restricted: Boolean = false,
+    val authorUrl: String = "",
 )
 
 internal data class InstagramAsset(val kind: String, val url: String, val alternates: List<String> = emptyList())
 
 private val embedContextJson = Regex(""""contextJSON"\s*:\s*("(?:[^"\\]++|\\.)*+")""")
 
+internal fun restrictedInstagramMedia(permalinkRoute: String = "") =
+    InstagramPublicMedia("", "", "", 0, emptyList(), permalinkRoute, restricted = true)
+
+internal fun isInstagramAccessUrl(url: String): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    return uri.host?.lowercase() in setOf("www.instagram.com", "instagram.com", "m.instagram.com") &&
+        uri.userInfo == null && uri.scheme == "https" && uri.port in setOf(-1, 443) &&
+        uri.path.orEmpty().let { it == "/accounts/login" || it.startsWith("/accounts/login/") || it.startsWith("/challenge/") }
+}
+
+internal fun instagramAccessNotice(document: Document, url: String): String {
+    if (isInstagramAccessUrl(url)) return INSTAGRAM_ACCESS_REQUIRED
+    if (document.selectFirst("meta[property=og:url], article") != null) return ""
+    val notice = document.body().text()
+    val explicitRestriction = listOf("This profile is private", "This account is private",
+        "Это закрытый профиль", "Это закрытый аккаунт").any { notice.contains(it, ignoreCase = true) }
+    return if (explicitRestriction) INSTAGRAM_ACCESS_REQUIRED else ""
+}
+
 internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String): InstagramPublicMedia? {
     val identity = instagramPostIdentity(requestedUrl) ?: return null
     val document = Jsoup.parse(html, url)
+    if (instagramAccessNotice(document, url).isNotEmpty()) return restrictedInstagramMedia()
     val embed = document.select(".Embed[data-permalink]").singleOrNull() ?: return null
-    if (instagramPostIdentity(embed.absUrl("data-permalink"))?.second != identity.second) return null
+    val permalink = instagramPostIdentity(embed.absUrl("data-permalink")) ?: return null
+    if (permalink.second != identity.second) return null
     val type = embed.attr("data-media-type")
     fun visibleImageFallback(): InstagramPublicMedia? {
         if (type != "GraphImage") return null
@@ -45,8 +69,10 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
             it.select(".CaptionUsername, .CaptionComments").remove()
         }?.wholeText()?.trim().orEmpty().take(32_000)
         val author = embed.selectFirst(".UsernameText")?.text().orEmpty().take(200)
+        val profile = embed.selectFirst(".Username a[href], a.Username[href], a.HeaderLink[href]")?.absUrl("href")
+            ?.let { normalizeAuthorProfile(it, "Instagram") }
         return InstagramPublicMedia(author, caption, "PHOTO", 1,
-            listOf(InstagramAsset("IMAGE", original, urls.drop(1).take(8))))
+            listOf(InstagramAsset("IMAGE", original, urls.drop(1).take(8))), permalink.first, authorUrl = profile.orEmpty())
     }
     val context = document.select("script").asSequence()
         .map { it.data() }
@@ -59,7 +85,10 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
             }.getOrNull()
         }.singleOrNull() ?: return visibleImageFallback()
     val identityData = context.optJSONObject("context") ?: return null
-    if (identityData.text("shortcode") != identity.second || identityData.optBoolean("copyright_blocked")) return null
+    if (identityData.text("shortcode") != identity.second) return null
+    if (identityData.optBoolean("copyright_blocked")) {
+        return restrictedInstagramMedia(permalink.first)
+    }
     val media = context.optJSONObject("gql_data")?.optJSONObject("shortcode_media") ?: return null
     if (media.text("shortcode") != identity.second || media.text("__typename") != type ||
         media.optJSONObject("owner")?.optBoolean("is_private") == true) return null
@@ -67,17 +96,18 @@ internal fun instagramEmbedMedia(html: String, url: String, requestedUrl: String
         ?.optJSONObject(0)?.optJSONObject("node")?.text("text").orEmpty().trim().take(32_000)
     val owner = media.optJSONObject("owner")
     val author = owner?.text("full_name").orEmpty().ifBlank { owner?.text("username").orEmpty() }.take(200)
-    return when (type) {
-        "GraphImage" -> embedAsset(media)?.let { InstagramPublicMedia(author, caption, "PHOTO", 1, listOf(it)) }
+    val result = when (type) {
+        "GraphImage" -> embedAsset(media)?.let { InstagramPublicMedia(author, caption, "PHOTO", 1, listOf(it), permalink.first) }
             ?: visibleImageFallback()?.copy(author = author, caption = caption)
         "GraphVideo" -> InstagramPublicMedia(author, caption, "VIDEO", 1, listOfNotNull(embedAsset(media)))
         "GraphSidecar" -> {
             val slides = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges") ?: return null
             InstagramPublicMedia(author, caption, "CAROUSEL", slides.length(),
-                slides.objects().take(24).mapNotNull { it.optJSONObject("node")?.let(::embedAsset) })
+                slides.objects().take(24).mapNotNull { it.optJSONObject("node")?.let(::embedAsset) }, permalink.first)
         }
         else -> null
     }
+    return result?.copy(authorUrl = instagramProfileForHandle(owner?.text("username").orEmpty()) ?: result.authorUrl)
 }
 
 private fun embedAsset(media: JSONObject): InstagramAsset? {
@@ -164,6 +194,7 @@ internal fun instagramPublicMedia(document: Document, shortcode: String): Instag
         kind,
         count,
         assets,
+        authorUrl = instagramProfileForHandle(owner?.text("username").orEmpty()).orEmpty(),
     )
 }
 

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
@@ -16,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -81,4 +83,14 @@ internal fun Modifier.screenEntrance(destination: Any): Modifier {
         alpha = 0.72f + 0.28f * progress.value
         translationY = distance * (1f - progress.value)
     }
+}
+
+internal fun Modifier.captureHeightMotion(): Modifier =
+    animateContentSize(tween(ScreenMotionMs), alignment = Alignment.TopCenter)
+
+@Composable
+internal fun Modifier.captureFade(key: Any?, durationMillis: Int = SelectionMotionMs): Modifier {
+    val opacity = remember(key) { Animatable(0.76f) }
+    LaunchedEffect(opacity) { opacity.animateTo(1f, tween(durationMillis)) }
+    return graphicsLayer { alpha = opacity.value }
 }

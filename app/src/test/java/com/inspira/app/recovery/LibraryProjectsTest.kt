@@ -6,12 +6,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -48,6 +50,31 @@ class LibraryProjectsTest {
         }
         settings.restoreNew(target, input)
         assertEquals(listOf("Личное", "Архив"), settings.list().map { it.name })
+    }
+
+    @Test fun lateProfileNameConflictAlsoCleansUnpublishedTopicSettings() {
+        val sourceId = UUID.randomUUID().toString()
+        topicCatalogPreferences(context, sourceId).edit().putStringSet("named-topics", setOf("Тема из архива")).commit()
+        val bytes = LibraryStore(context, projectId = sourceId).use { store ->
+            ByteArrayOutputStream().also(store::exportArchive).toByteArray()
+        }
+        val settings = LibraryProjectSettings(context)
+        val target = settings.planNew("Архив тем")
+        val input = object : java.io.ByteArrayInputStream(bytes) {
+            private var registered = false
+            override fun read(data: ByteArray, offset: Int, length: Int): Int {
+                if (!registered) {
+                    registered = true
+                    settings.create(target.name)
+                }
+                return super.read(data, offset, length)
+            }
+        }
+
+        assertThrows(IllegalArgumentException::class.java) { settings.restoreNew(target, input) }
+        assertTrue(settings.list().any { it.name == target.name && it.id != target.id })
+        assertFalse(context.getDatabasePath(libraryDatabaseName(target.id)).exists())
+        assertFalse(topicCatalogPreferences(context, target.id).contains("named-topics"))
     }
 
     @Test fun homeKeepsExistingDatabaseAndActiveProjectPersists() {

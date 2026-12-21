@@ -36,12 +36,15 @@ class PhotoCarouselTest {
         val initial = store.entries.value.associate { it.id to it.json.toString() }
         val before = store.mediaRoot.list().orEmpty().toSet()
         val order = listOf(choice(second, duplicate), choice(first, two), choice(first, one))
-        val id = store.savePhotoCarousel(order, "Кадры с прогулки", "Город", "Вечер")
+        val id = store.savePhotoCarousel(order, "Кадры с прогулки #Чужаяметка", "Город", "Вечер",
+            CarouselImportOrganization(tags = listOf("Моя подборка")))
         val carousel = requireNotNull(store.find(id))
         assertEquals("Город", carousel.topic)
         assertEquals("Вечер", carousel.json.getJSONObject("recoveryTopicSection").getString("name"))
         assertEquals("Карусель", carousel.format)
-        assertEquals("Кадры с прогулки", carousel.title)
+        assertEquals("Кадры с прогулки #Чужаяметка", carousel.title)
+        assertEquals(listOf("Моя подборка"), carousel.tags)
+        assertTrue(carousel.json.optBoolean(ConfirmedImportTagsKey))
         assertEquals("READY", carousel.state)
         assertFalse(carousel.collectionOnly)
         assertTrue(carousel.url.isEmpty())
@@ -140,6 +143,31 @@ class PhotoCarouselTest {
         assertTrue(store.localFile(unavailable)!!.delete())
         val candidates = carouselPhotoCandidates(listOf(store.find(id)!!), store)
         assertEquals(listOf(choice(id, frame)), candidates.map(CarouselPhotoCandidate::selection))
+        assertEquals(CarouselPhotoSource.VideoFrame, candidates.single().source)
+    }
+
+    @Test fun candidatesExposeNestedSlidesIndividuallyAndSkipPostersOfUnloadedVideos() {
+        val first = photo("child-first", "first selected photo")
+        val second = photo("child-second", "another selected photo")
+        val original = post("origin", first, second)
+        val originalSelection = listOf(choice(original, second), choice(original, first))
+        val album = store.savePhotoCarousel(originalSelection, "Подборка", null)
+        val poster = photo("unloaded-poster", "external video poster").put("role", "POSTER")
+        val video = store.saveUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        store.attachFiles(video, listOf(poster))
+
+        val snapshots = listOf(album, video).map { checkNotNull(store.find(it)) }
+        val candidates = carouselPhotoCandidates(snapshots, store)
+        assertTrue(candidates.all { it.selection.materialId == album && it.source == CarouselPhotoSource.Carousel })
+        assertEquals(listOf(1, 2), candidates.map(CarouselPhotoCandidate::sourcePosition))
+        assertEquals(originalSelection.map(CarouselPhotoSelection::sha256), candidates.map { it.selection.sha256 })
+
+        val nested = store.savePhotoCarousel(candidates.map(CarouselPhotoCandidate::selection), "", null)
+        store.setDeleted(original, true)
+        store.setDeleted(album, true)
+        val slides = galleryAssets(checkNotNull(store.find(nested)), null)
+        assertEquals(originalSelection.map(CarouselPhotoSelection::sha256), slides.map { it.text("sha256") })
+        assertTrue(slides.all { store.localFile(it)?.isFile == true })
     }
 
     @Test fun exportAndImportPreserveSlidesAndDeduplicatePayloadFiles() {

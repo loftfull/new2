@@ -66,6 +66,22 @@ class ReelImportReliabilityTest {
         assertNotNull(store.usableVideoFile(asset)) // Cheap UI check; import explicitly verifies the hash.
         assertNull(store.usableVideoFile(asset,true))
     }
+
+    @Test fun instagramPlayerChoosesTheCurrentOriginalBeforeAnOlderLocalVideo() {
+        val older = storedVideo().put("id", "older")
+        val current = storedVideo(byteArrayOf(4, 5, 6)).put("id", "current")
+        for (kind in listOf("p", "reel")) {
+            val entry = LibraryEntry(JSONObject()
+                .put("sourceUrl", "https://www.instagram.com/$kind/CurrentClip/")
+                .put("attachments", JSONArray().put(older).put(current))
+                .put("webPublication", JSONObject().put("instagramOriginalIds", JSONArray().put("current"))))
+            assertEquals("current", entry.localInstagramVideo(store)?.text("id"))
+            val currentFile = checkNotNull(store.localFile(current))
+            currentFile.writeBytes(byteArrayOf())
+            assertEquals("older", entry.localInstagramVideo(store)?.text("id"))
+            currentFile.writeBytes(byteArrayOf(4, 5, 6))
+        }
+    }
     @Test fun verifiedDownloadAtomicallyRepairsItsCorruptContentAddressedFile() {
         val original=storedVideo();val target=store.localFile(original)!!
         target.writeBytes(byteArrayOf(7,8,9))
@@ -137,6 +153,22 @@ class ReelImportReliabilityTest {
         assertEquals(1, page.instagramExpectedAssets)
         assertNotNull(page.cover)
         assertNull(extractPageBytes(bytes, "text/html", reel, url.replace("VideoAsPost", "Different")).cover)
+    }
+
+    @Test fun videoEmbedWithoutFileStillSavesItsCaptionAndAuthor() = runBlocking {
+        val url = "https://www.instagram.com/reel/CaptionOnly/"
+        val id = store.saveUrl(url)
+        applyImportedPage(store, store.find(id)!!, byteArrayOf(), "text/html", url,
+            getInstagramEmbed = {
+                InstagramPublicMedia("Автор", "Публичная подпись к ролику", "VIDEO", 1, emptyList())
+            }) { _, _ -> error("The embed does not expose a file") }
+        val saved = store.find(id)!!
+        assertEquals("PARTIAL", saved.state)
+        assertEquals("VIDEO", saved.web?.text("instagramKind"))
+        assertEquals("Автор", saved.web?.text("author"))
+        assertEquals("", catalogTitle(saved))
+        assertEquals("Публичная подпись к ролику", saved.readerBody)
+        assertTrue(saved.content.isEmpty())
     }
 
     @Test fun postRouteCanRecoverVideoFromThePublicReelAlias() = runBlocking {

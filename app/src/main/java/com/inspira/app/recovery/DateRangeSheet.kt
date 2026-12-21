@@ -5,6 +5,7 @@ package com.inspira.app.recovery
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
@@ -20,14 +21,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -38,6 +48,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
+import kotlin.math.ceil
 
 @Composable internal fun DateRangeSheet(
     from: Long?,
@@ -67,7 +78,7 @@ import java.util.Locale
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
                     RecoverySheetTitle("Период сохранения")
-                    Text(selection.ifEmpty { "Один день или диапазон" }, fontSize = 13.sp,
+                    Text(selection.ifEmpty { "Один день или диапазон" }, style = HubType.Metadata,
                         color = HubPalette.Muted)
                 }
                 HubIcon(if (inputMode) "calendar" else "edit",
@@ -84,10 +95,10 @@ import java.util.Locale
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    CalendarPreset.entries.forEach { preset ->
+                    CalendarPreset.entries.filterNot { it == CalendarPreset.Quarter }.forEach { preset ->
                         item(key = preset.name) {
                             val (first, last) = preset.range(today)
-                            CompactChip(preset.label, start == first && (end ?: start) == last) {
+                            FilterOption(preset.label, start == first && (end ?: start) == last) {
                                 state.setSelection(first, last.takeUnless { it == first })
                                 month = utcMonth(last).atDay(1).toPickerDate()
                             }
@@ -117,13 +128,23 @@ import java.util.Locale
                 }
             }
             HorizontalDivider(color = HubPalette.Border)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { onApply(null, null) },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Сбросить") }
-                Button(onClick = { onApply(start, end ?: start) }, enabled = start != null,
-                    colors = ButtonDefaults.buttonColors(containerColor = HubPalette.Accent, contentColor = HubPalette.Surface),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(applyLabel) }
+            @Composable
+            fun Reset(modifier: Modifier) {
+                TextButton(onClick = { onApply(null, null) }, modifier = modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                    Text("Сбросить")
+                }
+            }
+            @Composable
+            fun Apply(modifier: Modifier) {
+                HubPrimaryButton(applyLabel, { onApply(start, end ?: start) }, modifier, enabled = start != null)
+            }
+            val footer = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+            if (LocalDensity.current.fontScale >= 1.3f) Column(footer) {
+                Reset(Modifier.fillMaxWidth())
+                Apply(Modifier.fillMaxWidth())
+            } else Row(footer, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Reset(Modifier.weight(1f))
+                Apply(Modifier.weight(1f))
             }
         }
     }
@@ -135,7 +156,8 @@ internal enum class CalendarPreset(val label: String, private val firstDaysAgo: 
     Today("Сегодня", 0),
     Yesterday("Вчера", 1, 1),
     Week("7 дней", 6),
-    Month("30 дней", 29);
+    Month("30 дней", 29),
+    Quarter("90 дней", 89);
 
     fun range(today: LocalDate): Pair<Long, Long> =
         today.minusDays(firstDaysAgo).toPickerDate() to today.minusDays(lastDaysAgo).toPickerDate()
@@ -150,6 +172,9 @@ internal enum class CalendarPreset(val label: String, private val firstDaysAgo: 
     onMonth: (YearMonth) -> Unit,
     onDay: (LocalDate) -> Unit,
     scrollable: Boolean = true,
+    today: LocalDate = LocalDate.now(),
+    dayHeight: Dp = 44.dp,
+    dayWidth: Dp? = null,
 ) {
     val weekday = WeekFields.of(locale).firstDayOfWeek
     val offset = (month.atDay(1).dayOfWeek.value - weekday.value + 7) % 7
@@ -157,7 +182,7 @@ internal enum class CalendarPreset(val label: String, private val firstDaysAgo: 
     val monthLabel = DateTimeFormatter.ofPattern("LLLL yyyy", locale).format(month)
         .replaceFirstChar { it.titlecase(locale) }
     val dayLabel = DateTimeFormatter.ofPattern("d MMMM yyyy", locale)
-    val today = LocalDate.now()
+    val targetHeight = if (dayWidth == null) dayHeight else with(LocalDensity.current) { ceil(dayHeight.toPx()).toDp() }
     Column(Modifier.fillMaxWidth().then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
         .padding(horizontal = 6.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -170,44 +195,119 @@ internal enum class CalendarPreset(val label: String, private val firstDaysAgo: 
             if (next.year in years) HubIcon("next", "Следующий месяц", { onMonth(next) })
             else Spacer(Modifier.size(48.dp))
         }
-        Row(Modifier.fillMaxWidth()) {
-            for (index in 0..6) {
-                val label = weekday.plus(index.toLong()).getDisplayName(TextStyle.SHORT, locale)
-                Text(label, Modifier.weight(1f).clearAndSetSemantics {}, textAlign = TextAlign.Center,
-                    fontSize = 12.sp, color = HubPalette.Muted, maxLines = 1)
-            }
-        }
-        for (week in 0 until weeks) {
-            Row(Modifier.fillMaxWidth()) {
-                for (column in 0..6) {
-                    val day = week * 7 + column - offset + 1
-                    if (day !in 1..month.lengthOfMonth()) {
-                        Spacer(Modifier.weight(1f))
-                    } else {
-                        val date = month.atDay(day)
-                        val millis = date.toPickerDate()
-                        val endpoint = millis == start || millis == end
-                        val inRange = start != null && end != null && millis in start..end
-                        val dayColors = when {
-                            endpoint -> HubPalette.Accent to HubPalette.Surface
-                            inRange -> HubPalette.Soft to HubPalette.Ink
-                            date == today -> Color.Transparent to HubPalette.Accent
-                            else -> Color.Transparent to HubPalette.Ink
-                        }
-                        Box(Modifier.weight(1f).heightIn(min = 44.dp)
-                            .clip(CircleShape).clickable(role = Role.Button) { onDay(date) }
-                            .semantics { contentDescription = dayLabel.format(date); selected = endpoint || inRange },
-                            contentAlignment = Alignment.Center) {
-                            val mark = if (date == today && !endpoint) Modifier.border(1.dp, HubPalette.Accent, CircleShape)
-                                else Modifier
-                            Box(Modifier.padding(2.dp).sizeIn(minWidth = 34.dp, minHeight = 34.dp)
-                                .background(dayColors.first, CircleShape).then(mark).padding(horizontal = 2.dp),
-                                contentAlignment = Alignment.Center) {
-                                Text(day.toString(), Modifier.clearAndSetSemantics {}, fontSize = 13.sp,
-                                    textAlign = TextAlign.Center, color = dayColors.second, maxLines = 1)
+        val wholeCellWidth = dayWidth?.let { with(LocalDensity.current) { ceil(it.toPx()).toDp() } }
+        val minimumGridWidth = wholeCellWidth?.times(7)
+        val emphasizedRange = minimumGridWidth != null
+        val days: @Composable (Modifier, Boolean) -> Unit = { modifier, fixedCells ->
+            Column(modifier) {
+                Row(Modifier.fillMaxWidth()) {
+                    for (index in 0..6) {
+                        val label = weekday.plus(index.toLong()).getDisplayName(TextStyle.SHORT, locale)
+                        val cell = if (fixedCells && wholeCellWidth != null) Modifier.width(wholeCellWidth) else Modifier.weight(1f)
+                        Text(label, cell.clearAndSetSemantics {}, textAlign = TextAlign.Center,
+                            fontSize = 12.sp, color = HubPalette.Muted, maxLines = 1)
+                    }
+                }
+                for (week in 0 until weeks) {
+                    Row(Modifier.fillMaxWidth()) {
+                        for (column in 0..6) {
+                            val day = week * 7 + column - offset + 1
+                            val cell = if (fixedCells && wholeCellWidth != null) Modifier.width(wholeCellWidth) else Modifier.weight(1f)
+                            if (day !in 1..month.lengthOfMonth()) {
+                                Spacer(cell)
+                            } else {
+                                val date = month.atDay(day)
+                                val millis = date.toPickerDate()
+                                val isStart = millis == start
+                                val isEnd = millis == end
+                                val endpoint = isStart || isEnd
+                                val isToday = date == today
+                                val inRange = start != null && end != null && start < end && millis in start..end
+                                val dayColors = when {
+                                    endpoint -> HubPalette.Accent to HubPalette.Surface
+                                    emphasizedRange && isToday -> Color.Transparent to HubPalette.Accent
+                                    emphasizedRange -> Color.Transparent to HubPalette.Ink
+                                    inRange -> HubPalette.Soft to HubPalette.Ink
+                                    isToday -> Color.Transparent to HubPalette.Accent
+                                    else -> Color.Transparent to HubPalette.Ink
+                                }
+                                Box(cell.heightIn(min = targetHeight)
+                                    .then(if (!emphasizedRange) Modifier.clip(CircleShape) else Modifier)
+                                    .drawBehind {
+                                        if (emphasizedRange && inRange) {
+                                            val rtl = layoutDirection == LayoutDirection.Rtl
+                                            val trimLeft = if (rtl) isEnd else isStart
+                                            val trimRight = if (rtl) isStart else isEnd
+                                            val left = if (trimLeft) size.width / 2 else 0f
+                                            val right = if (trimRight) size.width / 2 else size.width
+                                            val height = 32.dp.toPx()
+                                            drawRect(HubPalette.Selected, Offset(left, (size.height - height) / 2),
+                                                Size(right - left, height))
+                                        }
+                                    }
+                                    .clickable(role = Role.Button) { onDay(date) }
+                                    .semantics {
+                                        contentDescription = dayLabel.format(date)
+                                        selected = endpoint || inRange
+                                        if (emphasizedRange) {
+                                            val selection = when {
+                                                inRange && isStart -> "Начало диапазона"
+                                                inRange && isEnd -> "Конец диапазона"
+                                                inRange -> "В диапазоне"
+                                                endpoint -> "Выбранная дата"
+                                                else -> null
+                                            }
+                                            val description = listOfNotNull("Сегодня".takeIf { isToday }, selection)
+                                            if (description.isNotEmpty()) stateDescription = description.joinToString(" · ")
+                                        }
+                                    },
+                                    contentAlignment = Alignment.Center) {
+                                    val mark = if (isToday && !endpoint) Modifier.border(1.dp, HubPalette.Accent, CircleShape)
+                                        else Modifier
+                                    Box(Modifier.padding(2.dp).sizeIn(minWidth = 34.dp, minHeight = 34.dp)
+                                        .background(dayColors.first, CircleShape).then(mark).padding(horizontal = 2.dp),
+                                        contentAlignment = Alignment.Center) {
+                                        Text(day.toString(), Modifier.clearAndSetSemantics {}, fontSize = 13.sp,
+                                            textAlign = TextAlign.Center, color = dayColors.second, maxLines = 1)
+                                    }
+                                    if (emphasizedRange && isToday && endpoint) {
+                                        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp).size(4.dp)
+                                            .background(HubPalette.Accent, CircleShape))
+                                    }
+                                }
                             }
                         }
                     }
+                }
+            }
+        }
+        if (minimumGridWidth == null) days(Modifier.fillMaxWidth(), false)
+        else BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val grid = Modifier.fillMaxWidth().testTag("filter-calendar-day-grid")
+                .semantics { contentDescription = "Дни месяца" }
+            if (maxWidth >= minimumGridWidth) days(grid, false)
+            else {
+                val horizontal = rememberScrollState()
+                Box {
+                    Box(grid.horizontalScroll(horizontal)) {
+                        days(Modifier.width(minimumGridWidth), true)
+                    }
+                    val surface = HubPalette.Surface
+                    Spacer(Modifier.matchParentSize().drawBehind {
+                        val fade = minOf(8.dp.toPx(), size.width)
+                        val rtl = layoutDirection == LayoutDirection.Rtl
+                        val hiddenOnLeft = if (rtl) horizontal.canScrollForward else horizontal.canScrollBackward
+                        val hiddenOnRight = if (rtl) horizontal.canScrollBackward else horizontal.canScrollForward
+                        if (hiddenOnLeft) {
+                            drawRect(Brush.horizontalGradient(listOf(surface, Color.Transparent), endX = fade),
+                                size = Size(fade, size.height))
+                        }
+                        if (hiddenOnRight) {
+                            val start = size.width - fade
+                            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, surface), startX = start, endX = size.width),
+                                topLeft = Offset(start, 0f), size = Size(fade, size.height))
+                        }
+                    })
                 }
             }
         }

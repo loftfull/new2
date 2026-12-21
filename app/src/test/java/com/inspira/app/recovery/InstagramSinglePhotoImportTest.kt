@@ -52,6 +52,42 @@ class InstagramSinglePhotoImportTest {
         assertEquals("gfx.om", media.author)
     }
 
+    @Test fun matchingPostPermalinkCanCorrectAReelAliasButNotAConfirmedVideo() = runBlocking {
+        val alias = url.replace("/p/", "/reel/")
+        val id = store.saveUrl(alias)
+        val image = "https://scontent.cdninstagram.com/photo.jpg"
+        val photo = instagramEmbedMedia(embed(image, true), alias + "embed/", alias)!!
+        val temp = java.io.File.createTempFile("alias-photo", ".png", store.mediaRoot)
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        temp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        val sha = hash(temp)
+        temp.renameTo(store.mediaRoot.resolve(sha))
+        val asset = JSONObject().put("id", "downloaded-photo").put("originUrl", image).put("sha256", sha)
+            .put("fileName", "$sha.png").put("mimeType", "image/png").put("width", 8).put("height", 8)
+        val page = "<meta property=\"og:url\" content=\"$url\">".toByteArray()
+        // Earlier versions stored a video hint when the shared route was /reel/ and only a poster was present.
+        store.edit(id) { record -> record.put("state", "PARTIAL").put("webPublication", JSONObject()
+            .put("requestedUrl", alias).put("instagramKind", "VIDEO").put("instagramExpectedAssets", 1)) }
+        applyImportedPage(store, store.find(id)!!, page, "text/html", alias, getInstagramEmbed = { photo }) { _, role ->
+            asset.put("role", role)
+        }
+        val saved = store.find(id)!!
+        assertEquals("READY", saved.state)
+        assertEquals("Фото", saved.format)
+        assertFalse(saved.expectsInstagramVideo())
+        assertFalse(saved.isReel())
+        assertEquals(id, store.saveUrl(url))
+
+        store.edit(id) { record -> record.getJSONObject("webPublication").put("instagramKind", "VIDEO")
+            .put("instagramVideoVerified", true) }
+        applyImportedPage(store, store.find(id)!!, page, "text/html", alias, getInstagramEmbed = { photo }) { _, _ ->
+            error("A photo must not replace a confirmed video")
+        }
+        assertEquals("PARTIAL", store.find(id)?.state)
+        assertTrue(store.find(id)!!.expectsInstagramVideo())
+    }
+
     @Test fun failedSingleImageCdnUsesSameVerifiedPostCaptionedEmbedAndBecomesReady() = runBlocking {
         val first = "https://scontent.cdninstagram.com/photo.jpg"
         val fallback = "https://scontent-ord5-2.cdninstagram.com/photo.jpg"

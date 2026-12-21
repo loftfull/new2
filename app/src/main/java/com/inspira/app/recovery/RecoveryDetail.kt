@@ -32,15 +32,16 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,13 +81,21 @@ internal fun displayText(raw: String): String =
     fromCollection: Boolean = false,
     initialFullscreenPosition: Long? = null,
     onExitInitialFullscreen: (() -> Unit)? = null,
-    initialFullscreenPlaying: Boolean? = null,
+    initialFullscreenPlayback: VideoPlayback? = null,
     onReturnFullscreenPlayback: ((LibraryEntry, JSONObject, VideoPlayback) -> Unit)? = null,
     onAnalyze: ((String) -> Unit)? = null,
     initialMediaAttachment: String? = null,
     onOpenReference: ((String) -> Unit)? = null,
+    onOpenReferenceAttachment: ((String, String) -> Unit)? = null,
+    onOpenReferenceTime: ((String, String, Long) -> Unit)? = null,
     referenceLibrary: List<LibraryEntry> = entries,
     foreground: Boolean = true,
+    playbackAllowed: Boolean = foreground,
+    relatedIndex: RelatedMaterials? = null,
+    topicDisplayLabels: Map<String, String> = emptyMap(),
+    fullscreenSnackbar: SnackbarHostState? = null,
+    onFullscreenWindow: ((Boolean) -> Unit)? = null,
+    collectionVideoSequence: Boolean = false,
 ) {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     val pager=rememberPagerState(initialPage=entries.indexOfFirst{it.id==initialId}.coerceAtLeast(0),pageCount={entries.size})
@@ -105,12 +114,54 @@ internal fun displayText(raw: String): String =
         (requested ?: entry?.content?.firstOrNull { store.usableVideoFile(it) != null })?.text("id")
     }) }
     var menu by remember{mutableStateOf(false)};var confirmDelete by remember{mutableStateOf(false)};var versionEntry by remember{mutableStateOf<LibraryEntry?>(null)};var warning by remember{mutableStateOf<String?>(null)}
+    var importSuggestionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var importDiagnosticId by rememberSaveable { mutableStateOf<String?>(null) }
     var linkedUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    val suggestedEntry = entries.firstOrNull { it.id == importSuggestionId }
+    val suggestion = suggestedEntry?.backgroundAiSuggestion
+    if (suggestedEntry != null && suggestion != null) {
+        val collections by store.collections.collectAsState()
+        var selectedCollections by rememberSaveable(importSuggestionId) { mutableStateOf(emptyList<String>()) }
+        var selectedTags by rememberSaveable(importSuggestionId) { mutableStateOf(emptyList<String>()) }
+        AlertDialog(onDismissRequest = { importSuggestionId = null }, title = { Text("Предложение AI") },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    suggestion.title?.let { Text(it, style = HubType.CardTitle) }
+                    suggestion.topic?.let { Text("Тема · $it", style = HubType.Body) }
+                    if (suggestion.tags.isNotEmpty()) {
+                        Text("Какие теги добавить", style = HubType.Body)
+                        suggestion.tags.distinctBy(::tagKey).filter(::isImportSemanticTag).forEach { tag ->
+                            HubSelectionRow(tag, tag in selectedTags, multiple = true, onClick = {
+                                selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
+                            })
+                        }
+                    }
+                    collections.filter { it.settings.rule == null && it.id in suggestion.collections }.forEach { item ->
+                        CollectionCheck(item.name, item.id in selectedCollections) { checked ->
+                            selectedCollections = if (checked) selectedCollections + item.id else selectedCollections - item.id
+                        }
+                    }
+                    Text("Заданные вручную название, тема и теги сохранятся.", style = HubType.Metadata, color = HubPalette.Muted)
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                importSuggestionId = null
+                val selected = selectedCollections.toSet()
+                val confirmed = selectedTags.toList()
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { store.acceptBackgroundAi(suggestedEntry.id, suggestion, selected, confirmed) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { warning = "Не удалось применить предложение AI" }
+                }
+            }) { Text("Применить") } },
+            dismissButton = { TextButton(onClick = { importSuggestionId = null }) { Text("Закрыть") } },
+        )
+    }
     var playbackStart by rememberSaveable { mutableLongStateOf(initialFullscreenPosition ?: 0) }
     val playbackPositions = rememberSaveable { mutableMapOf<String, Long>() }
-    val resumedPlayback = rememberSaveable { hashMapOf<String, Boolean>() }
-    var playbackStartPlaying by rememberSaveable { mutableStateOf(initialFullscreenPlaying) }
-    var tools by remember { mutableStateOf<MediaTarget?>(null) }
+    val resumedPlayback = rememberVideoPlaybackHistory()
+    var playbackStartState by rememberSaveable { mutableStateOf(initialFullscreenPlayback) }
     var editImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var framingImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var framingRatio by rememberSaveable { mutableFloatStateOf(4f / 5f) }
@@ -127,14 +178,18 @@ internal fun displayText(raw: String): String =
     var aiJob by remember { mutableStateOf<Job?>(null) }
     var comparePhotoResult by rememberSaveable { mutableStateOf(false) }
     var operation by remember { mutableStateOf<String?>(null) }
-    var created by remember { mutableStateOf<MediaTarget?>(null) }
+    var frameRequest by remember(store) { mutableStateOf<VideoFrameRequest?>(null) }
+    var noteFor by rememberSaveable { mutableStateOf<String?>(null) }
     var tagsFor by rememberSaveable { mutableStateOf<String?>(null) }
     var topicFor by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceActions by rememberSaveable { mutableStateOf<String?>(null) }
+    var sourceAuthor by rememberSaveable { mutableStateOf<String?>(null) }
     var removal by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var collectEntry by rememberSaveable { mutableStateOf<String?>(null) }
     var aiImage by rememberSaveable { mutableStateOf<MediaTarget?>(null) }
     var freshScan by rememberSaveable { mutableStateOf<Pair<MediaOcrResult, ImageEdit>?>(null) }
+    var freshScanSha by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOcrRevision by rememberSaveable { mutableStateOf<String?>(null) }
     val partSaver = remember(store) {
         listSaver<Pair<String, PostPart>?, String>(
             save = { selection -> selection?.let { listOf(it.first, serializePostPart(it.second)) }.orEmpty() },
@@ -147,8 +202,28 @@ internal fun displayText(raw: String): String =
     val editorState = rememberSaveableStateHolder()
     val snackbar = remember { SnackbarHostState() }
     val mediaEntries = remember(entries, mediaScope) { (entries + mediaScope).distinctBy { it.id } }
+    val modalOpen = menu || confirmDelete || warning != null || importSuggestionId != null || linkedUrl != null ||
+        noteFor != null || tagsFor != null || topicFor != null || sourceActions != null || removal != null ||
+        editImage != null || scanImage != null || framingImage != null || scanResult != null || photoHistory != null ||
+        editText != null || removeText != null || proofreadText != null || collectPhotos != null ||
+        collectEntry != null || pendingPart != null || frameRequest != null || versionEntry != null
     fun notify(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
+    }
+    fun notifySavedCopy(target: MediaTarget, frame: Boolean) {
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(
+                if (frame) "Кадр сохранён в материале" else "Копия сохранена в материале",
+                actionLabel = "Открыть копию", duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                mediaAttachment = target.attachmentId
+                playbackStart = 0
+                playbackStartState = null
+                showMedia = target.entryId
+            }
+        }
     }
     val collections by store.collections.collectAsState()
     fun dismissPart() {
@@ -156,19 +231,21 @@ internal fun displayText(raw: String): String =
         pendingPart = null
         chooseCollection = false
         comparePhotoResult = false
+        pendingOcrRevision = null
     }
-    fun selectPart(entryId: String, part: PostPart, collectionOnly: Boolean = false) {
+    fun selectPart(entryId: String, part: PostPart, collectionOnly: Boolean = false, ocrRevision: String? = null) {
         dismissPart()
         pendingPart = entryId to part
         chooseCollection = collectionOnly
+        pendingOcrRevision = ocrRevision
     }
     fun openSourceUrl(url: String) {
-        val uri = Uri.parse(url)
-        if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) {
+        val address = sourceOpeningUrl(url)
+        if (address == null) {
             warning = "Ссылка на источник недоступна"
             return
         }
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))) }
             .onFailure { warning = "Не удалось открыть источник" }
     }
     fun shareSourceUrl(url: String) {
@@ -227,14 +304,9 @@ internal fun displayText(raw: String): String =
             }
         }
     }
-    fun openTools(entry: LibraryEntry, asset: JSONObject) {
-        showMedia = null
-        tools = MediaTarget(entry.id, asset.text("id"))
-    }
     fun openImage(entry: LibraryEntry, asset: JSONObject, scan: Boolean) {
         returnToPhoto = if (showMedia == entry.id) MediaTarget(entry.id, asset.text("id")) else null
         showMedia = null
-        tools = null
         val target = MediaTarget(entry.id, asset.text("id"))
         if (scan) scanImage = target else editImage = target
     }
@@ -244,7 +316,7 @@ internal fun displayText(raw: String): String =
         if (reopenFullscreen) returnToPhoto?.let { target ->
             mediaAttachment = target.attachmentId
             playbackStart = 0
-            playbackStartPlaying = null
+            playbackStartState = null
             showMedia = target.entryId
         }
         returnToPhoto = null
@@ -254,13 +326,22 @@ internal fun displayText(raw: String): String =
         scanResult?.let { editorState.removeState("ocr:${it.entryId}:${it.attachmentId}") }
         scanResult = null
         freshScan = null
+        freshScanSha = null
         returnToPhoto?.let { target ->
             mediaAttachment = target.attachmentId
             playbackStart = 0
-            playbackStartPlaying = null
+            playbackStartState = null
             showMedia = target.entryId
         }
         returnToPhoto = null
+    }
+    fun savePartInNotes(id: String, part: PostPart) {
+        perform("Сохранение в заметках", work = { store.savePartToNotes(id, part) }, done = {
+            dismissPart()
+            if (part is PostPart.Media && part.prepared != null) closeImageEditor()
+            if (part is PostPart.Text && part.source != null) returnFromScan()
+            notify("Сохранено в заметках")
+        })
     }
     val partDocumentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val part = pendingPart?.second.takeIf { launchingDocument }
@@ -276,16 +357,7 @@ internal fun displayText(raw: String): String =
         }
     }
     fun capture(entry: LibraryEntry, asset: JSONObject, ms: Long) {
-        var result: JSONObject? = null
-        perform("Сохранение кадра", work = {
-            val file = checkNotNull(store.localFile(asset)) { "Видео недоступно" }
-            val bitmap = extractVideoFrame(file, ms)
-            try { result = storeDerivedImage(store, entry.id, asset, bitmap, timeMs = ms) }
-            finally { bitmap.recycle() }
-        }, done = {
-            showMedia = null
-            created = result?.let { MediaTarget(entry.id, it.text("id")) }
-        })
+        if (operation == null) frameRequest = videoFrameRequest(entry, asset, ms)
     }
     fun confirmMediaRemoval(entry: LibraryEntry, asset: JSONObject) {
         removal = MediaTarget(entry.id, asset.text("id"))
@@ -301,36 +373,37 @@ internal fun displayText(raw: String): String =
         return generateSequence(index + direction) { it + direction }.takeWhile { it in candidates.indices }
             .map(candidates::get).firstOrNull { candidate -> mediaAvailability.getOrPut(candidate.id) {
                 galleryAssets(candidate, null).any {
-                    if (it.text("mimeType").startsWith("video/")) store.usableVideoFile(it) != null
-                    else store.localFile(it) != null && (!candidate.isReel() || it.text("role") !in setOf("POSTER", "COVER"))
+                    if (collectionVideoSequence) store.usableVideoFile(it) != null
+                    else store.playableLocalMedia(it) != null &&
+                        (!candidate.isReel() || it.text("role") !in setOf("POSTER", "COVER"))
                 }
             } }
     }
     fun switchFullMedia(next: LibraryEntry) {
-        mediaAttachment = null
+        mediaAttachment = if (collectionVideoSequence) {
+            galleryAssets(next, null).firstOrNull { store.usableVideoFile(it) != null }?.text("id")
+        } else null
         playbackStart = 0
-        playbackStartPlaying = null
+        playbackStartState = null
         showMedia = next.id
         entries.indexOfFirst { it.id == next.id }.takeIf { it >= 0 }?.let { pager.requestScrollToPage(it) }
     }
     val current=entries[pager.currentPage.coerceIn(entries.indices)]
     Column(Modifier.fillMaxSize().background(HubPalette.Background)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            HubIcon("back","Назад",onBack)
-            val goBack = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1, animationSpec = tween(SelectionMotionMs)) }; true }
-            val goNext = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(SelectionMotionMs)) }; true }
-            Text("Материал", Modifier.weight(1f).semantics {
+        val materialPage = pager.currentPage
+        val goBack = { scope.launch { pager.animateScrollToPage((materialPage - 1).coerceAtLeast(0),
+            animationSpec = tween(SelectionMotionMs)) }; true }
+        val goNext = { scope.launch { pager.animateScrollToPage((materialPage + 1).coerceAtMost(entries.lastIndex),
+            animationSpec = tween(SelectionMotionMs)) }; true }
+        HubPageHeader("Материал", Modifier.padding(horizontal = HubDimensions.ItemGap), back = onBack,
+            titleSemantics = Modifier.semantics {
                 this[SemanticsActions.CustomActions] = buildList {
-                    if (pager.currentPage > 0) add(CustomAccessibilityAction("Предыдущий материал", goBack))
-                    if (pager.currentPage < entries.lastIndex) add(CustomAccessibilityAction("Следующий материал", goNext))
-
+                    if (materialPage > 0) add(CustomAccessibilityAction("Предыдущий материал", goBack))
+                    if (materialPage < entries.lastIndex) add(CustomAccessibilityAction("Следующий материал", goNext))
                 }
-            }, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (entries.size > 1) {
-                if (LocalDensity.current.fontScale < 1.5f) {
-                    Text("${pager.currentPage + 1}/${entries.size}", fontSize = 12.sp, color = HubPalette.Muted)
-                }
+            }) {
+            if (entries.size > 1 && LocalDensity.current.fontScale < 1.5f) {
+                Text("${materialPage + 1}/${entries.size}", style = HubType.Metadata, color = HubPalette.Muted)
             }
             val hasPhotos = current.collectionPhotos.any { store.localFile(it) != null }
             val memberships = produceState(emptySet<String>(), current, collections) {
@@ -344,7 +417,8 @@ internal fun displayText(raw: String): String =
                 accessibilityState = if (memberships.isEmpty()) "Без коллекции" else "В коллекциях: ${memberships.size}")
             HubIcon("more","Действия с материалом",{menu=true})
         }
-        Box(Modifier.weight(1f)) {
+        BoxWithConstraints(Modifier.weight(1f)) {
+        val playerViewportHeight = (maxHeight - 8.dp).coerceAtLeast(1.dp)
         HorizontalPager(pager, modifier = Modifier.fillMaxSize().testTag("detail-material-pages"),
             beyondViewportPageCount = 1,
             flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = tween(SelectionMotionMs), snapPositionalThreshold = .18f),
@@ -373,7 +447,7 @@ internal fun displayText(raw: String): String =
             }
             val visuals = e.visualAttachments
             val originalIds = e.content.map { it.text("id") }.toSet()
-            val video = if (e.isReel()) e.localReelVideo(store)
+            val video = if (instagram) e.localInstagramVideo(store)
                 else visuals.firstOrNull { store.usableVideoFile(it) != null }
             val socialMedia = supportsExternalMedia(e.url)
             val originalPhoto = visuals.firstOrNull {
@@ -389,18 +463,37 @@ internal fun displayText(raw: String): String =
                 socialMedia && video == null -> originalPhoto ?: e.cover
                 else -> e.localCover(store)
             }
-            val inlineVideo = blocks.any { it.text("kind") == "VIDEO" && it.text("attachmentId") == video?.text("id") }
+            val article = e.format == "Статья"
+            val inlineVideo = article && video != null && blocks.any {
+                it.text("kind") in setOf("VIDEO", "EMBED") && it.text("attachmentId") == video.text("id")
+            }
             val heroVideo = video.takeUnless { inlineVideo || firstIsPhoto }
-            val onlineVideo = youtubeVideoId(e.url) != null || e.expectsInstagramVideo()
+            val onlineVideo = youtubeVideoId(e.url) != null || e.expectsInstagramVideo() || isDirectVideoUrl(e.url)
             val offlineMedia = socialMedia && (video != null || !onlineVideo && originalPhoto != null)
             val videoHidden = e.attachments.any { it.text("mimeType").startsWith("video/") && e.hidesMedia(it) }
             val sourcePlayback = onlineVideo && video == null && !videoHidden
             val isLoadingMedia = e.state in setOf("QUEUED", "PROCESSING")
+            val youtubeSourcePlayback = e.isOfficialYouTubePlayback()
+            val importIssue = remember(e.error, offlineMedia, youtubeSourcePlayback) {
+                importIssuePresentation(e.error.takeUnless { offlineMedia && youtubeSourcePlayback }.orEmpty())
+            }
+            val originals by key(e, store) {
+                produceState<ProjectOriginals?>(null) {
+                    value = withContext(Dispatchers.IO) { e.projectOriginals(store) }
+                }
+            }
+            val originalsMissing = originals?.reason
+            val missingVideo = sourcePlayback && (e.error.isNotBlank() || e.state in setOf("FAILED", "ERROR", "CANCELLED"))
+            val missingContent = e.catalogProjectReason() != null
+            val needsRecovery = originalsMissing != null ||
+                (e.url.isNotBlank() && e.state in setOf("FAILED", "ERROR", "PARTIAL", "CANCELLED") &&
+                    !videoHidden && !youtubeSourcePlayback && (missingContent || missingVideo))
+            val restoredLocally = originals?.let { it.reason == null } == true && e.state in setOf("FAILED", "ERROR", "PARTIAL", "CANCELLED")
             fun openSource(url: String = e.url) = openSourceUrl(url)
             fun openMedia(id: String?, playback: VideoPlayback? = null) {
                 mediaAttachment = id
                 playbackStart = playback?.positionMs ?: 0
-                playbackStartPlaying = playback?.playing
+                playbackStartState = playback
                 showMedia = e.id
             }
             fun frameImage(asset: JSONObject, ratio: Float) {
@@ -418,34 +511,57 @@ internal fun displayText(raw: String): String =
                 ), fit = true, target = 1200, framing = e.imageFraming(asset),
                     catalogCover = catalogCoverKey(e, asset).takeIf { isCover }, coverShape = RectangleShape)
             }
-            val article = e.format == "Статья"
+            @Composable
+            fun ImportAiDetails() {
+                importAiResultLabel(e)?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
+                if (e.importAiApproval != null) TextButton(onClick = {
+                    scope.launch { withContext(Dispatchers.IO) { store.cancelMaterialImportAi(context, e.id) } }
+                }) { Text("Отменить AI-анализ") }
+                if (e.backgroundAiSuggestion != null) TextButton(onClick = { importSuggestionId = e.id }) {
+                    Text("Посмотреть предложение AI")
+                }
+            }
             @Composable
             fun Header() {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(e.readerTitle, fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
-                    val format = if (onlineVideo && video == null && !article && !videoHidden) "Видео в источнике" else e.format
+                    val title = catalogTitle(e)
+                    if (title.isNotBlank()) Text(title, Modifier.semantics { heading() }, style = HubType.ReaderTitle)
+                    if (!needsRecovery) ImportAiDetails()
+                    val format = e.filterFormat()
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SourceIcon(e.catalogSourceKey(), Modifier.size(16.dp), originUrl = e.url.takeIf(String::isNotBlank),
                             accessibilityLabel = e.sourceLabel())
                         Text(listOfNotNull(format, e.topic.takeUnless { it == "Без темы" }, e.topicSection).joinToString(" · "),
-                            fontSize = 12.sp, lineHeight = 16.sp, color = HubPalette.Muted)
+                            style = HubType.Metadata, color = HubPalette.Muted)
                     }
-                    if ((article && !instagram) || e.source == "X") {
-                        val byline = listOf(e.web?.text("author").orEmpty(), e.web?.text("publishedAt").orEmpty()
-                            .substringBefore('T')).filter(String::isNotBlank).joinToString(" · ")
-                        if (byline.isNotBlank()) Text(byline, fontSize = 12.sp, lineHeight = 16.sp, color = HubPalette.Muted)
+                    if (article || instagram || e.source in setOf("X", "VK", "MAX")) {
+                        val author = e.web?.text("author").orEmpty()
+                            .ifBlank { e.json.optJSONObject("publication")?.text("author").orEmpty() }
+                            .ifBlank { e.json.optJSONObject("recoveryPreviewMetadata")?.text("author").orEmpty() }
+                            .ifBlank {
+                                if (instagram) splitInstagramHeading(
+                                    e.json.text("recoverySourceHeading").ifBlank { e.title }
+                                ).let { (name, caption) -> if (caption != null) name else "" } else ""
+                            }
+                        val byline = listOf(author.takeUnless { sameReaderText(it, catalogTitle(e)) }.orEmpty(),
+                            e.web?.text("publishedAt").orEmpty().substringBefore('T'))
+                            .filter(String::isNotBlank).joinToString(" · ")
+                        if (byline.isNotBlank()) Text(byline, style = HubType.Metadata, color = HubPalette.Muted)
                     }
                 }
             }
             @Composable
             fun DetailActions() {
                 val actions = buildList<Triple<String, String, () -> Unit>> {
-                    add(Triple("edit", "Заметка") { onEdit(e.id) })
+                    add(Triple("edit", "Заметка") { noteFor = e.id })
                     add(Triple("folder", "Коллекция") {
                         if (e.textPart == null && e.collectionPhotos.isEmpty()) onCollection(e.id) else collectEntry = e.id
                     })
                     val url = e.url.ifBlank { e.json.optJSONObject("recoveryPartOrigin")?.text("url").orEmpty() }
-                    if (url.isNotBlank()) add(Triple("link", "Источник") { sourceActions = url })
+                    if (url.isNotBlank()) add(Triple("link", if (maxMessagePath(url) != null) "Открыть в MAX" else "Источник") {
+                        sourceAuthor = e.authorProfileUrl(url)
+                        sourceActions = url
+                    })
                     add(Triple("tag", "Теги") { tagsFor = e.id })
                     add(Triple("home", "Тема") { topicFor = e.id })
                 }
@@ -470,10 +586,9 @@ internal fun displayText(raw: String): String =
                 val candidates = if (article) listOfNotNull(cover)
                 else galleryAssets(e, requested ?: galleryStart?.text("id") ?: heroVideo?.text("id"))
                     .ifEmpty { listOfNotNull(heroVideo ?: cover) }
-                candidates.filter {
-                    if (it.text("mimeType").startsWith("video/")) store.usableVideoFile(it) != null
-                    else store.localFile(it) != null
-                }
+                val playable = candidates.filter { store.playableLocalMedia(it) != null }
+                if (!article && requested == null && heroVideo != null && playable.none { it.text("id") == heroVideo.text("id") }) listOf(heroVideo) + playable
+                else playable
             }
             val inlineCoverIndex = if (article) blocks.indexOfFirst { block ->
                 block.text("kind") == "IMAGE" && e.visualAttachments.any {
@@ -482,6 +597,8 @@ internal fun displayText(raw: String): String =
                 }
             } else -1
             val hasInlineImage = inlineCoverIndex >= 0
+            val singleHeroVideo = !article && !sourcePlayback && heroAssets.singleOrNull()?.text("mimeType")
+                ?.startsWith("video/") == true
             @Composable
             fun Hero() {
                 if (!sourcePlayback && heroAssets.isNotEmpty()) {
@@ -489,20 +606,20 @@ internal fun displayText(raw: String): String =
                         playerEligible = foreground && pager.settledPage == page && showMedia == null,
                         playbackPositions = playbackPositions,
                         resumedPlayback = resumedPlayback,
-                        onPlaybackEnd = { asset, playback -> resumedPlayback[videoPlaybackKey(e.id, asset)] = playback.playing },
+                        onPlaybackEnd = { asset, playback -> resumedPlayback.storePlayback(videoPlaybackKey(e.id, asset), playback) },
                         onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
-                        active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
-                            tools == null && editImage == null && framingImage == null && scanImage == null && operation == null && created == null,
+                        active = playbackAllowed && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
+                            !modalOpen && operation == null,
                         playingId = playingId, onPlay = { playingId = it },
                         maxHeight = if (article) 240 else 720,
                         onFull = { asset, position -> openMedia(asset.text("id"), position) },
-                        onTools = { asset -> openTools(e, asset) },
                         onEdit = { asset -> openImage(e, asset, scan = false) },
                         onScan = { asset -> openImage(e, asset, scan = true) },
                         onFrame = { asset, position -> capture(e, asset, position) },
                         onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
                         onRemove = { confirmMediaRemoval(e, it) }, initialAssetId = requested, onFrameImage = ::frameImage,
-                        animateCatalogCover = pager.settledPage == page)
+                        animateCatalogCover = pager.settledPage == page, viewportHeight = playerViewportHeight,
+                        fullWidthVideo = singleHeroVideo)
                     return
                 }
                 val corners = RoundedCornerShape(12.dp)
@@ -517,12 +634,12 @@ internal fun displayText(raw: String): String =
                     Box(
                         Modifier.fillMaxWidth().height(height).clip(corners)
                             .background(mediaBackdrop.brush())
-                            .combinedClickable(onClickLabel = if (sourcePlayback) "Источник видео" else "Открыть медиа",
+                            .combinedClickable(onClickLabel = if (sourcePlayback) "Смотреть в источнике" else "Открыть медиа",
                                 onLongClickLabel = "Настроить ракурс изображения",
                                 onLongClick = if (cover != null && file != null && cover.text("mimeType").startsWith("image/"))
                                     ({ frameImage(cover, maxWidth.value / height.value) }) else null,
                                 onClick = {
-                                    if (sourcePlayback) sourceActions = e.url
+                                    if (sourcePlayback) openSource()
                                     else openMedia(heroVideo?.text("id") ?: cover?.text("id"))
                                 }),
                         contentAlignment = Alignment.Center,
@@ -539,11 +656,16 @@ internal fun displayText(raw: String): String =
                     ReelsBackgroundMenu(background, selectBackground)
                 }
             }
+            val references = e.aiCenterReferences()
+            val related = remember(relatedIndex, e, onOpenReference != null) {
+                if (onOpenReference == null) emptyList() else relatedIndex?.forEntry(e).orEmpty()
+            }
             val readerScroll = rememberLazyListState()
             var acceptedJump by rememberSaveable(e.id, requested) { mutableStateOf(false) }
             if (requestedBlock >= 0 && !acceptedJump) LaunchedEffect(readerScroll, requestedBlock) {
-                val total = snapshotFlow { readerScroll.layoutInfo.totalItemsCount }.first { it > blocks.size }
-                readerScroll.scrollToItem(total - blocks.size - 1 + requestedBlock)
+                val trailingSections = if (references.isEmpty()) 2 else 3
+                val total = snapshotFlow { readerScroll.layoutInfo.totalItemsCount }.first { it > blocks.size + trailingSections }
+                readerScroll.scrollToItem(total - blocks.size - trailingSections + requestedBlock)
                 acceptedJump = true
             }
             val derived = e.visualAttachments.filter { store.localFile(it) != null && it.text("role") in setOf("FRAME", "EDITED") }
@@ -553,7 +675,40 @@ internal fun displayText(raw: String): String =
                 contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!article && (heroAssets.isNotEmpty() || file != null || heroVideo != null)) item { Hero() }
+                if (needsRecovery) item(key = "import-recovery-${e.id}") {
+                    val linkOnly = instagram && unsupportedInstagramLink(e.url)
+                    Column(Modifier.fillMaxWidth().testTag("material-import-recovery")) {
+                        val title = when {
+                            originals?.missingVideo == true -> "Видео не загружено"
+                            e.state == "CANCELLED" -> "Загрузка отменена"
+                            originalsMissing != null && originals?.available == 0 -> "Оригиналы не загружены"
+                            originalsMissing != null -> "Медиа загружены частично"
+                            missingVideo && !missingContent -> "Видео не загружено"
+                            else -> "Не удалось загрузить материал"
+                        }
+                        Text(title,
+                            style = HubType.CardTitle, modifier = Modifier.semantics { heading() })
+                        val summary = (originalsMissing ?: importIssue?.summary)?.takeUnless { it == title }
+                        Text(summary ?: "Ссылка сохранена", style = HubType.Body, color = HubPalette.Muted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!linkOnly) TextButton(onClick = { onRetry(e.id) }) { Text("Повторить загрузку") }
+                            TextButton(onClick = { openSource() }) {
+                                Text(if (e.source in setOf("Internet", "Файлы")) "Открыть оригинал" else "Открыть в ${e.source}")
+                            }
+                            if (onAttach != null) TextButton(onClick = { onAttach(e.id) }) { Text("Прикрепить файл") }
+                        }
+                    }
+                }
+                if (!article && (heroAssets.isNotEmpty() || file != null || heroVideo != null)) item {
+                    if (singleHeroVideo) Box(Modifier.layout { measurable, constraints ->
+                        val inset = 16.dp.roundToPx()
+                        val child = measurable.measure(constraints.copy(
+                            minWidth = constraints.minWidth + inset * 2,
+                            maxWidth = constraints.maxWidth + inset * 2,
+                        ))
+                        layout(child.width - inset * 2, child.height) { child.placeRelative(-inset, 0) }
+                    }) { Hero() } else Hero()
+                }
                 item { Header() }
                 if (article && file != null && !hasInlineImage) item { Hero() }
                 if (derived.isNotEmpty()) item(key = "derived-${e.id}") {
@@ -566,53 +721,101 @@ internal fun displayText(raw: String): String =
                         }
                     }
                 }
-                if (e.url.isNotBlank() && (e.state == "CANCELLED" || !videoHidden &&
-                        (e.state in setOf("PARTIAL", "FAILED", "ERROR") ||
-                            (!isLoadingMedia && onlineVideo && video == null && (e.isReel() || file == null))))) {
+                val instagramPartialMessage = e.url.isNotBlank() && !videoHidden &&
+                    e.source == "Instagram" && e.state == "PARTIAL" && e.error.isNotBlank()
+                val socialProblem = e.source in setOf("VK", "MAX") && e.error.isNotBlank() &&
+                    e.state in setOf("PARTIAL", "FAILED", "ERROR")
+                val showImportStatus = e.url.isNotBlank() && (e.state == "CANCELLED" || !videoHidden &&
+                    (e.state in setOf("PARTIAL", "FAILED", "ERROR") ||
+                        (!isLoadingMedia && onlineVideo && video == null && (e.isReel() || file == null))))
+                if (restoredLocally && !needsRecovery) item {
+                    Text("Медиа доступны офлайн", style = HubType.Metadata, color = HubPalette.Muted)
+                }
+                if (showImportStatus && !needsRecovery && !restoredLocally) {
                     item {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(when {
+                        val linkOnly = instagramPartialMessage && unsupportedInstagramLink(e.url)
+                        val status = when {
                                 e.state == "CANCELLED" -> "Загрузка отменена"
-                                e.source == "Instagram" && e.state == "PARTIAL" && e.error.isNotBlank() -> e.error
+                                !isLoadingMedia && importIssue != null -> importIssue.summary
                                 offlineMedia && e.format != "Карусель" -> "Медиа доступны офлайн"
                                 onlineVideo && video == null -> "Видео не загружено"
                                 e.format == "Ссылка" && e.web == null && file == null -> "Только ссылка"
                                 else -> "Сохранено частично"
-                            },
-                                Modifier.weight(1f), fontSize = 12.sp, color = HubPalette.Muted)
-                            TextButton(onClick = { onRetry(e.id) }, enabled = !isLoadingMedia) {
-                                Text(if (e.isReel() && video == null) "Загрузить видео" else "Повторить")
+                        }
+                        if (socialProblem || instagramPartialMessage && !sourcePlayback) {
+                            Column {
+                                Text(status, fontSize = 13.sp, lineHeight = 19.sp, color = HubPalette.Muted)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!linkOnly) TextButton(onClick = { onRetry(e.id) }) {
+                                        Text(if (socialProblem) "Повторить загрузку" else "Повторить")
+                                    }
+                                    TextButton(onClick = { openSource() }) { Text("Открыть в ${e.source}") }
+                                    if (onAttach != null) {
+                                        TextButton(onClick = { onAttach(e.id) }) { Text("Прикрепить файл") }
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(status, Modifier.weight(1f), fontSize = 12.sp, color = HubPalette.Muted)
+                                TextButton(onClick = { onRetry(e.id) }, enabled = !isLoadingMedia) {
+                                    Text(if (e.isReel() && video == null) "Загрузить видео" else "Повторить")
+                                }
                             }
                         }
-
                     }
                 }
                 if (isLoadingMedia) item {
-                    Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(if (e.state == "QUEUED") "Ссылка сохранена · загрузка в очереди" else "Загружаются текст и медиа",
-                            fontSize = 13.sp, color = HubPalette.Accent)
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    HubLoadingState(if (e.state == "QUEUED") "Ссылка сохранена · загрузка в очереди" else "Получаем содержимое")
+                }
+                if (!isLoadingMedia && importIssue != null) {
+                    if (!needsRecovery && !restoredLocally && !showImportStatus && (!onlineVideo || importIssue.kind != ImportIssueKind.Notice)) {
+                        item { Text(importIssue.summary, fontSize = 13.sp, color = HubPalette.Muted, lineHeight = 19.sp) }
+                    }
+                    if (importIssue.kind != ImportIssueKind.Notice || importIssue.summary != importIssue.diagnostic.trim()) {
+                        item {
+                            TextButton(onClick = { importDiagnosticId = e.id }) { Text("Технические сведения") }
+                        }
                     }
                 }
-                val importError = if (offlineMedia) e.error
-                    .removePrefix("YouTube воспроизводит ролик в источнике.")
-                    .replace(" Оригинальные медиа откройте в источнике.", "") else e.error
-                if(importError.isNotBlank() && !onlineVideo)item {Text(importError,fontSize=13.sp,color=HubPalette.Muted,lineHeight=19.sp)}
-                val documents=e.attachments.filter{!it.text("mimeType").startsWith("image/")&&!it.text("mimeType").startsWith("video/")}
-                if(documents.isNotEmpty())items(documents,key={"file-${it.text("id")}"}){file->Column {
-                    Text(file.text("displayName").ifBlank { file.text("fileName") },fontSize=13.sp,maxLines=2)
-                    Row {HubIcon("link", "Открыть файл", {runCatching {
-                        val local=store.localFile(file)?:error("Файл недоступен");val uri=FileProvider.getUriForFile(context,context.packageName+".files",local)
-                        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,file.text("mimeType")).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                    }.onFailure{warning="Для просмотра нужен подходящий просмотрщик. Файл можно сохранить или отправить."}})
-                        HubIcon("download", "Сохранить файл", { onSave(file) })
-                        HubIcon("share", "Отправить файл", { onSend(file) })
+                if (needsRecovery) item { Column { ImportAiDetails() } }
+                val documents = e.attachments.filter {
+                    !e.hidesMedia(it) && it.text("role") != "ICON" &&
+                        !it.text("mimeType").startsWith("image/") && !it.text("mimeType").startsWith("video/")
+                }
+                items(documents, key = { "file-${it.text("id")}" }) { attachment ->
+                    val name = attachment.text("displayName").ifBlank { attachment.text("fileName") }.ifBlank { "Файл" }
+                    val local = store.playableLocalMedia(attachment)
+                    if (local == null) HubScreenState("document", name, detail = "Файл недоступен на устройстве")
+                    else Surface(color = HubPalette.Surface, shape = RoundedCornerShape(HubDimensions.CardRadius)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = HubDimensions.ItemGap, vertical = 4.dp)) {
+                            Text(name, Modifier.padding(horizontal = 4.dp), style = HubType.CardTitle)
+                            FlowRow {
+                                HubIcon("link", "Открыть файл", {
+                                    runCatching {
+                                        val uri = FileProvider.getUriForFile(context, context.packageName + ".files", local)
+                                        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, attachment.text("mimeType"))
+                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                    }.onFailure { warning = "Для просмотра нужен подходящий просмотрщик. Файл можно сохранить или отправить." }
+                                })
+                                HubIcon("download", "Сохранить файл", { onSave(attachment) })
+                                HubIcon("share", "Поделиться файлом", { onSend(attachment) })
+                            }
+                        }
                     }
-                }}
+                }
                 if (!e.hasReaderBodyOverride && e.json.optJSONArray("webPublicationVersions")?.length()?.let { it > 0 } == true) {
                     item { TextButton(onClick = { versionEntry = e }) { Text("Версии текста · ${e.json.getJSONArray("webPublicationVersions").length()}") } }
                 }
-                if(e.note.isNotBlank())item {Surface(color=HubPalette.Soft,shape=RoundedCornerShape(12.dp)){Column(Modifier.padding(12.dp)){Text("Моя заметка",fontWeight=FontWeight.SemiBold);Text(e.note,Modifier.padding(top=4.dp),fontSize=15.sp,lineHeight=22.sp)}}}
+                if (e.note.isNotBlank()) item {
+                    Surface(color = HubPalette.Soft, shape = RoundedCornerShape(12.dp),
+                        onClick = { noteFor = e.id }) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text("Моя заметка", fontWeight = FontWeight.SemiBold)
+                            Text(e.note, Modifier.padding(top = 4.dp), fontSize = 15.sp, lineHeight = 22.sp)
+                        }
+                    }
+                }
                 val scanAssets = e.visualAttachments.filter { asset ->
                     e.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))?.let {
                         it.text("sha256") == asset.text("sha256") && it.text("text").isNotBlank() && store.localFile(asset) != null
@@ -627,7 +830,7 @@ internal fun displayText(raw: String): String =
                                 if (scanAssets.size == 1) scanResult = MediaTarget(e.id, scanAssets.single().text("id"))
                                 else scanMenu = true
                             })
-                            DropdownMenu(scanMenu, { scanMenu = false }, containerColor = HubPalette.Surface) {
+                            HubMenu(scanMenu, { scanMenu = false }, containerColor = HubPalette.Surface) {
                                 scanAssets.forEachIndexed { i, asset ->
                                     DropdownMenuItem(text = { Text(asset.text("displayName").ifBlank { "Скан ${i + 1}" }) },
                                         onClick = { scanMenu = false; scanResult = MediaTarget(e.id, asset.text("id")) })
@@ -638,14 +841,14 @@ internal fun displayText(raw: String): String =
                 }
                 if (proofreading.runs.isNotEmpty()) item(key = "post-proofreading") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { proofreadText = e.id }) { Text("AI редактор") }
+                        TextButton(onClick = { proofreadText = e.id }) { Text("Корректура текста") }
                         if (editedText != null) {
                             CompactChip("Версия автора", !showsProofreading) {
                                 if (showsProofreading) perform("Переключение версии", work = {
                                     store.selectPostProofreading(e.id, false)
                                 })
                             }
-                            CompactChip("Авторедактор", showsProofreading) {
+                            CompactChip("Исправленная версия", showsProofreading) {
                                 if (!showsProofreading) perform("Переключение версии", work = {
                                     store.selectPostProofreading(e.id, true)
                                 })
@@ -654,14 +857,14 @@ internal fun displayText(raw: String): String =
                     }
                 }
                 val plain = !showsProofreading && blocks.none { it.readerBlockText().isNotBlank() }
-                if (plain && e.readerBody.isNotBlank() && !sameReaderText(e.readerBody, e.readerTitle)) {
+                if (plain && e.readerBody.isNotBlank() && !sameReaderText(e.readerBody, catalogTitle(e))) {
                     val paragraphs = readingParagraphs(displayText(e.readerBody),
                         cleanInstagramCaption = instagram && !e.hasReaderBodyOverride)
                     item {
                         SelectionContainer {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (paragraph in paragraphs) Text(paragraph.text, fontSize = 16.sp, lineHeight = 24.sp,
-                                    fontWeight = if (paragraph.heading) FontWeight.SemiBold else FontWeight.Normal)
+                                for (paragraph in paragraphs) Text(paragraph.text,
+                                    style = if (paragraph.heading) HubType.ReaderHeading else HubType.ReaderBody)
                             }
                         }
                     }
@@ -694,15 +897,18 @@ internal fun displayText(raw: String): String =
                             InlinePhoto(a, image, block.text("caption"), Modifier.fillMaxWidth().aspectRatio(ratio), ratio,
                                 isCover = index == inlineCoverIndex && pager.settledPage == page)
                         } else Text("Изображение недоступно офлайн",fontSize=13.sp,color=HubPalette.Muted)
-                        if (!e.hasReaderBodyOverride && block.text("caption").isNotBlank()) {
+                        if (block.text("caption").isNotBlank()) {
                             Text(displayText(block.text("caption")), fontSize = 12.sp, lineHeight = 17.sp, color = HubPalette.Muted)
                         }
                     } else if (block.text("kind") in setOf("VIDEO", "EMBED")) {
-                        val local = video?.takeIf { it.text("id") == block.text("attachmentId") }
-                            ?: e.visualAttachments.firstOrNull { it.text("id") == block.text("attachmentId") && store.localFile(it) != null }
+                        val local = e.visualAttachments.firstOrNull {
+                            it.text("id") == block.text("attachmentId") &&
+                                it.text("mimeType").startsWith("video/") && store.usableVideoFile(it) != null
+                        }
                         val embedUrl = block.text("embedOriginUrl")
                         val sameVideo = youtubeVideoId(e.url)?.let { it == youtubeVideoId(embedUrl) } == true ||
                             instagramPostIdentity(e.url)?.let { it == instagramPostIdentity(embedUrl) } == true
+                        val alreadyShown = !article && local != null && heroAssets.any { it.text("id") == local.text("id") }
                         val redundantEmbed = block.text("kind") == "EMBED" &&
                             ((sameVideo && video != null && local == null) ||
                                 (sourcePlayback && file != null && local == null))
@@ -711,27 +917,29 @@ internal fun displayText(raw: String): String =
                                 playerEligible = foreground && pager.settledPage == page && showMedia == null,
                                 playbackPositions = playbackPositions,
                                 resumedPlayback = resumedPlayback,
-                                onPlaybackEnd = { asset, playback -> resumedPlayback[videoPlaybackKey(e.id, asset)] = playback.playing },
+                                onPlaybackEnd = { asset, playback -> resumedPlayback.storePlayback(videoPlaybackKey(e.id, asset), playback) },
                                 onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(e.id, asset)] = time.coerceAtLeast(0L) },
-                                active = foreground && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
-                                    tools == null && editImage == null && framingImage == null && scanImage == null && operation == null && created == null,
+                                active = playbackAllowed && pager.settledPage == page && !pager.isScrollInProgress && showMedia == null &&
+                                    !modalOpen && operation == null,
                                 playingId = playingId, onPlay = { playingId = it },
                                 maxHeight = 360,
                                 onFull = { asset, position -> openMedia(asset.text("id"), position) },
-                                onTools = { asset -> openTools(e, asset) },
                                 onEdit = { asset -> openImage(e, asset, scan = false) },
                                 onScan = { asset -> openImage(e, asset, scan = true) },
                                 onFrame = { asset, position -> capture(e, asset, position) },
                                 onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
-                                onRemove = { confirmMediaRemoval(e, it) })
-                        } else if (!redundantEmbed) TextButton(onClick = {
-                            if (local != null) openMedia(local.text("id"))
-                            else openSource(block.text("embedOriginUrl").ifBlank { block.text("videoOriginUrl") }.ifBlank { e.url })
-                        }) { Text(if (local != null) "Воспроизвести сохранённое видео" else "Смотреть в источнике") }
+                                onRemove = { confirmMediaRemoval(e, it) }, viewportHeight = playerViewportHeight)
+                        } else if (!alreadyShown && !redundantEmbed) {
+                            val source = embedUrl.ifBlank { block.text("videoOriginUrl") }.ifBlank { e.url }
+                            if (local != null) TextButton(onClick = { openMedia(local.text("id")) }) {
+                                Text("Воспроизвести сохранённое видео")
+                            } else HubScreenState("video", "Видео не загружено",
+                                action = "Смотреть в источнике".takeIf { source.isNotBlank() }, onAction = { openSource(source) })
+                        }
                     }
                     else if (block.text("kind") == "LINK") {
                         val address = block.text("linkUrl")
-                        if (!e.hasReaderBodyOverride && linksFromText(address).singleOrNull() == address) TextButton(onClick = { linkedUrl = address }) {
+                        if (linksFromText(address).singleOrNull() == address) TextButton(onClick = { linkedUrl = address }) {
                             Text(block.text("label").ifBlank { Uri.parse(address).host.orEmpty() })
                         }
                     } else ReaderText(block, onLink = if (instagram) null else { address ->
@@ -748,25 +956,49 @@ internal fun displayText(raw: String): String =
                         } else linkedUrl = address
                     })
                 }
-                else if (e.readerBody.isBlank() && e.visualAttachments.isEmpty() && !onlineVideo &&
+                else if (!needsRecovery && e.readerBody.isBlank() && e.visualAttachments.isEmpty() && !onlineVideo &&
                     e.web?.optJSONArray("readerBlocks")?.length() in listOf(null, 0) && e.error.isBlank()) {
-                    item { Text("Содержимое пока недоступно офлайн", fontSize = 15.sp, color = HubPalette.Muted, lineHeight = 22.sp) }
+                    item { HubScreenState("link", "Содержимое пока недоступно офлайн",
+                        action = "Открыть источник".takeIf { e.url.isNotBlank() }, onAction = { openSource() }) }
                 }
-                val references = e.aiCenterReferences()
                 if (references.isNotEmpty()) item(key = "ai-sources") {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Источники результата AI", fontWeight = FontWeight.SemiBold)
                         Text(e.json.text("recoveryAiEngine"), color = HubPalette.Muted, fontSize = 13.sp)
                         references.forEachIndexed { index, reference ->
-                            val label = "[${index + 1}] ${reference.text("title")}"
-                            val target = remember(reference, referenceLibrary) { resolveAiCenterReference(reference, referenceLibrary) }
+                            val position = reference.optInt("mediaPosition").takeIf { it > 0 }
+                            val label = "[${index + 1}] ${reference.text("title")}" +
+                                (position?.let { " · Слайд $it" } ?: "")
+                            val target = remember(reference, referenceLibrary) { resolveAiCenterReferenceTarget(reference, referenceLibrary) }
                             if (target != null && onOpenReference != null) {
-                                TextButton(onClick = { onOpenReference(target) }) { Text(label) }
+                                TextButton(onClick = {
+                                    val attachment = target.attachmentId
+                                    if (attachment != null && onOpenReferenceAttachment != null) {
+                                        onOpenReferenceAttachment(target.materialId, attachment)
+                                    } else onOpenReference(target.materialId)
+                                }) { Text(label) }
                             } else Text(label, color = HubPalette.Muted)
+                            val attachment = target?.attachmentId
+                            if (target != null && attachment != null && onOpenReferenceTime != null) {
+                                val marks = remember(reference, target, referenceLibrary) {
+                                    val asset = referenceLibrary.firstOrNull { it.id == target.materialId }
+                                        ?.visualAttachments?.firstOrNull { it.text("id") == attachment }
+                                    val marks = aiVideoReferenceMarks(reference, asset)
+                                    if (marks.isNotEmpty() && asset != null && store.usableVideoFile(asset) != null) marks else emptyList()
+                                }
+                                if (marks.isNotEmpty()) VideoReferenceMarks(marks) { mark ->
+                                    onOpenReferenceTime(target.materialId, attachment, mark.timeMs)
+                                }
+                            }
                         }
                     }
                 }
                 item { DetailActions() }
+                item(key = "related-materials") {
+                    if (related.isNotEmpty() && onOpenReference != null) {
+                        RelatedMaterialsSection(related, store, topicDisplayLabels[e.topic] ?: e.topic, onOpenReference)
+                    }
+                }
             }
         }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
@@ -798,16 +1030,16 @@ internal fun displayText(raw: String): String =
                     showMedia = null
                     if (initialFullscreenPosition != null) onExitInitialFullscreen?.invoke()
                 },
-                    onTools = { openTools(entry, it) }, onFrame = { asset, time -> capture(entry, asset, time) },
-                    initialMs = playbackStart, initialPlayback = playbackStartPlaying,
-                    playingAllowed = operation == null,
+                    onFrame = { asset, time -> capture(entry, asset, time) },
+                    initialMs = playbackStart, initialPlayback = playbackStartState, resumedPlayback = resumedPlayback,
+                    playingAllowed = playbackAllowed && operation == null && !modalOpen,
                     onPlaybackReturn = { asset, playback ->
-                        resumedPlayback[videoPlaybackKey(entry.id, asset)] = playback.playing
+                        resumedPlayback.storePlayback(videoPlaybackKey(entry.id, asset), playback)
                         onReturnFullscreenPlayback?.invoke(entry, asset, playback)
                     },
                     onPlaybackPosition = { asset, time -> playbackPositions[videoPlaybackKey(entry.id, asset)] = time.coerceAtLeast(0L) },
                     onEdit = { openImage(entry, it, scan = false) }, onScan = { openImage(entry, it, scan = true) },
-                    onSave = onSave, onShare = onSend, onCollect = { asset ->
+                    onSave = onSave, onShare = onSend, snackbar = fullscreenSnackbar, onWindow = onFullscreenWindow, onCollect = { asset ->
                         showMedia = null
                         selectPart(entry.id, PostPart.Media(asset), collectionOnly = true)
                     }, onRemove = { confirmMediaRemoval(entry, it) },
@@ -815,10 +1047,24 @@ internal fun displayText(raw: String): String =
                     onNextMaterial = next?.let { { switchFullMedia(it) } })
         }
     }
+    noteFor?.let { id ->
+        entries.find { it.id == id }?.let { entry ->
+            MaterialNoteSheet(entry, operation != null, onDismiss = { noteFor = null }) { note ->
+                if (note == entry.note) noteFor = null
+                else perform("Сохранение заметки", { store.edit(id) { it.put("note", note) } }) { noteFor = null }
+            }
+        }
+    }
     tagsFor?.let { id ->
         entries.find { it.id == id }?.let { entry ->
-            MaterialTagSheet(entry, operation != null, onDismiss = { tagsFor = null }) { tags ->
-                perform("Сохранение тегов", work = { store.setMaterialTags(id, tags) }, done = { tagsFor = null })
+            val aliases by store.tagAliases.collectAsState()
+            val catalog by store.tagCatalog.collectAsState()
+            val suggestions = remember(referenceLibrary, catalog, aliases) {
+                catalog.ownTags(referenceLibrary.flatMap(LibraryEntry::manualTags), aliases)
+            }
+            MaterialTagSheet(entry, operation != null, onDismiss = { tagsFor = null }, suggestions, aliases) { tags ->
+                if (tags == alphabeticalTags(entry.manualTags)) tagsFor = null
+                else perform("Сохранение тегов", work = { store.setMaterialTags(id, tags) }, done = { tagsFor = null })
             }
         }
     }
@@ -829,18 +1075,6 @@ internal fun displayText(raw: String): String =
                     done = { topicFor = null })
             }
         }
-    }
-    SelectedLocalMedia(mediaEntries, store, tools) { target, entry, asset, _ ->
-        val savedScan = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(target.attachmentId)
-            ?.takeIf { it.text("sha256") == asset.text("sha256") }?.text("text")
-        val history = remember(entry, asset) { photoVersions(entry, asset.text("id")) }
-        MediaTools(asset, savedScan, onDismiss = { tools = null },
-            onEdit = { openImage(entry, asset, scan = false) }, onScan = { openImage(entry, asset, scan = true) },
-            onViewScan = { tools = null; freshScan = null; scanResult = target }, onSave = onSave, onSend = onSend,
-            onVersions = history?.takeIf { it.versions.size > 1 }?.let {
-                { tools = null; photoHistory = target }
-            },
-            onCollect = { collectMedia(entry, it) }, onRemove = { confirmMediaRemoval(entry, asset) })
     }
     SelectedLocalMedia(mediaEntries, store, scanImage) { target, entry, asset, file ->
         val saved = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))
@@ -855,6 +1089,7 @@ internal fun displayText(raw: String): String =
                 val found = result
                 if (found == null || found.text.isBlank()) warning = "В выбранной области текст не найден" else {
                     freshScan = found to region
+                    freshScanSha = asset.text("sha256")
                     scanImage = null
                     scanResult = target
                 }
@@ -911,18 +1146,15 @@ internal fun displayText(raw: String): String =
                 generate = { AiImageEdit.erase(context.cacheDir, file, key, prompt, mask, aiDraft) }, onSuccess = { eraseImage = null })
         }
     }
-    SelectedLocalMedia(mediaEntries, store, created) { target, _, asset, file ->
-        AlertDialog(onDismissRequest = { created = null }, containerColor = HubPalette.Surface,
-            title = { Text(if (asset.text("role") == "FRAME") "Кадр сохранён в материале" else "Копия сохранена в материале") },
-            text = { LocalPicture(file, asset.text("displayName"), Modifier.fillMaxWidth().height(220.dp), fit = true) },
-            confirmButton = { TextButton(onClick = {
-                created = null
-                mediaAttachment = target.attachmentId
-                playbackStart = 0
-                playbackStartPlaying = null
-                showMedia = target.entryId
-            }) { Text("Открыть копию") } },
-            dismissButton = { TextButton(onClick = { created = null }) { Text("Готово") } })
+    frameRequest?.let { request ->
+        VideoFrameCaptureSheet(request, store, onDismiss = {
+            if (frameRequest == request) frameRequest = null
+        }) {
+            if (frameRequest != request) return@VideoFrameCaptureSheet
+            frameRequest = null
+            showMedia = null
+            notifySavedCopy(MediaTarget(request.entryId, it.text("id")), frame = true)
+        }
     }
     if (editImage == null && aiImage == null && eraseImage == null && photoHistory == null && scanImage == null && tagsFor == null && topicFor == null && scanResult == null && pendingPart == null && collectPhotos == null) operation?.let { label ->
         AlertDialog(onDismissRequest = {}, title = { Text(label) }, text = {
@@ -933,25 +1165,75 @@ internal fun displayText(raw: String): String =
     if (pendingPart == null && scanTarget != null) {
         editorState.SaveableStateProvider("ocr:${scanTarget.entryId}:${scanTarget.attachmentId}") {
             SelectedLocalMedia(mediaEntries, store, scanTarget) { _, entry, asset, file ->
-                val saved = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))
-                    ?.takeIf { it.text("sha256") == asset.text("sha256") }
-                val original = freshScan?.first?.text ?: saved?.text("text")
-                if (original != null) OcrResultSheet(original,
-                    if (freshScan == null) saved?.text("editedText").orEmpty() else "",
-                    operation != null, onClose = ::returnFromScan, onSave = { text ->
-                        if (text == null) perform("Сохранение текста", work = { store.editMediaOcr(entry.id, asset, null) })
-                        else selectPart(entry.id, PostPart.Text(text, asset))
-                    }, fresh = freshScan != null, sourceImage = file)
+                val versions = remember(entry, asset) { entry.ocrVersions(asset) }
+                val saved = versions.firstOrNull()
+                val fresh = freshScan?.takeIf { freshScanSha == asset.text("sha256") }
+                if (freshScan != null && fresh == null) {
+                    LaunchedEffect(asset.text("sha256")) {
+                        returnFromScan()
+                        warning = "Изображение изменилось. Повторите распознавание."
+                    }
+                }
+                val displayedScan = remember { mutableStateOf(saved) }
+                val original = fresh?.first?.text ?: displayedScan.value?.text("text")
+                if (original != null) {
+                    val revision = displayedScan.value?.ocrRevision()
+                    OcrResultSheet(original, if (fresh == null) displayedScan.value?.text("editedText").orEmpty() else "",
+                        operation != null, onClose = ::returnFromScan, onSave = { text ->
+                            if (text == null) perform("Сохранение текста", work = { store.editMediaOcr(entry.id, asset, null, revision) },
+                                done = { displayedScan.value = store.find(entry.id)?.ocrVersions(asset)?.firstOrNull() })
+                            else selectPart(entry.id, PostPart.Text(text, asset), ocrRevision = revision)
+                        }, fresh = fresh != null, sourceImage = file,
+                        versions = if (fresh == null) versions else emptyList(),
+                        stale = fresh == null && (revision != saved?.ocrRevision() || displayedScan.value?.text("sha256") != asset.text("sha256")),
+                        onActivateVersion = { revision -> perform("Выбор версии", work = {
+                            store.activateOcrVersion(entry.id, asset, revision)
+                        }, done = { displayedScan.value = store.find(entry.id)?.ocrVersions(asset)?.firstOrNull() }) })
+                }
+            }
+        }
+    }
+    importDiagnosticId?.let { id ->
+        val entry = entries.firstOrNull { it.id == id }
+        val issue = entry?.let { importIssuePresentation(it.error) }
+        if (issue != null) {
+            PostActionSheet("Технические сведения", { importDiagnosticId = null }) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(issue.summary, style = HubType.Body, color = HubPalette.Ink)
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(issue.diagnostic, style = HubType.Body, color = HubPalette.Ink)
+                            Text("ID материала · $id", style = HubType.Metadata, color = HubPalette.Muted)
+                        }
+                    }
+                }
             }
         }
     }
     sourceActions?.let { url ->
         PostActionSheet("Источник", { sourceActions = null }) {
-            Text(Uri.parse(url).host.orEmpty(), Modifier.padding(horizontal = 8.dp), color = HubPalette.Muted, fontSize = 13.sp)
-            androidx.compose.foundation.text.selection.SelectionContainer(Modifier.padding(horizontal = 8.dp)) {
-                Text(url, color = HubPalette.Ink, fontSize = 14.sp, lineHeight = 20.sp)
+            Column(Modifier.fillMaxWidth().heightIn(max = 120.dp)
+                .background(HubPalette.Background, RoundedCornerShape(12.dp))
+                .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Uri.parse(url).host?.let { host -> Text(host, color = HubPalette.Muted, style = HubType.Metadata) }
+                SelectionContainer { Text(url, color = HubPalette.Ink, style = HubType.Body) }
             }
-            PostAction("link", "Открыть") { sourceActions = null; openSourceUrl(url) }
+            PostAction("link", if (maxMessagePath(url) != null) "Открыть в MAX" else "Открыть") { sourceActions = null; openSourceUrl(url) }
+            if (vkWallPost(url) != null || publicVkVideoUrl(url) != null) {
+                MediaDownloader.SEAL.intentFor(url)?.let { intent ->
+                    PostAction("download", "Открыть в Seal") {
+                        sourceActions = null
+                        runCatching { context.startActivity(intent) }.onFailure {
+                            warning = "Seal не открылся. Для доступного видео можно использовать приложение Seal или сохранить файл из VK."
+                        }
+                    }
+                }
+            }
+            sourceAuthor?.let { profile ->
+                PostAction("link", "Профиль автора") { sourceActions = null; openSourceUrl(profile) }
+            }
             PostAction("clipboard", "Скопировать") {
                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Ссылка", url))
                 sourceActions = null
@@ -972,6 +1254,10 @@ internal fun displayText(raw: String): String =
                     collectEntry = null
                     selectPart(id, part, collectionOnly = true)
                 }
+                PostAction("edit", "Текст в заметки") {
+                    collectEntry = null
+                    savePartInNotes(id, part)
+                }
             }
         }
     } }
@@ -986,7 +1272,7 @@ internal fun displayText(raw: String): String =
     pendingPart?.let { (id, part) ->
         val busy = operation != null || launchingDocument
         if (chooseCollection) {
-            PartCollectionSheet(part.label, collections, busy, ::dismissPart) { target, name ->
+            PartCollectionSheet(part.label, collections, busy, ::dismissPart, onNotes = { savePartInNotes(id, part) }) { target, name ->
                 perform("Сохранение в коллекцию", work = { store.savePartToCollection(id, part, target, name) }, done = {
                     dismissPart()
                     notify("Сохранено в коллекции")
@@ -1015,6 +1301,7 @@ internal fun displayText(raw: String): String =
                     }
                 }
                 PostAction("folder", "В коллекцию") { if (!busy) chooseCollection = true }
+                PostAction("edit", "В заметки") { if (!busy) savePartInNotes(id, part) }
                 PostAction("download", "На смартфон · Проводник") {
                     if (!busy) {
                         launchingDocument = true
@@ -1027,24 +1314,31 @@ internal fun displayText(raw: String): String =
                 PostAction("image", "В материалы поста") {
                     if (!busy) {
                         var savedAsset: JSONObject? = null
+                        var ocrActivated = true
                         val scan = freshScan
+                        val scanSha = freshScanSha
+                        val revision = pendingOcrRevision
                         perform("Сохранение в материале", work = {
                             when (part) {
                                 is PostPart.Media -> part.prepared?.let { savedAsset = store.addDerivedMedia(id, it.asset, it.file) }
                                 is PostPart.Text -> {
                                     val asset = checkNotNull(part.source)
-                                    if (scan != null) store.saveMediaOcr(id, asset, scan.first.text, scan.second,
-                                        scan.first.model, scan.first.engine, editedText = part.body)
-                                    else store.editMediaOcr(id, asset, part.body)
+                                    if (scan != null) {
+                                        check(scanSha == asset.text("sha256")) { "Изображение изменилось. Повторите распознавание." }
+                                        ocrActivated = store.saveMediaOcr(id, asset, scan.first.text, scan.second,
+                                            scan.first.model, scan.first.engine, editedText = part.body)
+                                    } else store.editMediaOcr(id, asset, part.body, revision)
                                 }
                             }
                         }, done = {
                             dismissPart()
                             if (part is PostPart.Media) {
                                 closeImageEditor(reopenFullscreen = false)
-                                created = savedAsset?.let { MediaTarget(id, it.text("id")) }
-                            } else returnFromScan()
-                            notify("Сохранено в материале")
+                                savedAsset?.let { notifySavedCopy(MediaTarget(id, it.text("id")), frame = false) }
+                            } else {
+                                returnFromScan()
+                                notify(if (ocrActivated) "Сохранено в материале" else "Новый результат сохранён в версиях OCR. Выверенный текст остаётся активным.")
+                            }
                         })
                     }
                 }
@@ -1062,11 +1356,7 @@ internal fun displayText(raw: String): String =
     } }
     editText?.let { id -> entries.find { it.id == id }?.let { entry ->
         val editedAlready = entry.hasReaderBodyOverride
-        val initial = if (editedAlready) entry.readerBody else {
-            val structured = entry.readerBlocks.map { it.readerBlockText() }.filter(String::isNotBlank)
-            if (structured.isNotEmpty()) structured.joinToString("\n\n")
-            else readingParagraphs(displayText(entry.readerBody), entry.source == "Instagram").joinToString("\n\n") { it.text }
-        }
+        val initial = remember(entry) { entry.editableReaderText }
         ReadingTextEditor(initial, operation != null, canReset = editedAlready, onDismiss = { editText = null },
             onDelete = { editText = null; removeText = id }) { newText ->
             perform("Сохранение текста", work = { store.setReaderBody(id, newText) }, done = { editText = null })
@@ -1101,45 +1391,54 @@ internal fun displayText(raw: String): String =
             },
         )
     }
-    if(menu)AlertDialog(
-        onDismissRequest={menu=false},
-        containerColor = HubPalette.Surface,
-        titleContentColor = HubPalette.Ink,
-        textContentColor = HubPalette.Muted,
-        title={Text("Действия")},
-        text={Column(Modifier.verticalScroll(rememberScrollState())) {
-        TextButton(onClick = {
-            menu = false
-            perform("Избранное", work = { store.edit(current.id) { it.put("favorite", !current.favorite) } })
-        }) { Text(if (current.favorite) "Убрать из избранного" else "В избранное") }
-        if (current.hiddenMedia.isNotEmpty()) TextButton(onClick = {
-            menu = false
-            perform("Восстановление вложений", work = { store.restoreHiddenMedia(current.id) })
-        }) { Text("Вернуть убранные вложения") }
-        TextButton(onClick={menu=false;onEdit(current.id)}){Text("Название, тема, теги и заметка")}
-        TextButton(onClick = { menu = false; editText = current.id }) { Text("Редактировать текст поста") }
-        if (onAnalyze != null && current.readerBody.isNotBlank()) {
-            TextButton(onClick = { menu = false; onAnalyze(current.id) }) { Text("Открыть в AI-центре") }
-        }
-        current.cover?.takeIf { cover -> store.localFile(cover) != null &&
-            current.content.none { it.text("id") == cover.text("id") } }?.let { cover ->
-            TextButton(onClick = { menu = false; onSave(cover) }) { Text("Скачать обложку") }
-        }
-        if (pager.currentPage > 0) TextButton(onClick = {
-            menu = false
-            scope.launch { pager.animateScrollToPage(pager.currentPage - 1, animationSpec = tween(SelectionMotionMs)) }
-        }) { Text("Предыдущий материал") }
-        if (pager.currentPage < entries.lastIndex) TextButton(onClick = {
-            menu = false
-            scope.launch { pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(SelectionMotionMs)) }
-        }) { Text("Следующий материал") }
-        if (supportsExternalMedia(current.url)) {
-            if (onAttach != null) TextButton(onClick = { menu = false; onAttach(current.id) }) {
-                Text("Прикрепить скачанные файлы")
+    if (menu) PostActionSheet("Действия", { menu = false }) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            PostAction("favorite", if (current.favorite) "Убрать из избранного" else "В избранное") {
+                menu = false
+                perform("Избранное", work = { store.edit(current.id) { it.put("favorite", !current.favorite) } })
+            }
+            if (current.hiddenMedia.isNotEmpty()) PostAction("undo", "Вернуть убранные вложения") {
+                menu = false
+                perform("Восстановление вложений", work = { store.restoreHiddenMedia(current.id) })
+            }
+            PostAction("edit", "Название, тема, теги и заметка") {
+                menu = false
+                onEdit(current.id)
+            }
+            PostAction("text", "Редактировать текст поста") {
+                menu = false
+                editText = current.id
+            }
+            if (onAnalyze != null && current.readerBody.isNotBlank()) PostAction("star", "Открыть в AI-центре") {
+                menu = false
+                onAnalyze(current.id)
+            }
+            current.cover?.takeIf { cover -> store.localFile(cover) != null &&
+                current.content.none { it.text("id") == cover.text("id") } }?.let { cover ->
+                PostAction("download", "Скачать обложку") {
+                    menu = false
+                    onSave(cover)
+                }
+            }
+            if (pager.currentPage > 0) PostAction("back", "Предыдущий материал") {
+                menu = false
+                scope.launch { pager.animateScrollToPage(pager.currentPage - 1, animationSpec = tween(SelectionMotionMs)) }
+            }
+            if (pager.currentPage < entries.lastIndex) PostAction("next", "Следующий материал") {
+                menu = false
+                scope.launch { pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(SelectionMotionMs)) }
+            }
+            if (onAttach != null && (supportsExternalMedia(current.url) || current.source in setOf("VK", "MAX"))) PostAction("attach", "Прикрепить скачанные файлы") {
+                menu = false
+                onAttach(current.id)
+            }
+            HorizontalDivider(color = HubPalette.Border)
+            PostAction("trash", "Удалить материал", destructive = true) {
+                menu = false
+                confirmDelete = true
             }
         }
-        TextButton(onClick={menu=false;confirmDelete=true}){Text("Удалить материал",color=HubPalette.Danger)}
-    }},confirmButton={TextButton(onClick={menu=false}){Text("Закрыть")}})
+    }
     removal?.let { target ->
         AlertDialog(onDismissRequest = { removal = null }, containerColor = HubPalette.Surface,
             title = { Text("Убрать вложение из карусели?") },
@@ -1149,7 +1448,7 @@ internal fun displayText(raw: String): String =
                 perform("Обновление карусели", work = { store.hideMedia(target.entryId, target.attachmentId) }, done = {
                     if (showMedia == target.entryId) {
                         val updated = store.entries.value.firstOrNull { it.id == target.entryId }
-                        val visible = updated?.let { galleryAssets(it, null) }.orEmpty().filter { store.localFile(it) != null }
+                        val visible = updated?.let { galleryAssets(it, null) }.orEmpty().filter { store.playableLocalMedia(it) != null }
                         if (visible.isEmpty()) showMedia = null
                         else if (mediaAttachment == target.attachmentId) mediaAttachment = visible.first().text("id")
                     }
@@ -1160,6 +1459,62 @@ internal fun displayText(raw: String): String =
     }
     if(confirmDelete)AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Удалить материал?")},text={Text("Запись будет скрыта. Сразу после удаления можно нажать «Отменить».")},confirmButton={TextButton(onClick={confirmDelete=false;onDelete(current.id)}){Text("Удалить")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Отмена")}})
     warning?.let{text->AlertDialog(onDismissRequest={warning=null},text={Text(text)},confirmButton={TextButton(onClick={warning=null}){Text("Понятно")}})}
+}
+
+@Composable
+internal fun VideoReferenceMarks(marks: List<AiVideoMark>, onOpen: (AiVideoMark) -> Unit) {
+    var visible by rememberSaveable(marks.size) { mutableIntStateOf(0) }
+    TextButton(onClick = { visible = if (visible == 0) 12 else 0 }) {
+        Text(if (visible == 0) "Таймкоды · ${marks.size}" else "Свернуть таймкоды")
+    }
+    marks.take(visible).forEach { mark ->
+        TextButton(onClick = { onOpen(mark) }) { Text(mark.label) }
+    }
+    if (visible in 1 until marks.size) TextButton(onClick = { visible += 12 }) {
+        Text("Ещё ${minOf(12, marks.size - visible)}")
+    }
+}
+
+@Composable
+private fun RelatedMaterialsSection(
+    results: List<RelatedMaterial>,
+    store: LibraryStore,
+    topicLabel: String,
+    onOpen: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp).testTag("related-materials"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Связанные материалы", Modifier.semantics { heading() },
+            style = HubType.Section, color = HubPalette.Ink)
+        for ((entry, commonTag) in results) {
+            val cover = remember(entry, store) { entry.localCover(store) }
+            val picture = remember(cover, store) {
+                cover?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile)
+                    ?.takeIf { it.length() > 0 }
+            }
+            val reason = commonTag?.let { "Общий тег #$it" } ?: "Тема · $topicLabel"
+            val shape = RoundedCornerShape(HubDimensions.FieldRadius)
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).clip(shape).background(HubPalette.Surface)
+                .clickable(onClickLabel = "Открыть связанный материал") { onOpen(entry.id) }
+                .testTag("related-${entry.id}").padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val icon = filterChoiceIcons[entry.filterFormat()] ?: "article"
+                if (picture != null) {
+                    LocalPicture(picture, "", Modifier.size(52.dp, 44.dp).clip(RoundedCornerShape(8.dp))
+                        .clearAndSetSemantics {}, target = 160)
+                } else Box(Modifier.size(44.dp).background(HubPalette.Soft, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Glyph(icon, HubPalette.Accent, 20.dp)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(entry.readerTitle, style = HubType.CardTitle, color = HubPalette.Ink,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(reason, style = HubType.Metadata, color = HubPalette.Muted)
+                }
+                Glyph("next", HubPalette.Muted, 18.dp)
+            }
+        }
+    }
 }
 @Composable
 internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
@@ -1195,37 +1550,64 @@ internal fun ReaderText(block: JSONObject, onLink: ((String) -> Unit)? = null) {
             Modifier.background(HubPalette.Soft, RoundedCornerShape(8.dp)).padding(8.dp)
         } else Modifier,
     )
-    if (code) {
-        Box(surface.horizontalScroll(rememberScrollState())) {
-            Text(content, fontSize = 14.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace, softWrap = false)
+    SelectionContainer {
+        if (code) {
+            Box(surface.horizontalScroll(rememberScrollState())) {
+                Text(content, style = HubType.Body.copy(fontFamily = FontFamily.Monospace), softWrap = false)
+            }
+        } else {
+            Text(content, if (kind == "HEADING") surface.semantics { heading() } else surface,
+                style = if (kind == "HEADING") HubType.ReaderHeading else HubType.ReaderBody)
         }
-    } else {
-        Text(
-            content, surface, fontSize = if (kind == "HEADING") 20.sp else 16.sp,
-            lineHeight = if (kind == "HEADING") 26.sp else 24.sp,
-            fontWeight = if (kind == "HEADING") FontWeight.Bold else FontWeight.Normal,
-        )
     }
 }
-@Composable internal fun MaterialEditor(e:LibraryEntry,onDismiss:()->Unit,onSave:(String?,String?,String?,List<String>?)->Unit) {
-    val initialTitle = rememberSaveable(e.id) { e.title }
+@Composable internal fun MaterialEditor(
+    e: LibraryEntry, suggestions: List<String>, aliases: TagAliases, topics: List<String>,
+    saving: Boolean, error: String?,
+    onDismiss: () -> Unit, onSave: (String?, String?, String?, List<String>?) -> Unit,
+) {
+    val initialTitle = rememberSaveable(e.id) { catalogTitle(e) }
     val initialNote = rememberSaveable(e.id) { e.note }
     val initialTopic = rememberSaveable(e.id) { e.topic }
-    val initialTags = rememberSaveable(e.id) { alphabeticalTags(e.tags).joinToString(", ") }
+    val initialTags = rememberSaveable(e.id) { cleanTags(e.manualTags) }
     var title by rememberSaveable(e.id) { mutableStateOf(initialTitle) }
     var note by rememberSaveable(e.id) { mutableStateOf(initialNote) }
     var topic by rememberSaveable(e.id) { mutableStateOf(initialTopic) }
     var tags by rememberSaveable(e.id) { mutableStateOf(initialTags) }
-    AlertDialog(onDismissRequest=onDismiss,title={Text("Редактирование")},text={LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        item{OutlinedTextField(title,{title=it},label={Text("Название")},modifier=Modifier.fillMaxWidth())}
-        item{OutlinedTextField(note,{note=it},label={Text("Моя заметка")},minLines=3,modifier=Modifier.fillMaxWidth())}
-        item{OutlinedTextField(topic,{topic=it},label={Text("Тема")},modifier=Modifier.fillMaxWidth())}
-        item{OutlinedTextField(tags,{tags=it},label={Text("Теги через запятую")},modifier=Modifier.fillMaxWidth())}
-    }},confirmButton={TextButton(enabled=title.isNotBlank(),onClick={
-        onSave(title.trim().takeIf { it != initialTitle }, note.takeIf { it != initialNote },
-            topic.trim().ifBlank { "Без темы" }.takeIf { it != initialTopic },
-            cleanTags(tags.split(',')).takeIf { tags != initialTags })
-    }){Text("Сохранить")}},dismissButton={TextButton(onClick=onDismiss){Text("Отмена")}})
+    var tagInput by rememberSaveable(e.id) { mutableStateOf("") }
+    var editingTag by rememberSaveable(e.id) { mutableStateOf<String?>(null) }
+    var choosingTopic by rememberSaveable(e.id) { mutableStateOf(false) }
+    val finalTags = applyTagInput(tags, tagInput, editingTag, suggestions, aliases)
+    RecoverySheet(onDismiss = onDismiss, busy = saving) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = HubDimensions.PagePadding)) {
+            RecoverySheetHeader("Редактирование", "Закрыть редактирование", onDismiss, saving)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(title, { title = it }, label = { Text("Название") },
+                    modifier = Modifier.fillMaxWidth(), enabled = !saving, maxLines = 3)
+                OutlinedTextField(note, { note = it }, label = { Text("Моя заметка") }, minLines = 3, maxLines = 7,
+                    modifier = Modifier.fillMaxWidth(), enabled = !saving)
+                MaterialNoteActions(note, { note = it }, enabled = !saving)
+                OrganizationRail("folder", "Тема", topic.takeUnless { it == "Без темы" } ?: "Входящие",
+                    choosingTopic, !saving, onToggle = { choosingTopic = !choosingTopic }) {
+                    TopicChoices(topics, topic, !saving, showAutomatic = false) { choice ->
+                        topic = choice ?: "Без темы"
+                        choosingTopic = false
+                    }
+                }
+                TagPicker(tags, { tags = it }, tagInput, { tagInput = it.take(400) }, suggestions, aliases,
+                    enabled = !saving, editing = editingTag, onEdit = { editingTag = it },
+                    sources = TagSuggestionSources(legacy = e.automaticTags))
+            }
+            error?.let { Text(it, color = HubPalette.Danger, style = HubType.Metadata) }
+            HubPrimaryButton("Сохранить", enabled = (tagInput == editingTag || tagInputCanSave(tagInput)), busy = saving,
+                modifier = Modifier.padding(vertical = 8.dp), onClick = {
+                    onSave(title.trim().takeIf { it != initialTitle }, note.takeIf { it != initialNote },
+                        topic.takeIf { it != initialTopic }, alphabeticalTags(finalTags)
+                            .takeIf { it != alphabeticalTags(initialTags) })
+                })
+        }
+    }
 }
 internal val filterChoiceIcons = mapOf(
     "Фото" to "image", "Видео" to "play", "Reels" to "video", "Карусель" to "stack", "Статья" to "article",
@@ -1265,7 +1647,7 @@ internal fun TagFilterSheet(
     }
     val batches = remember(options, tagLimit) { options.take(tagLimit).chunked(24) }
     val selectedKeys = remember(draft) { draft.map(::tagKey).toSet() }
-    RecoverySheet(onDismiss = onDismiss, containerColor = HubPalette.Background) {
+    RecoverySheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding().testTag("tag-filter-sheet")) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 RecoverySheetTitle("Теги", Modifier.weight(1f))
@@ -1276,13 +1658,6 @@ internal fun TagFilterSheet(
                 HubIcon("close", "Закрыть фильтр", onDismiss)
             }
             HubSearchField(query, { query = it.take(128) }, "Найти тег")
-            if (draft.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                items(alphabeticalTags(draft), key = ::tagKey) { value ->
-                    CompactChip(value, selected = true, icon = "close", dense = true) {
-                        draft = draft.filterNot { tagKey(it) == tagKey(value) }
-                    }
-                }
-            }
             val topics = remember(all) { all.map { it.topic }.distinct().sorted() }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 item { CompactChip("Все темы", tagTopic == null, "stack") { tagTopic = null } }
@@ -1293,6 +1668,11 @@ internal fun TagFilterSheet(
             val optionsScroll = rememberLazyListState()
             LaunchedEffect(query, tagTopic) { optionsScroll.scrollToItem(0) }
             LazyColumn(Modifier.heightIn(max = 280.dp).weight(1f, fill = false), state = optionsScroll) {
+                if (draft.isNotEmpty()) item {
+                    SelectedTagChips(draft, onRemove = { value ->
+                        draft = draft.filterNot { tagKey(it) == tagKey(value) }
+                    }, removeLabel = "Снять тег")
+                }
                 if (serviceCount > 0 && query.isBlank()) item {
                     CompactChip("Служебные · $serviceCount", showService, if (showService) "up" else "down") {
                         showService = !showService
@@ -1303,9 +1683,9 @@ internal fun TagFilterSheet(
                         batch.forEach { value ->
                             val valueKey = tagKey(value)
                             val chosen = valueKey in selectedKeys
-                            CompactChip(value, chosen, dense = true) {
+                            TagChip(value, picked = chosen, onClick = {
                                 draft = if (chosen) draft.filterNot { tagKey(it) == valueKey } else draft + value
-                            }
+                            })
                         }
                     }
                 }
@@ -1329,8 +1709,7 @@ internal fun TagFilterSheet(
             }
             @Composable
             fun Apply(modifier: Modifier) {
-                Button(onClick = { onApply(draft) }, modifier = modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text(applyLabel) }
+                HubPrimaryButton(applyLabel, { onApply(draft) }, modifier)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Secondary(Modifier.weight(1f), false)

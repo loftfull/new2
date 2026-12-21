@@ -15,6 +15,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +30,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -70,7 +72,6 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     onPlay: (String) -> Unit,
     maxHeight: Int,
     onFull: (JSONObject, VideoPlayback?) -> Unit,
-    onTools: (JSONObject) -> Unit,
     onEdit: (JSONObject) -> Unit,
     onScan: (JSONObject) -> Unit,
     onFrame: (JSONObject, Long) -> Unit,
@@ -83,9 +84,11 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     playerEligible: Boolean = active,
     playbackPositions: Map<String, Long>? = null,
     onPlaybackPosition: ((JSONObject, Long) -> Unit)? = null,
-    resumedPlayback: Map<String, Boolean> = emptyMap(),
+    resumedPlayback: Map<String, VideoPlayback> = emptyMap(),
     onPlaybackEnd: ((JSONObject, VideoPlayback) -> Unit)? = null,
     animateCatalogCover: Boolean = false,
+    viewportHeight: Dp? = null,
+    fullWidthVideo: Boolean = false,
 ) {
     if (assets.isEmpty()) return
     val initialPage = assets.indexOfFirst { it.text("id") == initialAssetId }.coerceAtLeast(0)
@@ -97,7 +100,10 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     val settledAssetId = assets[settledIndex].text("id")
     var videoZoom by remember(settledAssetId) { mutableFloatStateOf(1f) }
     var videoPositions by rememberSaveable(entry.id) { mutableStateOf<Map<String, Long>>(emptyMap()) }
-    var videoChrome by remember(settledAssetId) { mutableStateOf(false) }
+    val settledVideoKey = videoPlaybackKey(entry.id, assets[settledIndex])
+    var videoChrome by remember(settledVideoKey, playerEligible) {
+        mutableStateOf(playerEligible && resumedPlayback[settledVideoKey]?.playing == false)
+    }
     val reel = entry.isReel()
     val (background, selectBackground) = rememberViewerBackground(reels = reel)
     val image = current.text("mimeType").startsWith("image/")
@@ -111,7 +117,13 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     val imageRatio = if (portrait != null) 4f / 5f else rememberPhotoRatio(representative, store.localFile(representative))
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val height = detailMediaHeight(maxWidth, maxHeight, entry, representative, imageRatio)
+            val mainVideo = assets.singleOrNull()?.takeIf { fullWidthVideo && it.text("mimeType").startsWith("video/") }
+            val videoRatio = mainVideo?.let { rememberVideoDisplayRatio(it, store.playableLocalMedia(it)) }
+            val naturalHeight = videoRatio?.let { (maxWidth / it).coerceAtMost(maxHeight.dp) } ?: detailMediaHeight(maxWidth, maxHeight, entry, representative, imageRatio)
+            val videoViewport = viewportHeight ?: this.maxHeight.takeIf { it.value.isFinite() }
+            val height = if (representative.text("mimeType").startsWith("video/") && videoViewport != null) {
+                minOf(naturalHeight, videoViewport)
+            } else naturalHeight
             val frameRatio = maxWidth.value / height.value
             HorizontalPager(pager, Modifier.fillMaxWidth()
                 .heightIn(min = height).clip(RoundedCornerShape(14.dp))
@@ -130,7 +142,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                 val asset = assets.getOrNull(index) ?: return@HorizontalPager
                 val id = asset.text("id")
                 val video = asset.text("mimeType").startsWith("video/")
-                val file = store.localFile(asset)
+                val file = store.playableLocalMedia(asset)
                 val poster = entry.cover?.takeIf { video && assets.size == 1 }
                 val posterFile = poster?.let(store::localFile)
                 val mediaBackdrop = rememberMediaBackdrop(background, image = if (video) posterFile else file,
@@ -139,9 +151,11 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                     if (video && file != null && index == pager.settledPage && playerEligible) {
                         key(id, asset.text("sha256")) {
                             val positionKey = videoPlaybackKey(entry.id, asset)
-                            val restorePlaying = resumedPlayback[positionKey]
+                            val resume = resumedPlayback[positionKey]
                             MediaPlayer(file, Modifier.fillMaxWidth(), playingAllowed = active && !pager.isScrollInProgress,
-                                inlinePictureHeight = height,
+                                inlinePictureHeight = minOf(height, videoViewport ?: height),
+                                inlineViewportHeight = videoViewport,
+                                fillInlineFrame = mainVideo != null,
                                 onZoom = { videoZoom = it },
                                 initialMs = (playbackPositions ?: videoPositions)[positionKey] ?: 0L,
                                 onPosition = {
@@ -150,22 +164,19 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                                 },
                                 chromeVisible = videoChrome, onToggleChrome = { videoChrome = !videoChrome },
                                 onFull = { onFull(asset, it) }, onFrame = { onFrame(asset, it) },
-                                onTools = { onTools(asset) }, backdrop = mediaBackdrop.bottom,
-                                autoPlay = restorePlaying ?: (id == playingId), startMuted = false,
-                                restoredPlayback = restorePlaying != null,
+                                onSaveVideo = onSave?.let { save -> { save(asset) } },
+                                onShareVideo = onShare?.let { share -> { share(asset) } },
+                                onCollectVideo = onCollect?.let { collect -> { collect(asset) } },
+                                backdrop = mediaBackdrop.bottom,
+                                autoPlay = id == playingId, resume = resume,
                                 onPlaybackEnd = { onPlaybackEnd?.invoke(asset, it) },
                                 poster = posterFile, posterFraming = poster?.let(entry::imageFraming), description = entry.readerTitle,
-                                videoOptions = { close ->
-                                    if (poster != null && posterFile != null && onFrameImage != null) {
-                                        DropdownMenuItem(text = { Text("Настроить ракурс обложки") },
-                                            onClick = { close(); onFrameImage(poster, frameRatio) })
-                                    }
-                                    onRemove?.let { remove -> DropdownMenuItem(text = { Text("Убрать из карусели", color = HubPalette.Danger) },
-                                        onClick = { close(); remove(asset) }) }
-                                    Text(if (reel) "Фон Reels" else "Фон видео", Modifier.padding(start = 16.dp, top = 8.dp),
-                                        color = HubPalette.Muted, fontSize = 12.sp)
-                                    BackgroundOptions(background) { selectBackground(it); close() }
-                                },
+                                videoBackground = background, onBackground = selectBackground,
+                                expectedAspect = videoRatio ?: assetAspectRatio(asset),
+                                onAdjustCover = if (poster != null && posterFile != null && onFrameImage != null) {
+                                    { onFrameImage(poster, frameRatio) }
+                                } else null,
+                                onRemove = onRemove?.let { remove -> { remove(asset) } },
                                 showCoverPlay = true)
                         }
                     } else {
@@ -180,7 +191,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                                 },
                                 onClick = { if (video) onPlay(id) else onFull(asset, null) }), contentAlignment = Alignment.Center) {
                             LocalPicture(if (video) posterFile else file, entry.readerTitle,
-                                Modifier.fillMaxSize(), fit = true, target = 1440, videoFile = file.takeIf { video },
+                                Modifier.fillMaxSize(), fit = mainVideo == null, target = 1440, videoFile = file.takeIf { video },
                                 preferVideoFrame = video,
                                 catalogCover = catalogCoverKey(entry, asset).takeIf {
                                     animateCatalogCover && index == 0 && pager.settledPage == 0
@@ -208,43 +219,6 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
         } else if (assets.size > 1) {
             Text("${selectedIndex + 1} / ${assets.size}", Modifier.testTag("inline-media-counter"),
                 fontSize = 12.sp, color = HubPalette.Muted)
-        }
-    }
-}
-
-@Composable internal fun MediaTools(
-    asset: JSONObject,
-    previousScan: String?,
-    onDismiss: () -> Unit,
-    onEdit: () -> Unit,
-    onScan: () -> Unit,
-    onViewScan: () -> Unit,
-    onSave: (JSONObject) -> Unit,
-    onSend: (JSONObject) -> Unit,
-    onCollect: (JSONObject) -> Unit = {},
-    onRemove: (() -> Unit)? = null,
-    onVersions: (() -> Unit)? = null,
-) {
-    RecoverySheet(onDismiss = onDismiss, allowPartial = true) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
-            .navigationBarsPadding()) {
-            val image = asset.text("mimeType").startsWith("image/")
-            RecoverySheetHeader(if (image) "Изображение" else "Видео", "Закрыть инструменты", onDismiss)
-            if (image) {
-                Row {
-                    HubIcon("crop", "Редактировать изображение", onEdit)
-                    HubIcon("scan", "Распознать текст", onScan)
-                }
-                if (!previousScan.isNullOrBlank()) TextButton(onClick = onViewScan) { Text("Открыть распознанный текст") }
-                onVersions?.let { PostAction("compare", "Версии фото", it) }
-            }
-            PostAction("folder", if (image) "Только это фото в коллекцию" else "Только это видео в коллекцию") {
-                onDismiss()
-                onCollect(asset)
-            }
-            TextButton(onClick = { onDismiss(); onSave(asset) }) { Text("Сохранить файл") }
-            TextButton(onClick = { onDismiss(); onSend(asset) }) { Text("Поделиться файлом") }
-            if (onRemove != null) PostAction("trash", "Убрать из карусели") { onDismiss(); onRemove() }
         }
     }
 }
@@ -399,7 +373,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                             adjustments = false
                             compare = false
                         }, selected = document, enabled = !saving, caption = "Документ")
-                        MediaControlIcon("reset", "Повернуть на 90 градусов", { applyEdit(edit.copy(turns = (edit.turns + 1) % 4)) },
+                        MediaControlIcon("rotate", "Повернуть на 90 градусов", { applyEdit(edit.copy(turns = (edit.turns + 1) % 4)) },
                             enabled = !saving, caption = "Поворот")
                         MediaControlIcon("mirror", "Отразить по горизонтали", { applyEdit(edit.copy(mirror = !edit.mirror)) },
                             selected = edit.mirror, enabled = !saving, caption = "Отразить")
@@ -542,7 +516,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                     label = { Text("Текст") }, minLines = 3, maxLines = 10, enabled = !saving)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onSave(value.trim()) }, enabled = !saving && value.isNotBlank()) { Text("Сохранить") }
+                Button(onClick = { onSave(value) }, enabled = !saving && value.isNotBlank()) { Text("Сохранить") }
                 if (canReset) TextButton(onClick = { onSave(null) }, enabled = !saving) { Text("Вернуть оригинал") }
                 if (initial.isNotBlank()) TextButton(onClick = onDelete, enabled = !saving) { Text("Удалить весь текст", color = HubPalette.Danger) }
             }
@@ -558,6 +532,9 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     onSave: (String?) -> Unit,
     fresh: Boolean = false,
     sourceImage: File? = null,
+    versions: List<JSONObject> = emptyList(),
+    stale: Boolean = false,
+    onActivateVersion: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val displayed = saved.ifBlank { original }
@@ -569,6 +546,8 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     var beforeCheck by rememberSaveable { mutableStateOf<String?>(null) }
     var showOriginal by rememberSaveable(displayed, original) { mutableStateOf(false) }
     var compareWithPhoto by rememberSaveable { mutableStateOf(false) }
+    var reviewRevision by rememberSaveable { mutableStateOf<String?>(null) }
+    val review = versions.drop(1).firstOrNull { it.ocrRevision() == reviewRevision }
     val current = if (editing) draft else if (showOriginal) original else displayed
     val uncertainUnits = remember(current) { ambiguousOcrUnits(current) }
     val locked = saving || checking
@@ -607,6 +586,8 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding().imePadding()) {
             RecoverySheetHeader(if (editing) "Редактировать текст" else "Распознанный текст",
                 "Закрыть распознанный текст", onClose, locked)
+            if (stale) Text("Активная версия изменилась. Можно скопировать этот черновик и открыть актуальную версию заново.",
+                color = HubPalette.Danger, fontSize = 13.sp)
             val hasTextVersions = !editing && saved.isNotBlank() && original.isNotBlank() && saved != original
             if (sourceImage != null || hasTextVersions) Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -618,6 +599,24 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                 if (hasTextVersions) {
                     CompactChip("Сохранённый текст", selected = !showOriginal) { showOriginal = false }
                     CompactChip("Исходный OCR", selected = showOriginal) { showOriginal = true }
+                }
+            }
+            if (!editing && versions.size > 1) {
+                var open by remember { mutableStateOf(false) }
+                Box {
+                    TextButton(onClick = { open = true }, enabled = !locked) { Text("Версии OCR · ${versions.size}") }
+                    HubMenu(open, { open = false }) {
+                        versions.drop(1).asReversed().forEachIndexed { index, version ->
+                            DropdownMenuItem(text = {
+                                Column {
+                                    val label = if (version.text("editedText").isNotBlank()) "Выверенный текст" else "Исходный OCR"
+                                    Text("$label · ${index + 1}")
+                                    Text(version.text("editedText").ifBlank { version.text("text") }, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = HubPalette.Muted)
+                                }
+                            }, onClick = { open = false; reviewRevision = version.ocrRevision() })
+                        }
+                    }
                 }
             }
             if (compareWithPhoto && sourceImage != null) {
@@ -647,7 +646,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             feedback?.let { Text(it, color = HubPalette.Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp)) }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
                 HubIcon("star", "Автопроверка", ::checkText, enabled = !locked && current.isNotBlank())
-                HubIcon("clipboard", "Копировать", {
+                HubIcon("copy", "Копировать", {
                     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
                         ClipData.newPlainText("Распознанный текст", current))
                     feedback = "Текст скопирован"
@@ -668,12 +667,12 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                     HubIcon("edit", "Изменить", { draft = current; editing = true }, enabled = !locked)
                 }
                 HubIcon("download", "Сохранить", { onSave(current.trim()) },
-                    enabled = !locked && current.isNotBlank() && (!showOriginal || editing))
-                if (saved.isNotBlank() && !fresh) {
+                    enabled = !locked && !stale && current.isNotBlank() && (!showOriginal || editing))
+                if (saved.isNotBlank() && !fresh && !stale) {
                     var menu by remember { mutableStateOf(false) }
                     Box {
                         HubIcon("more", "Другие действия с текстом", { menu = true }, enabled = !locked)
-                        DropdownMenu(menu, { menu = false }, containerColor = HubPalette.Surface) {
+                        HubMenu(menu, { menu = false }, containerColor = HubPalette.Surface) {
                             DropdownMenuItem(text = { Text("Сбросить правки") }, onClick = { menu = false; onSave(null) })
                         }
                     }
@@ -681,6 +680,14 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             }
         }
     }
+    if (review != null) AlertDialog(onDismissRequest = { reviewRevision = null }, title = { Text("Версия распознавания") },
+        text = { SelectionContainer { Text(review.text("editedText").ifBlank { review.text("text") },
+            Modifier.verticalScroll(rememberScrollState())) } },
+        confirmButton = { TextButton(onClick = {
+            reviewRevision = null
+            onActivateVersion(review.ocrRevision())
+        }, enabled = !locked) { Text("Сделать активной") } },
+        dismissButton = { TextButton(onClick = { reviewRevision = null }) { Text("Закрыть") } })
 }
 
 /** Preserved source attribution for combined-carousels; navigation requires an explicit tap. */

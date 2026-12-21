@@ -24,16 +24,29 @@ internal object HubPalette {
 }
 
 internal object HubType {
+    val SheetTitle = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+    val PageTitle = TextStyle(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
     val Section = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
     val CardTitle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
     val Body = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
     val Metadata = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
+    val ReaderTitle = TextStyle(fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold)
+    val ReaderHeading = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
+    val ReaderBody = TextStyle(fontSize = 16.sp, lineHeight = 24.sp)
     val Navigation = Metadata.copy(fontWeight = FontWeight.Medium)
 }
 
 internal object HubDimensions {
     val TouchTarget = 48.dp
+    val ActionHeight = 52.dp
+    val FieldRadius = 12.dp
+    val CardRadius = 14.dp
+    val SheetRadius = 28.dp
+    val PagePadding = 16.dp
+    val ItemGap = 8.dp
+    val SectionGap = 16.dp
     val SourceBadge = 28.dp
+    val CatalogSourceBadge = 32.dp
 }
 
 private val RecoveryColors = lightColorScheme(
@@ -89,5 +102,13 @@ private val RecoveryColors = lightColorScheme(
 
 @Composable
 internal fun RecoveryTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = RecoveryColors, content = content)
+    val defaults = androidx.compose.material3.Typography()
+    MaterialTheme(colorScheme = RecoveryColors, typography = defaults.copy(
+        headlineSmall = HubType.PageTitle,
+        titleLarge = HubType.SheetTitle,
+        titleMedium = HubType.CardTitle,
+        bodyMedium = HubType.Body,
+        bodySmall = HubType.Metadata,
+        labelMedium = HubType.Navigation,
+    ), content = content)
 }

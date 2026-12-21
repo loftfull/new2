@@ -6,28 +6,35 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -37,11 +44,35 @@ import java.io.File
 private data class CenterMedia(val entry: LibraryEntry, val asset: JSONObject, val file: File)
 private data class CenterRequest(
     val task: AiCenterTask,
-    val config: RecoveryAiConfig,
+    val route: AiModelRoute,
     val sources: List<AiCenterSource>,
     val parameter: String,
     val photo: CenterMedia? = null,
-)
+) {
+    val config: RecoveryAiConfig get() = route.base
+}
+
+internal class AiWorkspaceDraft {
+    val transcripts = mutableStateMapOf<Pair<String, String?>, String>()
+    val answers = mutableMapOf<AiAnswerKey, AiAnswerDraft>()
+}
+
+internal data class AiAnswerKey(val task: AiCenterTask, val materialIds: List<String>, val attachmentId: String?)
+
+internal class AiAnswerDraft {
+    var result by mutableStateOf<AiCenterResult?>(null)
+    var answer by mutableStateOf("")
+    var savedId by mutableStateOf<String?>(null)
+    var savedAnswer by mutableStateOf<String?>(null)
+    var savedAiText by mutableStateOf<AiNoteText?>(null)
+}
+
+internal class AiWorkspaceDrafts : ViewModel() {
+    private val drafts = mutableMapOf<Triple<String, String, AiCenterMode>, AiWorkspaceDraft>()
+
+    fun get(project: String, scope: String, mode: AiCenterMode): AiWorkspaceDraft =
+        drafts.getOrPut(Triple(project, scope, mode)) { AiWorkspaceDraft() }
+}
 
 @Composable
 internal fun RecoveryAiCenter(
@@ -53,76 +84,216 @@ internal fun RecoveryAiCenter(
     onOpenSaved: (String) -> Unit,
     initialMode: AiCenterMode? = null,
     scopeName: String? = null,
+    collectionId: String? = null,
+    onSearch: (() -> Unit)? = null,
+    onImportSettings: (() -> Unit)? = null,
 ) {
+    val owner = LocalView.current.findViewTreeViewModelStoreOwner()
+    val drafts = remember(owner, session) { owner?.let { ViewModelProvider(it)[AiWorkspaceDrafts::class.java] } ?: session.workspaceDrafts }
     var mode by rememberSaveable(origin?.id, initialMode) { mutableStateOf(initialMode) }
     var chat by rememberSaveable(origin?.id) { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var librarian by rememberSaveable { mutableStateOf(false) }
+    var importActivity by rememberSaveable { mutableStateOf(false) }
+    var related by rememberSaveable { mutableStateOf(false) }
+    var choosingContext by remember { mutableStateOf(false) }
+    var choosingMaterials by remember { mutableStateOf(false) }
+    var contextFilter by rememberSaveable { mutableStateOf("library") }
+    var selectedIds by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val scope = rememberCoroutineScope()
+    var openingChat by remember { mutableStateOf(false) }
+    var scopeError by remember { mutableStateOf(false) }
+    val collections by store.collections.collectAsState()
+    val selectedCollection = collections.firstOrNull { contextFilter == "collection:${it.id}" }
+    val collectionContext = selectedCollection?.visibleMembers.orEmpty()
+    val selectedSection = remember(contextFilter) {
+        if (contextFilter.startsWith("section:")) runCatching { org.json.JSONArray(contextFilter.removePrefix("section:")).strings() }.getOrNull()
+        else null
+    }
+    val scoped = remember(entries, origin, contextFilter, selectedIds, collectionContext, selectedSection) {
+        when {
+            origin != null -> entries.filter { it.id == origin.id }
+            contextFilter == "notes" -> entries.filter(LibraryEntry::savedInNotes)
+            contextFilter == "selection" -> entries.filter { it.id in selectedIds }
+            contextFilter.startsWith("topic:") -> entries.filter { it.topic == contextFilter.removePrefix("topic:") }
+            contextFilter.startsWith("section:") -> entries.filter { entry ->
+                selectedSection == listOf(entry.topic, entry.topicSection)
+            }
+            contextFilter.startsWith("collection:") -> entries.filter { it.id in collectionContext }
+            else -> entries
+        }
+    }
+    val contextLabel = origin?.readerTitle ?: scopeName ?: when {
+        contextFilter == "notes" -> "Заметки"
+        contextFilter == "selection" -> "Выбрано ${scoped.size}"
+        contextFilter.startsWith("topic:") -> contextFilter.removePrefix("topic:")
+        contextFilter.startsWith("section:") -> selectedSection?.getOrNull(1) ?: "Подраздел"
+        contextFilter.startsWith("collection:") -> selectedCollection?.name ?: "Коллекция"
+        else -> "Вся медиатека"
+    }
+    fun openChat() {
+        if (openingChat) return
+        if (session.pending != null) { chat = true; return }
+        val conversation = when {
+            origin != null -> "material:${origin.id}"
+            collectionId != null -> "collection:$collectionId"
+            contextFilter == "selection" -> "selection:${selectedIds.sorted().joinToString(",")}"
+            else -> contextFilter
+        }
+        session.selectConversationScope(conversation)
+        if (conversation == "library") { chat = true; return }
+        val ids = scoped.mapTo(hashSetOf(), LibraryEntry::id)
+        val question = session.draft.text
+        openingChat = true
+        scopeError = false
+        scope.launch {
+            try {
+                val sources = withContext(Dispatchers.IO) {
+                    store.selectResearchSources(question, ids).take(4)
+                }
+                val source = if (sources.isNotEmpty()) RecoveryAiContext(contextLabel, "", sources.joinToString("\n\n") {
+                    "${it.title}\n${it.excerpt}"
+                }) else scoped.singleOrNull()?.let { RecoveryAiContext(it.readerTitle, it.url, aiCenterMaterialText(it)) }
+                // The selected scope is visible in the composer, and its exact excerpts remain subject to send consent.
+                session.attachment = source?.takeIf(RecoveryAiContext::available)?.let(RecoveryChatAttachment::Source)
+                chat = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                scopeError = true
+            } finally { openingChat = false }
+        }
+    }
     val activeMode = mode
     fun closeMode() {
         if (initialMode != null && onBack != null) onBack() else mode = null
     }
-    BackHandler(chat || activeMode != null || librarian) {
-        if (librarian) librarian = false else if (chat) chat = false else closeMode()
+    BackHandler(chat || activeMode != null || librarian || importActivity || related) {
+        if (importActivity) importActivity = false else if (related) related = false
+        else if (librarian) librarian = false else if (chat) chat = false else closeMode()
     }
     when {
-        librarian -> LibraryLibrarian(entries, store, { librarian = false }, onOpenSaved)
-        chat -> Column(Modifier.fillMaxSize()) {
-            HubIcon("back", "К AI-центру", { chat = false })
-            RecoveryAiChat(origin?.let { RecoveryAiContext(it.readerTitle, it.url, it.readerBody) }, session)
+        importActivity -> AiImportActivity(scoped, { importActivity = false }, onOpenSaved)
+        related -> DashboardConnections(scoped, store, { related = false }, onOpenSaved) {
+            related = false
+            mode = AiCenterMode.Assistant
         }
+        librarian -> LibraryLibrarian(scoped, store, { librarian = false }, onOpenSaved)
+        chat -> RecoveryAiChat(
+            context = origin?.let { RecoveryAiContext(it.readerTitle, it.url, it.readerBody) },
+            session = session,
+            entries = scoped,
+            onBack = { chat = false },
+            scopeLabel = contextLabel,
+        )
         activeMode != null -> key(activeMode) {
-            AiCenterWorkspace(activeMode, entries, store, session, origin, ::closeMode, { settings = true }, onOpenSaved, scopeName)
+            val draftScope = collectionId?.let { "collection:$it" } ?: origin?.let { "material:${it.id}" } ?: contextFilter
+            val draft = remember(drafts, store.projectId, draftScope, activeMode) { drafts.get(store.projectId, draftScope, activeMode) }
+            val workspaceEntries = if (origin != null && activeMode in setOf(AiCenterMode.Research, AiCenterMode.Editor, AiCenterMode.Assistant)) entries else scoped
+            AiCenterWorkspace(activeMode, workspaceEntries, store, session, origin, ::closeMode, { settings = true }, onOpenSaved, draft, scopeName)
         }
-        else -> Column(Modifier.fillMaxSize().testTag("ai-center").verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            CenterHeader("AI-центр", onBack, { settings = true }, backLabel = "К материалу")
-            if (origin != null) Text(origin.readerTitle, color = HubPalette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (origin == null && scopeName == null) {
-                val count = remember(entries) { entries.count { !it.collectionOnly && it.topic == "Без темы" } }
-                Surface(onClick = { librarian = true }, shape = RoundedCornerShape(14.dp), color = HubPalette.Soft,
-                    modifier = Modifier.fillMaxWidth().testTag("open-library-librarian")) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Glyph("folder", HubPalette.Accent, 22.dp)
-                        Column(Modifier.weight(1f)) {
-                            Text("AI-библиотекарь", fontWeight = FontWeight.SemiBold)
-                            Text("Без темы · ${materialCount(count)}", color = HubPalette.Muted, fontSize = 13.sp)
+        else -> CenterPage("AI-центр", Modifier.testTag("ai-center"), onBack, { settings = true },
+            backLabel = "К материалу", onSearch = onSearch, onHistory = { importActivity = true }) {
+            Box {
+                OutlinedButton(onClick = { choosingContext = true }, enabled = origin == null && scopeName == null && !openingChat,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-context")) {
+                    Text(contextLabel, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Glyph("down", HubPalette.Muted, 16.dp)
+                }
+                HubMenu(choosingContext, { choosingContext = false }) {
+                    fun choose(filter: String) { contextFilter = filter; choosingContext = false }
+                    HubMenuAction("Вся медиатека") { choose("library") }
+                    HubMenuAction("Заметки") { choose("notes") }
+                    HubMenuAction("Выбрать материалы") { choosingContext = false; choosingMaterials = true }
+                    entries.map(LibraryEntry::topic).distinct().sorted().forEach { topic ->
+                        HubMenuAction(topic) { choose("topic:$topic") }
+                        entries.filter { it.topic == topic }.mapNotNull(LibraryEntry::topicSection).distinct().sorted().forEach { section ->
+                            HubMenuAction("$topic / $section") { choose("section:" + org.json.JSONArray(listOf(topic, section))) }
                         }
-                        Glyph("next", HubPalette.Muted, 15.dp)
+                    }
+                    collections.forEach { collection ->
+                        HubMenuAction(collection.name) { choose("collection:${collection.id}") }
                     }
                 }
             }
-            AiCenterMode.entries.forEach { role ->
-                Surface(onClick = { mode = role }, shape = RoundedCornerShape(14.dp), color = HubPalette.Surface,
-                    modifier = Modifier.fillMaxWidth().testTag("ai-mode-${role.name}")) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.size(40.dp).background(role.color.surface, RoundedCornerShape(10.dp)), Alignment.Center) {
-                            Glyph(role.glyph, role.color.ink, 21.dp)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(role.title, color = HubPalette.Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                            Text(role.detail, color = HubPalette.Muted, fontSize = 13.sp, lineHeight = 17.sp)
-                        }
-                        Glyph("next", HubPalette.Muted, 15.dp)
+            TextButton(onClick = { settings = true }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                Text(if (session.config.provider == RecoveryAiProvider.OpenRouter && session.automaticTextModel)
+                    "Режим · бесплатный автовыбор" else "Режим · закреплённая модель")
+            }
+            DashboardQuestion(session, ::openChat)
+            if (scopeError) Text("Не удалось подобрать источники. Повторите попытку.", style = HubType.Metadata, color = HubPalette.Danger)
+            val count = remember(scoped) { scoped.count(LibraryEntry::canApplyLibrarianSuggestion) }
+            if (count > 0) PostAction("folder", "AI-библиотекарь · ${materialCount(count)} без темы") { librarian = true }
+            val tools = listOf(
+                DashboardTool("Распознать", "scan", "ai-mode-Recognition") { mode = AiCenterMode.Recognition },
+                DashboardTool("Видео", "play", "ai-mode-Video") { mode = AiCenterMode.Video },
+                DashboardTool("Создать", "edit", "ai-mode-Editor") { mode = AiCenterMode.Editor },
+                DashboardTool("Исследовать", "search", "ai-mode-Research") { mode = AiCenterMode.Research },
+                DashboardTool("Связи", "link", "ai-dashboard-connections") { related = true },
+            ) + listOfNotNull(onImportSettings?.let { DashboardTool("Сценарии", "tune", "ai-dashboard-scenarios", it) })
+            DashboardTools(tools)
+            val activeImports = remember(scoped) { scoped.count { it.importAiState in activeImportAiStates } }
+            PostAction("history", if (activeImports == 0) "AI-анализ при импорте" else "AI-анализ при импорте · активных $activeImports") {
+                importActivity = true
+            }
+            val recent = remember(entries, scoped) {
+                val ids = scoped.mapTo(hashSetOf(), LibraryEntry::id)
+                entries.asSequence().filter { result ->
+                    result.json.text("recoveryAiTask").isNotBlank() && result.aiCenterReferences().let { refs ->
+                        refs.isNotEmpty() && (result.id in ids || refs.any { it.text("materialId") in ids })
                     }
-                }
+                }.sortedByDescending(LibraryEntry::savedAt).take(3).toList()
             }
-            OutlinedButton(onClick = { chat = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("Открыть чат")
+            if (recent.isNotEmpty()) {
+                Text("Последние результаты", style = HubType.Section)
+                recent.forEach { result -> PostAction("document", result.readerTitle) { onOpenSaved(result.id) } }
             }
+            onImportSettings?.let { PostAction("settings", "Автоматическая обработка", it) }
         }
+    }
+    if (choosingMaterials) CenterSourcePicker(entries, selectedIds, entries.size.coerceAtLeast(1), { choosingMaterials = false }) { ids ->
+        selectedIds = ids
+        contextFilter = "selection"
+        choosingMaterials = false
     }
     if (settings) RecoveryAiSettingsSheet(session) { settings = false }
 }
 
+private val activeImportAiStates = setOf(ImportAiState.QUEUED, ImportAiState.ANALYZING)
+
 @Composable
-private fun CenterHeader(title: String, onBack: (() -> Unit)?, onSettings: () -> Unit, backLabel: String = "К AI-центру") {
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (onBack != null) HubIcon("back", backLabel, onBack)
-        Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        HubIcon("tune", "Настройки AI", onSettings)
+private fun AiImportActivity(entries: List<LibraryEntry>, onBack: () -> Unit, onOpen: (String) -> Unit) {
+    val tasks = remember(entries) {
+        entries.mapNotNull { entry -> importAiResultLabel(entry)?.let { entry to it } }
+            .sortedWith(compareByDescending<Pair<LibraryEntry, String>> { it.first.importAiState in activeImportAiStates }
+                .thenByDescending { it.first.noteModified }.thenBy { it.first.id })
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding).testTag("ai-import-activity")) {
+        HubPageHeader("AI-анализ при импорте", back = onBack, backLabel = "К AI-центру")
+        if (tasks.isEmpty()) {
+            Text("Задач AI-анализа при импорте пока нет", style = HubType.Body,
+                color = HubPalette.Muted, modifier = Modifier.padding(vertical = 16.dp))
+        } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = HubDimensions.PagePadding)) {
+            items(tasks, key = { it.first.id }) { (entry, status) ->
+                PostAction("document", "${entry.readerTitle}\n$status") { onOpen(entry.id) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CenterPage(title: String, modifier: Modifier, onBack: (() -> Unit)?, onSettings: () -> Unit,
+    backLabel: String = "К AI-центру", onSearch: (() -> Unit)? = null, onHistory: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding)) {
+        HubPageHeader(title, back = onBack, backLabel = backLabel) {
+            onSearch?.let { HubIcon("search", "Поиск в библиотеке", it) }
+            onHistory?.let { HubIcon("history", "Задачи AI", it) }
+            HubIcon("settings", "Настройки AI", onSettings)
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(bottom = HubDimensions.PagePadding),
+            verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap), content = content)
     }
 }
 
@@ -136,12 +307,18 @@ private fun AiCenterWorkspace(
     onBack: () -> Unit,
     onSettings: () -> Unit,
     onOpenSaved: (String) -> Unit,
+    workspace: AiWorkspaceDraft,
     scopeName: String? = null,
 ) {
     val app = LocalContext.current
     val scope = rememberCoroutineScope()
-    val byId = remember(entries) { entries.associateBy(LibraryEntry::id) }
-    val available = remember(entries, mode) { entries.filter { entry ->
+    val projectEntries by store.entries.collectAsState()
+    var importedImageIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val visibleEntries = remember(entries, projectEntries, importedImageIds) {
+        (entries + projectEntries.filter { it.id in importedImageIds }).distinctBy(LibraryEntry::id)
+    }
+    val byId = remember(visibleEntries) { visibleEntries.associateBy(LibraryEntry::id) }
+    val available = remember(visibleEntries, mode) { visibleEntries.filter { entry ->
         when (mode) {
             AiCenterMode.Recognition -> entry.visualAttachments.any { it.text("mimeType").startsWith("image/") }
             AiCenterMode.Video -> centerVideo(entry) != null || videoLink(entry)
@@ -152,16 +329,23 @@ private fun AiCenterWorkspace(
     var task by rememberSaveable { mutableStateOf(mode.tasks.first()) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var parameter by rememberSaveable(task) { mutableStateOf("") }
+    var researchSources by remember { mutableStateOf<List<AiCenterSource>>(emptyList()) }
+    var excludedResearchIds by remember { mutableStateOf(setOf<String>()) }
+    var researchSelection by remember { mutableStateOf(false) }
     var photoId by rememberSaveable { mutableStateOf<String?>(null) }
     var videoId by rememberSaveable { mutableStateOf<String?>(null) }
-    var transcriptDraft by remember { mutableStateOf("") }
     var addTranscript by rememberSaveable { mutableStateOf(false) }
     var transcriptOpen by rememberSaveable { mutableStateOf(false) }
+    var videoTab by rememberSaveable { mutableStateOf("Главное") }
+    var speechOptions by rememberSaveable { mutableStateOf(false) }
+    var combinedVideo by rememberSaveable { mutableStateOf(false) }
+    var pendingCamera by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var filePickerOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var speechLanguage by rememberSaveable { mutableStateOf(LocalSpeechLanguage.Russian) }
+    val speechPrefs = remember(app, store.projectId) { topicCatalogPreferences(app, store.projectId) }
+    var speechAuto by remember(speechPrefs) { mutableStateOf(speechPrefs.getString("instagram-speech-language", null)) }
     var request by remember { mutableStateOf<CenterRequest?>(null) }
-    var result by remember { mutableStateOf<AiCenterResult?>(null) }
-    var answer by remember { mutableStateOf("") }
-    var savedId by remember { mutableStateOf<String?>(null) }
-    var savedAnswer by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var operation by remember { mutableStateOf<Job?>(null) }
@@ -169,18 +353,47 @@ private fun AiCenterWorkspace(
     val busy = operation != null
     val config = session.config
     val canSend = config.error == null && (config.provider == RecoveryAiProvider.Custom || session.hasCredential)
-    val selection = selected.mapNotNull(byId::get)
+    val scopedResearch = researchSources.filter { it.id in byId && it.id !in excludedResearchIds }
+    val selection = if (researchSelection) scopedResearch.mapNotNull { byId[it.id] } else selected.mapNotNull(byId::get)
     val only = selection.singleOrNull()
+    val carouselSlides = remember(only, store) {
+        only?.let { carouselOcrSlides(it, store::localFile) }.orEmpty()
+    }
     val photos = remember(only, store) {
         only?.visualAttachments.orEmpty().mapNotNull { asset ->
             if (only == null || !asset.text("mimeType").startsWith("image/")) return@mapNotNull null
             store.localFile(asset)?.takeIf { it.length() > 0 }?.let { CenterMedia(only, asset, it) }
         }
     }
+    var carouselProgress by remember { mutableStateOf<CarouselOcrProgress?>(null) }
     val photo = photos.find { it.asset.text("id") == photoId } ?: photos.firstOrNull()
     val videos = remember(only) { only?.content.orEmpty().filter { it.text("mimeType").startsWith("video/") } }
     val video = videos.find { it.text("id") == videoId } ?: videos.firstOrNull()
+    val answerAttachment = when (mode) {
+        AiCenterMode.Recognition -> photo?.asset?.text("sha256")
+        AiCenterMode.Video -> video?.text("sha256")
+        else -> null
+    }
+    val answerKey = AiAnswerKey(task, selection.map(LibraryEntry::id),
+        answerAttachment ?: scopedResearch.takeIf { it.isNotEmpty() }?.joinToString(",") { it.inputHash })
+    val draft = remember(workspace, answerKey) { workspace.answers.getOrPut(answerKey) { AiAnswerDraft() } }
+    val result = draft.result
+    val answer = draft.answer
+    val editedAnswer = result != null && answer != recoveryAiPrefix(result.text, AiCenterAnswerLimit) && answer != draft.savedAnswer
+    var discardAnswer by remember(answerKey) { mutableStateOf(false) }
+    val previousNote = draft.savedId?.let { id -> projectEntries.firstOrNull { it.id == id } }
+    val canUpdateNote = previousNote != null && !previousNote.hasReaderBodyOverride && previousNote.aiNoteText() == draft.savedAiText
+    val transcriptKey = only?.id.orEmpty() to video?.text("sha256")
+    val transcriptDraft = workspace.transcripts[transcriptKey].orEmpty()
     val transcript = remember(only, video) { only?.availableVideoTranscript(video?.text("id")) }
+    val localVideo = remember(video, store) { video?.let { store.usableVideoFile(it) } }
+    val videoDuration by produceState(video?.optLong("durationMs")?.takeIf { it > 0 }, video, localVideo) {
+        value = video?.optLong("durationMs")?.takeIf { it > 0 } ?: withContext(Dispatchers.IO) { localVideo?.let(::readAiVideoDuration) }
+    }
+    val videoWindows = aiVideoWindowCount(videoDuration ?: 0)
+    var windowIndex by rememberSaveable(only?.id, video?.text("id"), video?.text("sha256")) { mutableLongStateOf(0) }
+    val analysisIndex = windowIndex.coerceIn(0, (videoWindows - 1).coerceAtLeast(0))
+    var sampledFrames by remember(localVideo, video?.text("sha256")) { mutableStateOf<AiFrameScan?>(null) }
     val minSources = if (mode == AiCenterMode.Research) 2 else 1
     val maxSources = if (mode in setOf(AiCenterMode.Recognition, AiCenterMode.Video)) 1 else AiCenterSourceLimit
 
@@ -200,10 +413,11 @@ private fun AiCenterWorkspace(
     }
     fun showResult(next: AiCenterResult) {
         require(next.text.isNotBlank()) { "Результат пуст" }
-        result = next
-        answer = recoveryAiPrefix(next.text, AiCenterAnswerLimit)
-        savedId = null
-        savedAnswer = null
+        draft.result = next
+        draft.answer = recoveryAiPrefix(next.text, AiCenterAnswerLimit)
+        draft.savedId = null
+        draft.savedAnswer = null
+        draft.savedAiText = null
     }
     fun openRequest() {
         val sources = when (mode) {
@@ -211,7 +425,7 @@ private fun AiCenterWorkspace(
             AiCenterMode.Video -> if (only != null && transcript != null) listOf(
                 aiCenterSource(only, "Транскрипция", formatCenterTranscript(transcript), video),
             ) else emptyList()
-            else -> selection.map { entry -> aiCenterSource(entry,
+            else -> if (researchSelection) scopedResearch else selection.map { entry -> aiCenterSource(entry,
                 if (entry.hasReaderBodyOverride) "Текст с правками пользователя" else "Сохранённый текст", aiCenterMaterialText(entry)) }
         }
         if (sources.size < minSources) return
@@ -220,7 +434,63 @@ private fun AiCenterWorkspace(
             return
         }
         if (!canSend) { onSettings(); return }
-        request = CenterRequest(task, config, sources, if (task.acceptsParameter) parameter else "", photo.takeIf { mode == AiCenterMode.Recognition })
+        val selectedPhoto = photo.takeIf { mode == AiCenterMode.Recognition }
+        val instruction = if (task.acceptsParameter) parameter else ""
+        try {
+            val payload = if (selectedPhoto == null) aiCenterTextPayload(config, task, sources, instruction) else null
+            val route = RecoveryAiSettings(app).prepareRoute(config, payload)
+            request = CenterRequest(task, route, sources, instruction, selectedPhoto)
+            error = null
+        } catch (problem: RecoveryAiServiceException) {
+            error = problem.message
+        }
+    }
+
+    fun clearResearch() {
+        researchSelection = false
+        researchSources = emptyList()
+        excludedResearchIds = emptySet()
+    }
+
+    fun selectImportedImage(id: String) {
+        importedImageIds = ArrayList((importedImageIds + id).takeLast(40))
+        photoId = null
+        selected = listOf(id)
+        task = AiCenterTask.Text
+        status = "Изображения сохранены в медиатеку"
+    }
+
+    val importImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val owned = filePickerOwner == store.projectId
+        filePickerOwner = null
+        if (owned && mode == AiCenterMode.Recognition && uris.isNotEmpty()) perform("Сохраняем изображения") {
+            selectImportedImage(importAiImages(app, store, uris, camera = false))
+        }
+    }
+    val camera = rememberLauncherForActivityResult(AiTakePicture()) { captured ->
+        val file = pendingCamera?.let { aiCameraFile(app, it) }
+        val owned = pendingCameraOwner == store.projectId
+        pendingCamera = null
+        pendingCameraOwner = null
+        if (!captured || file == null || busy || !owned) file?.delete()
+        else perform("Сохраняем снимок") {
+            try { selectImportedImage(importAiImages(app, store, listOf(aiCameraUri(app, file)), camera = true)) }
+            finally { file.delete() }
+        }
+    }
+    fun openCamera() {
+        var file: File? = null
+        try {
+            file = newAiCameraFile(app)
+            pendingCamera = file.name
+            pendingCameraOwner = store.projectId
+            camera.launch(aiCameraUri(app, file))
+        } catch (_: Exception) {
+            file?.delete()
+            pendingCamera = null
+            pendingCameraOwner = null
+            error = "Не удалось открыть приложение камеры"
+        }
     }
 
     val importText = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -232,7 +502,7 @@ private fun AiCenterWorkspace(
                 Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(output.toByteArray())).toString()
             }
             withContext(Dispatchers.Default) { parseAiTranscript(raw) }
-            transcriptDraft = raw
+            workspace.transcripts[transcriptKey] = recoveryAiPrefix(raw, 256_000)
             addTranscript = true
         }
     }
@@ -245,22 +515,40 @@ private fun AiCenterWorkspace(
             status = "Документ сохранён"
         }
     }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
-        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp).testTag("ai-workspace-${mode.name}"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CenterHeader(mode.title, onBack, onSettings)
+    CenterPage(mode.title, Modifier.imePadding().testTag("ai-workspace-${mode.name}"), onBack, onSettings) {
         OutlinedButton(onClick = { picking = true }, enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-select")) {
             Text(if (selection.isEmpty()) "Выбрать материалы" else "Выбрано материалов · ${selection.size}")
         }
+        if (mode == AiCenterMode.Recognition) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    filePickerOwner = store.projectId
+                    runCatching { importImages.launch(arrayOf("image/*")) }.onFailure {
+                        filePickerOwner = null
+                        error = "Не удалось открыть выбор файлов"
+                    }
+                }, enabled = !busy && !editedAnswer && pendingCamera == null && filePickerOwner == null,
+                    modifier = Modifier.weight(1f).heightIn(min = HubDimensions.TouchTarget).testTag("ai-ocr-files")) {
+                    Text("Файлы")
+                }
+                OutlinedButton(onClick = ::openCamera, enabled = !busy && !editedAnswer && pendingCamera == null && filePickerOwner == null,
+                    modifier = Modifier.weight(1f).heightIn(min = HubDimensions.TouchTarget).testTag("ai-ocr-camera")) {
+                    Text("Камера")
+                }
+            }
+            Text("Новые изображения сохраняются в медиатеку", style = HubType.Metadata, color = HubPalette.Muted)
+        }
         if (scopeName != null) Text(scopeName, color = HubPalette.Muted, fontSize = 13.sp)
         if (selection.isEmpty()) Text(
             if (available.isEmpty()) "В библиотеке пока нет подходящих материалов"
-            else if (minSources == 2) "Выберите от двух до четырёх материалов для сравнения"
+            else if (minSources == 2) "Выберите материалы вручную или найдите источники по вопросу"
             else "Выберите материал из библиотеки",
             color = HubPalette.Muted, fontSize = 13.sp,
         )
-        selection.forEach { Text(it.readerTitle, color = HubPalette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp) }
+        if (!researchSelection) selection.forEach {
+            Text(it.readerTitle, color = HubPalette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+        }
         if (mode.tasks.size > 1) {
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -273,36 +561,152 @@ private fun AiCenterWorkspace(
             if (photo != null) LocalPicture(photo.file, "Выбранное изображение", Modifier.fillMaxWidth().height(158.dp),
                 fit = true, target = 440)
             else Text("Сначала сохраните изображение в приложении", color = HubPalette.Muted)
+            if (task == AiCenterTask.Text && carouselSlides.size > 1) OutlinedButton(
+                enabled = !busy && !editedAnswer,
+                onClick = {
+                    perform("Распознаём карусель") {
+                        carouselProgress = CarouselOcrProgress(0, carouselSlides.size)
+                        try {
+                            val output = scanAiCarousel(only, carouselSlides, onProgress = { carouselProgress = it }) {
+                                scanAiCenterPhoto(app, it).text
+                            }
+                            showResult(output)
+                        } finally { carouselProgress = null }
+                    }
+                }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-carousel-ocr"),
+            ) { Text("Распознать изображения карусели · ${carouselSlides.size}") }
+
         }
         if (mode == AiCenterMode.Video && only != null) {
             if (videos.size > 1) CenterAttachmentChoice("Видео", videos, video?.text("id"), !busy) {
                 videoId = it
                 addTranscript = false
-                transcriptDraft = ""
+                speechOptions = false
+            }
+            val duration = videoDuration
+            Text(listOfNotNull(only.sourceLabel(), duration?.let(::playbackTime),
+                if (localVideo != null) "Исходник на устройстве" else "Доступны сохранённые данные").joinToString(" · "),
+                style = HubType.Metadata, color = HubPalette.Muted)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Главное", "Главы", "Текст", "Кадры").forEach { tab ->
+                    CompactChip(tab, videoTab == tab) { videoTab = tab }
+                }
+            }
+            when (videoTab) {
+                "Главное" -> if (localVideo != null) {
+                    val preview by produceState<android.graphics.Bitmap?>(null, localVideo) {
+                        value = withContext(Dispatchers.IO) { videoThumbnail(localVideo, 480) }
+                    }
+                    preview?.let { frame ->
+                        androidx.compose.foundation.Image(frame.asImageBitmap(), "Превью видео",
+                            Modifier.fillMaxWidth().height(132.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                    }
+                }
+                "Текст" -> Text(transcript?.let(::formatCenterTranscript)?.let { recoveryAiPrefix(it, 12_000) }
+                    ?: "Транскрипции пока нет", style = HubType.Body)
+                "Главы" -> Text(transcript?.takeIf { it.cues.any { cue -> cue.startMs != null } }?.let(::localTranscriptOutline)
+                    ?: "Для глав нужна транскрипция с таймкодами", style = HubType.Body)
+                "Кадры" -> {
+                    if (localVideo == null || duration == null) Text("Для кадров нужен сохранённый видеофайл с известной продолжительностью",
+                        style = HubType.Metadata, color = HubPalette.Muted)
+                    else OutlinedButton(enabled = !busy, onClick = {
+                        perform("Распознаём текст выбранных кадров") {
+                            sampledFrames = scanAiVideoFrames(app, localVideo, duration)
+                        }
+                    }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) { Text("Проверить три точки видео") }
+                    sampledFrames?.let { scan ->
+                        val failed = if (scan.failures > 0) " · ошибок обработки: ${scan.failures}" else ""
+                        Text("Локальный OCR · текст: ${scan.frames.size} из ${scan.attempted} кадров$failed",
+                            style = HubType.Metadata, color = HubPalette.Muted)
+                        scan.frames.forEach { frame ->
+                            Text("Около ${playbackTime(frame.timeMs)}", style = HubType.CardTitle)
+                            SelectionContainer { Text(frame.text, style = HubType.Body) }
+                        }
+                        if (scan.frames.isNotEmpty() && video != null) TextButton(enabled = !busy && !editedAnswer, onClick = {
+                            val text = scan.frames.joinToString("\n\n") { frame ->
+                                "## Около ${playbackTime(frame.timeMs)}\n${frame.text}"
+                            }
+                            val source = aiCenterSource(only, "Кадры видео", text, video)
+                            showResult(AiCenterResult(AiCenterTask.Text, text, listOf(source), "Локальный OCR кадров"))
+                        }) { Text("Открыть текст кадров в результате") }
+                    }
+                }
             }
             Text(if (transcript != null) "Транскрипция доступна" else "Добавьте доступную транскрипцию или субтитры",
                 fontSize = 14.sp, color = HubPalette.Muted)
+            if (transcript != null) Text("Главы и тезисы строятся по доступной транскрипции. Кадры видео в запрос не входят.",
+                style = HubType.Metadata, color = HubPalette.Muted)
+            else if (localVideo == null) Text("Локального файла нет. Для анализа можно добавить текст или субтитры.",
+                style = HubType.Metadata, color = HubPalette.Muted)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(enabled = !busy, onClick = { addTranscript = true }) { Text("Вставить текст") }
                 TextButton(enabled = !busy, onClick = { importText.launch(arrayOf("*/*")) }) { Text("Открыть файл") }
+            }
+            if (localVideo != null) {
+                Button(enabled = !busy && !editedAnswer && duration != null,
+                    onClick = { combinedVideo = true; speechOptions = true },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-video-combined")) {
+                    Text("Анализировать речь и кадры")
+                }
+                OutlinedButton(enabled = !busy, onClick = { combinedVideo = false; speechOptions = true },
+                    modifier = Modifier.fillMaxWidth()) { Text("Распознать речь на устройстве") }
             }
             if (transcript != null) {
                 TextButton(onClick = { transcriptOpen = !transcriptOpen }) { Text(if (transcriptOpen) "Скрыть транскрипцию" else "Показать транскрипцию") }
                 if (transcriptOpen) OutlinedTextField(recoveryAiPrefix(formatCenterTranscript(transcript), 12_000), {},
                     Modifier.fillMaxWidth(), readOnly = true, maxLines = 10)
-                if (transcript.cues.any { it.startMs != null }) OutlinedButton(enabled = !busy, onClick = {
+                if (transcript.cues.any { it.startMs != null }) OutlinedButton(enabled = !busy && !editedAnswer, onClick = {
                     val source = aiCenterSource(only, "Транскрипция", formatCenterTranscript(transcript), video)
                     showResult(AiCenterResult(task, localTranscriptOutline(transcript), listOf(source), "По таймкодам"))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Список таймкодов") }
             }
         }
         if (task.acceptsParameter) {
-            OutlinedTextField(parameter, { parameter = recoveryAiPrefix(it, 400) }, Modifier.fillMaxWidth(), enabled = !busy,
+            OutlinedTextField(parameter, {
+                parameter = recoveryAiPrefix(it, 400)
+                if (researchSelection) {
+                    researchSources = emptyList()
+                    excludedResearchIds = emptySet()
+                    error = null
+                }
+            }, Modifier.fillMaxWidth().testTag("ai-center-parameter"), enabled = !busy,
                 label = { Text(when (task) {
                     AiCenterTask.Translation -> "Язык перевода"
                     AiCenterTask.Compare -> "Вопрос для сравнения"
                     else -> "Цель или задача"
                 }) }, maxLines = 3)
+        }
+        if (mode == AiCenterMode.Research) {
+            Text("Подходящих материалов · ${available.size}", style = HubType.Metadata, color = HubPalette.Muted)
+            OutlinedButton(onClick = {
+                val question = parameter
+                val allowed = available.mapTo(hashSetOf(), LibraryEntry::id)
+                perform("Ищем источники на устройстве") {
+                    val found = withContext(Dispatchers.IO) {
+                        val searchContext = coroutineContext
+                        store.selectResearchSources(question, allowed) { searchContext.ensureActive() }
+                    }
+                    clearResearch()
+                    researchSelection = true
+                    researchSources = found
+                    if (found.size < minSources) {
+                        error = "Найдено меньше двух источников. Уточните вопрос или выберите материалы вручную."
+                    }
+                }
+            }, enabled = !busy && !editedAnswer && available.size >= minSources && researchTerms(parameter).isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-research-find")) {
+                Text("Подобрать источники")
+            }
+            if (researchSources.isNotEmpty()) {
+                Text("Выберите фрагменты для запроса. Поиск выполнен на устройстве.",
+                    style = HubType.Metadata, color = HubPalette.Muted)
+                researchSources.filter { it.id in byId }.forEach { source ->
+                    HubSelectionRow(source.title, source.id !in excludedResearchIds, {
+                        excludedResearchIds = if (source.id in excludedResearchIds) excludedResearchIds - source.id
+                            else excludedResearchIds + source.id
+                    }, enabled = !busy, multiple = true)
+                }
+            }
         }
         val localOcr = mode == AiCenterMode.Recognition && task == AiCenterTask.Text
         val enabled = selection.size >= minSources && (mode != AiCenterMode.Video || transcript != null)
@@ -315,11 +719,11 @@ private fun AiCenterWorkspace(
                 showResult(AiCenterResult(task, ocr.text,
                     listOf(aiCenterSource(target.entry, "Изображение", "", target.asset)), ocr.engine))
             }
-        }, enabled = photo != null && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Распознать на устройстве") }
+        }, enabled = photo != null && !busy && !editedAnswer, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Распознать на устройстве") }
         val visionReady = mode != AiCenterMode.Recognition || config.supportsAiCenterVision
         val needsSetup = !visionReady || !canSend
         Button(onClick = { if (needsSetup) onSettings() else openRequest() },
-            enabled = (needsSetup || enabled) && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-run")) {
+            enabled = (needsSetup || enabled && !editedAnswer) && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-run")) {
             Text(when {
                 !visionReady -> "Настроить модель для изображений"
                 !canSend -> "Настроить провайдера"
@@ -330,8 +734,14 @@ private fun AiCenterWorkspace(
         if (!visionReady) Text("Для анализа изображения выберите OpenAI или совместимую модель на своём сервере.",
             color = HubPalette.Muted, fontSize = 13.sp)
         if (busy) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(action, color = HubPalette.Muted, fontSize = 13.sp)
+            val progress = carouselProgress
+            if (progress == null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(action, color = HubPalette.Muted, fontSize = 13.sp)
+            } else {
+                LinearProgressIndicator(progress = { progress.inspected.toFloat() / progress.total }, modifier = Modifier.fillMaxWidth())
+                Text("$action · ${progress.inspected} из ${progress.total}", color = HubPalette.Muted, fontSize = 13.sp)
+            }
             if (action !in setOf("Сохранение заметки", "Экспорт Markdown")) TextButton(onClick = { operation?.cancel() }) { Text("Отменить") }
         }
         error?.let { Text(it, color = HubPalette.Danger) }
@@ -339,10 +749,15 @@ private fun AiCenterWorkspace(
         result?.let { output ->
             HorizontalDivider(color = HubPalette.Border)
             Text("Результат · ${output.engine}", fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(answer, { answer = recoveryAiPrefix(it, AiCenterAnswerLimit) },
+            if (output.task == AiCenterTask.Video && output.sources.none { it.kind == AiVideoEvidenceKind } &&
+                output.sources.isNotEmpty()) Text(
+                if (output.sources.any(AiCenterSource::truncated)) "Источник · фрагмент транскрипции"
+                else "Источник · доступная транскрипция", style = HubType.Metadata, color = HubPalette.Muted)
+            OutlinedTextField(answer, { draft.answer = recoveryAiPrefix(it, AiCenterAnswerLimit) },
                 Modifier.fillMaxWidth().testTag("ai-center-result"), enabled = !busy, label = { Text("Текст результата") }, minLines = 5)
+            if (editedAnswer) TextButton(onClick = { discardAnswer = true }, enabled = !busy) { Text("Сбросить правки результата") }
             output.sources.forEachIndexed { index, source ->
-                Text("[${index + 1}] ${source.title}", color = HubPalette.Muted, fontSize = 13.sp)
+                Text("[${index + 1}] ${source.label}", color = HubPalette.Muted, fontSize = 13.sp)
             }
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -351,34 +766,54 @@ private fun AiCenterWorkspace(
                 }) { Text("Копировать") }
                 TextButton(enabled = answer.isNotBlank() && !busy, onClick = { exportFile.launch("ai-result.md") }) { Text("Скачать Markdown") }
             }
-            Button(enabled = answer.isNotBlank() && !busy, onClick = {
-                val saved = savedId
-                if (saved != null && savedAnswer == answer) onOpenSaved(saved)
+            Button(enabled = answer.isNotBlank() && output.sources.isNotEmpty() && !busy, onClick = {
+                val saved = draft.savedId
+                val latest = saved?.let { id -> store.entries.value.firstOrNull { it.id == id } }
+                val unchanged = latest != null && !latest.hasReaderBodyOverride && latest.aiNoteText() == draft.savedAiText
+                if (canUpdateNote && !unchanged) status = "Заметка изменилась. Можно сохранить отдельную копию."
+                else if (unchanged && draft.savedAnswer == answer) onOpenSaved(checkNotNull(saved))
                 else {
                     val text = answer
                     perform("Сохранение заметки") {
-                        savedId = withContext(Dispatchers.IO) { store.saveAiCenterResult(output, text, saved) }
-                        savedAnswer = text
-                        status = "Заметка сохранена в теме AI"
+                        val (savedId, savedAiText) = withContext(Dispatchers.IO) {
+                            synchronized(store) {
+                                val id = store.saveAiCenterResult(output, text, saved.takeIf { unchanged },
+                                    expectedAiText = draft.savedAiText)
+                                id to store.find(id)?.aiNoteText()
+                            }
+                        }
+                        draft.savedId = savedId
+                        draft.savedAiText = savedAiText
+                        draft.savedAnswer = text
+                        status = if (saved != null && !unchanged) "Сохранена отдельная заметка в теме AI" else "Заметка сохранена в теме AI"
                     }
                 }
             }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(when {
-                    savedId == null -> "Сохранить заметку"
-                    savedAnswer != answer -> "Сохранить изменения"
+                    draft.savedId == null -> "Сохранить заметку"
+                    !canUpdateNote -> "Сохранить отдельную заметку"
+                    draft.savedAnswer != answer -> "Сохранить изменения"
                     else -> "Открыть заметку"
                 })
             }
         }
     }
+    if (discardAnswer) AlertDialog(onDismissRequest = { discardAnswer = false }, title = { Text("Сбросить правки результата?") },
+        text = { Text("Вернётся последний сохранённый текст или исходный ответ.") },
+        confirmButton = { TextButton(onClick = {
+            draft.answer = draft.savedAnswer ?: recoveryAiPrefix(draft.result?.text.orEmpty(), AiCenterAnswerLimit)
+            discardAnswer = false
+        }) { Text("Сбросить") } },
+        dismissButton = { TextButton(onClick = { discardAnswer = false }) { Text("Отмена") } })
     if (picking) CenterSourcePicker(available, selected, maxSources, { picking = false }) { next ->
+        clearResearch()
         if (next != selected) {
             selected = next
             photoId = null
             videoId = null
-            transcriptDraft = ""
             addTranscript = false
             transcriptOpen = false
+            speechOptions = false
         }
         picking = false
     }
@@ -387,7 +822,10 @@ private fun AiCenterWorkspace(
             Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 RecoverySheetHeader("Транскрипция", "Закрыть транскрипцию", { addTranscript = false }, busy)
-                OutlinedTextField(transcriptDraft, { transcriptDraft = recoveryAiPrefix(it, 256_000) }, Modifier.fillMaxWidth(),
+                OutlinedTextField(transcriptDraft, { value ->
+                    if (value.isEmpty()) workspace.transcripts.remove(transcriptKey)
+                    else workspace.transcripts[transcriptKey] = recoveryAiPrefix(value, 256_000)
+                }, Modifier.fillMaxWidth(),
                     enabled = !busy, label = { Text("Текст, SRT или WebVTT") }, minLines = 5, maxLines = 10)
                 error?.let { Text(it, color = HubPalette.Danger) }
                 Button(enabled = transcriptDraft.isNotBlank() && !busy, onClick = {
@@ -400,7 +838,7 @@ private fun AiCenterWorkspace(
                             }
                         }
                         addTranscript = false
-                        transcriptDraft = ""
+                        workspace.transcripts.remove(transcriptKey)
                         status = "Транскрипция сохранена"
                     }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Сохранить транскрипцию") }
@@ -408,25 +846,141 @@ private fun AiCenterWorkspace(
             }
         }
     }
+    if (speechOptions && only != null && video != null && localVideo != null) {
+        val language = speechLanguage
+        val installed = localSpeechModelInstalled(app, language)
+        RecoverySheet(onDismiss = { if (!busy) speechOptions = false }, busy = busy) {
+            Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
+                RecoverySheetHeader(if (combinedVideo) "Речь и кадры" else "Распознавание речи",
+                    "Закрыть распознавание", { speechOptions = false }, busy)
+                Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(if (combinedVideo) "Распознавание речи и до трёх кадров на устройстве."
+                        else "Первые 3 минуты видео. Распознавание выполняется на устройстве.", color = HubPalette.Muted)
+                    if (combinedVideo && videoWindows > 1) {
+                        val window = aiVideoWindow(checkNotNull(videoDuration), analysisIndex)
+                        Text("Участок ${analysisIndex + 1} из $videoWindows · ${playbackTime(window.startMs)}–${playbackTime(window.endMs)}",
+                            modifier = Modifier.testTag("ai-video-window"), color = HubPalette.Muted)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { windowIndex = analysisIndex - 1 },
+                                enabled = !busy && analysisIndex > 0,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Назад") }
+                            OutlinedButton(onClick = { windowIndex = analysisIndex + 1 },
+                                enabled = !busy && analysisIndex + 1 < videoWindows,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Далее") }
+                        }
+                    }
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (option in LocalSpeechLanguage.entries) {
+                            FilterChip(selected = option == language, enabled = !busy,
+                                onClick = { speechLanguage = option }, label = { Text(option.label) })
+                        }
+                    }
+                    if (!installed) Text("Для первого запуска нужна модель языка · ${language.bytes / 1_000_000} МБ",
+                        fontSize = 13.sp, color = HubPalette.Muted)
+                    if (!combinedVideo) {
+                        val automatic = speechAuto == language.name
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Switch(checked = automatic, enabled = !busy && (installed || automatic), onCheckedChange = { enable ->
+                                speechAuto = language.name.takeIf { enable }
+                                speechPrefs.edit().putString("instagram-speech-language", speechAuto).apply()
+                            }, modifier = Modifier.testTag("auto-instagram-speech"))
+                            Text(if (installed || automatic) "Автоматически уточнять темы Instagram"
+                                else "Автоклассификация станет доступна после установки модели", fontSize = 13.sp)
+                        }
+                        if (installed || automatic) Text("При загрузке видео без темы анализируются первые 45 секунд. Аудио остаётся на устройстве. Текст этой проверки не сохраняется.",
+                            fontSize = 13.sp, color = HubPalette.Muted)
+                    }
+                    error?.let { Text(it, color = HubPalette.Danger) }
+                }
+                if (busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(action, Modifier.weight(1f), color = HubPalette.Muted)
+                        TextButton(onClick = { operation?.cancel() }) { Text("Отмена") }
+                    }
+                } else {
+                    Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
+                        perform(if (installed) "Распознаём речь" else "Загружаем модель речи") {
+                            val file = withContext(Dispatchers.IO) { store.usableVideoFile(video, verifySha256 = true) }
+                                ?: error("Файл видео недоступен или повреждён")
+                            if (combinedVideo) {
+                                val duration = checkNotNull(videoDuration) { "Продолжительность видео неизвестна" }
+                                val output = inspectLocalAiVideo(app, file, duration, language,
+                                    windowIndex = analysisIndex, onStage = { action = it }) {
+                                    if (!installed) {
+                                        action = "Загружаем модель речи"
+                                        installLocalSpeechModel(app, language)
+                                    }
+                                }
+                                sampledFrames = output.frames
+                                showResult(aiVideoEvidenceResult(only, video, output))
+                                speechOptions = false
+                                videoTab = "Главное"
+                            } else {
+                                if (!installed) installLocalSpeechModel(app, language)
+                                action = "Распознаём речь"
+                                val result = try { transcribeLocalVideo(app, file, language) }
+                                catch (_: kotlinx.coroutines.TimeoutCancellationException) { error("Распознавание заняло слишком много времени") }
+                                catch (_: LinkageError) { error("Распознавание речи недоступно на этом устройстве") }
+                                workspace.transcripts[transcriptKey] = result.asWebVtt()
+                                speechOptions = false
+                                addTranscript = true
+                            }
+                        }
+                    }) { Text(if (installed) "Распознать" else "Скачать модель и распознать") }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
     request?.let { pending ->
+        var expanded by remember(pending) { mutableStateOf(setOf<Int>()) }
         AlertDialog(onDismissRequest = { request = null }, title = { Text("Отправить в ${pending.config.provider.label}?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(pending.config.model + " · " + pending.config.endpoint?.host.orEmpty())
+                    AiModelRouteConsent(pending.route)
                     Text(if (pending.photo != null) "Отправится выбранное изображение и команда «${pending.task.label}»."
                         else "Отправятся названия и фрагменты текста, включая ссылки внутри них. История чата не прикладывается.")
-                    if (pending.photo == null && pending.parameter.isNotBlank()) Text("Дополнение · ${pending.parameter}")
-                    pending.sources.forEach { source ->
-                        Text(source.title, fontWeight = FontWeight.SemiBold)
-                        if (source.truncated) Text("Отрывок · первые ${source.excerpt.length} символов")
-                        if (source.excerpt.isNotBlank()) Text(recoveryAiPrefix(source.excerpt, 160), fontSize = 12.sp)
+                    if (pending.photo != null) {
+                        LocalPicture(pending.photo.file, "Изображение для отправки", Modifier.fillMaxWidth().height(132.dp), fit = true)
+                    } else {
+                        Text("${pending.sources.sumOf { it.excerpt.length }} символов из материалов", color = HubPalette.Muted)
+                        if (pending.parameter.isNotBlank()) Text("Дополнение · ${pending.parameter.trim()}")
                     }
-                    Text(pending.config.provider.tariffFor(pending.config.model), color = HubPalette.Muted)
+                    pending.sources.forEachIndexed { index, source ->
+                        Text(source.title, fontWeight = FontWeight.SemiBold)
+                        if (source.excerptStart != null) {
+                            Text("${source.kind} · ${source.excerpt.length} символов", color = HubPalette.Muted)
+                        } else if (source.truncated) Text("Отрывок · первые ${source.excerpt.length} символов")
+                        if (source.excerpt.length > 160) TextButton(onClick = {
+                            expanded = if (index in expanded) expanded - index else expanded + index
+                        }, modifier = Modifier.testTag("ai-confirm-source-$index")) {
+                            Text(if (index in expanded) "Свернуть текст" else "Показать весь отправляемый текст")
+                        }
+                        if (source.excerpt.isNotBlank()) SelectionContainer {
+                            Text(if (index in expanded || source.excerpt.length <= 160) source.excerpt
+                                else recoveryAiPrefix(source.excerpt, 160) + "…", fontSize = 13.sp)
+                        }
+                    }
+                    if (!pending.route.automatic) Text(pending.config.provider.tariffFor(pending.config.model), color = HubPalette.Muted)
                 }
             },
             confirmButton = { TextButton(onClick = {
                 request = null
                 perform("Ждём ответ модели") {
+                    val settings = RecoveryAiSettings(app)
+                    settings.verifyRoute(pending.route)
+                    if (pending.sources.any { it.excerptStart != null }) withContext(Dispatchers.IO) {
+                        check(pending.sources.all { source ->
+                            if (source.id !in byId) return@all false
+                            val entry = store.find(source.id)
+                            entry != null && resolveAiCenterReference(source.reference(), listOf(entry)) != null
+                        }) { "Один из источников изменился. Подберите фрагменты снова." }
+                    }
                     val response = if (pending.photo != null) {
                         val photoRequest = pending.photo
                         val current = withContext(Dispatchers.IO) {
@@ -436,15 +990,16 @@ private fun AiCenterWorkspace(
                         }
                         check(current == photoRequest.file) { "Изображение изменилось. Выберите его заново." }
                         val consent = withContext(Dispatchers.IO) { confirmAiCenterVision(pending.config, photoRequest.file) }
-                        recognizeAiCenterPhoto(app, photoRequest.file, pending.config, consent, pending.task)
+                        settings.verifyRoute(pending.route)
+                        AiRoutedAnswer(recognizeAiCenterPhoto(app, photoRequest.file, pending.config, consent, pending.task, pending.route),
+                            pending.config.model)
                     } else {
-                        val access = withContext(Dispatchers.IO) { RecoveryAiSettings(app).credential(pending.config) }
-                        check(access.isNotBlank() || pending.config.provider == RecoveryAiProvider.Custom) { "Добавьте ключ в настройках AI" }
-                        RecoveryAiClient(app).send(pending.config, access,
-                            aiCenterTextPayload(pending.config, pending.task, pending.sources, pending.parameter))
+                        RecoveryAiOrchestrator(settings, RecoveryAiClient(app)).execute(pending.route, { target ->
+                            aiCenterTextPayload(target, pending.task, pending.sources, pending.parameter)
+                        })
                     }
-                    val text = if (pending.task == AiCenterTask.Video) verifiedVideoAnswer(response, pending.sources.single()) else response
-                    showResult(AiCenterResult(pending.task, text, pending.sources, pending.config.provider.label + " · " + pending.config.model))
+                    val text = if (pending.task == AiCenterTask.Video) verifiedVideoAnswer(response.text, pending.sources.single()) else response.text
+                    showResult(AiCenterResult(pending.task, text, pending.sources, pending.config.provider.label + " · " + response.requestedModel))
                 }
             }, modifier = Modifier.testTag("ai-center-confirm")) { Text("Отправить") } },
             dismissButton = { TextButton(onClick = { request = null }) { Text("Отмена") } })
@@ -462,7 +1017,7 @@ private fun CenterAttachmentChoice(label: String, assets: List<JSONObject>, id: 
         OutlinedButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
             Text("$label · ${assets.indexOfFirst { it.text("id") == id } + 1} из ${assets.size}")
         }
-        DropdownMenu(open, { open = false }) {
+        HubMenu(open, { open = false }) {
             assets.forEachIndexed { index, asset ->
                 DropdownMenuItem(text = { Text("$label ${index + 1}") }, onClick = { onSelect(asset.text("id")); open = false })
             }
@@ -471,7 +1026,7 @@ private fun CenterAttachmentChoice(label: String, assets: List<JSONObject>, id: 
 }
 
 @Composable
-private fun CenterSourcePicker(
+internal fun CenterSourcePicker(
     entries: List<LibraryEntry>,
     selected: List<String>,
     limit: Int,

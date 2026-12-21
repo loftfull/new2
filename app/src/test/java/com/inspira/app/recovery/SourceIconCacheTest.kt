@@ -52,6 +52,25 @@ class SourceIconCacheTest {
         })
     }
 
+    @Test fun orbitUsesTheExactImportedVcOriginWhilePackagedBrandsSkipFaviconRequests() {
+        val cache = SourceIconCache(context)
+        val vcs = "https://www.vc.ru/design/fixture?token=local"
+        val packaged = listOf("https://github.com/user/project", "https://www.reddit.com/r/example/",
+            "https://dzen.ru/a/example", "https://max.ru/c/fixture")
+        val bytes = png()
+        val requested = mutableListOf<String>()
+        fun recordResponse(url: String): SourceIconResponse {
+            requested += url
+            return SourceIconResponse(bytes, "image/png", url)
+        }
+        assertTrue(cache.cacheForImportedUrl(vcs, fetch = ::recordResponse))
+        for (url in packaged) assertFalse(cache.cacheForImportedUrl(url, fetch = ::recordResponse))
+        assertEquals(listOf("https://www.vc.ru/favicon.ico"), requested)
+        assertArrayEquals(bytes, cache.cachedIcon(orbitSourceIconCacheKey("VC"))?.readBytes())
+        val entries = (packaged + vcs).map { url -> LibraryEntry(org.json.JSONObject().put("sourceUrl", url)) }
+        assertEquals(listOf(vcs), sourceIconBackfillUrls(entries))
+    }
+
     @Test fun importCachesOnlyTheOriginalOriginAndRefreshFailureKeepsOfflineImage() {
         val bytes = png()
         var clock = 1_000_000L

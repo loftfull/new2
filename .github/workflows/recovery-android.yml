@@ -32,6 +32,16 @@ jobs:
       - uses: android-actions/setup-android@v3
       - name: Install Android SDK
         run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+      - name: Critical source import contract
+        run: >-
+          ./gradlew --no-daemon :app:testDebugUnitTest
+          --tests '*AndroidShellContractTest.launcherAndAndroidSharesResolveToOneNonDocumentTask'
+          --tests '*SourceImportProtectionTest'
+          --tests '*ImportQueueRegressionTest'
+          --tests '*ReelImportReliabilityTest'
+          --tests '*SocialPublicationTest'
+          --tests '*ImportDraftTest'
+          --tests '*PublicationImportStatusTest'
       - name: Test Recovery and capture current UI
         run: ./gradlew --no-daemon :app:recordRoborazziDebug --tests 'com.inspira.app.recovery.*'
       - name: Build and lint
