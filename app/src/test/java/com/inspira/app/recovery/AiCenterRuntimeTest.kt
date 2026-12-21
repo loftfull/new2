@@ -234,11 +234,10 @@ class AiCenterRuntimeTest {
         assertTrue(saved.readerBody.contains("1:15"))
         assertEquals(id, saved.aiCenterReferences().single().text("materialId"))
         assertEquals(video.url, saved.aiCenterReferences().single().text("url"))
-        val openNote = compose.onNodeWithText("Открыть заметку").performScrollTo()
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("Открыть заметку") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
-        openNote.performClick()
+        compose.onNodeWithText("Открыть заметку").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(saved.id, opened) }
         store.close()
     }
