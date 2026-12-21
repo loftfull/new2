@@ -216,23 +216,17 @@ class ImportBackgroundAiWorker(context: Context, params: WorkerParameters) : Cor
             return@withContext Result.success()
         }
         try {
-            val credential = settings.credential(config)
-            if (credential.isBlank() && config.provider != RecoveryAiProvider.Custom) {
+            if (!settings.hasCredential(config) && config.provider != RecoveryAiProvider.Custom) {
                 store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
                 return@withContext Result.success()
             }
             val destinations = approval.collections.map { (key, name) -> LibraryCollection(key, name, 0) }
-            val payload = importAiPayload(config, source, approval.topics, destinations, approval.tags)
-            if (store.find(id)?.importAiApproval?.id != approvalId ||
-                settings.connectionRevision() != approval.connectionRevision) {
-                store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
-                return@withContext Result.success()
-            }
-            val response = RecoveryAiClient(applicationContext).send(config, credential, payload)
-            if (settings.connectionRevision() != approval.connectionRevision) {
-                store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
-                return@withContext Result.success()
-            }
+            val route = AiModelRoute(config, approval.connectionRevision)
+            val response = RecoveryAiOrchestrator(settings, RecoveryAiClient(applicationContext)).execute(route, { target ->
+                importAiPayload(target, source, approval.topics, destinations, approval.tags)
+            }, verifyOwner = {
+                check(store.find(id)?.importAiApproval?.id == approvalId) { "Разрешение на анализ отозвано" }
+            }).text
             val parsed = parseImportSuggestion(response, approval.topics, destinations)
             val result = parsed.copy(title = parsed.title?.let { title ->
                 importPreviewTitle(title, "", source, "").takeIf(String::isNotBlank)

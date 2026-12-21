@@ -76,7 +76,7 @@ class AiModelRoutingTest {
     @Test fun `ambiguous errors and cancellation never resend and reserve is rechecked`() = runBlocking {
         val route = planAiModelRoute(config, "rev", true, cache, now, payload)
         val failures = listOf(CancellationException(), java.net.SocketTimeoutException(),
-            *listOf(400, 401, 402, 403, 429, 500, 502, 503).map { RecoveryAiServiceException("stop", it) }.toTypedArray(),
+            *listOf(400, 401, 402, 403, 500, 502, 503).map { RecoveryAiServiceException("stop", it) }.toTypedArray(),
             RecoveryAiServiceException("malformed"))
         for (failure in failures) {
             var calls = 0
@@ -95,6 +95,54 @@ class AiModelRoutingTest {
         }.exceptionOrNull()
         assertEquals("changed connection", raised?.message)
         assertEquals(1, calls)
+    }
+
+    @Test fun `free reserve honors bounded retry hints for throttled or unavailable model`() = runBlocking {
+        val route = planAiModelRoute(config, "rev", true, cache, now, payload)
+        for (status in listOf(429, 503)) {
+            val tries = mutableListOf<String>()
+            val waits = mutableListOf<Long>()
+            val reply = executeAiModelRoute(route, {}, ::aiConnectionProbe, pause = { waits += it }) { target, _ ->
+                tries += target.model
+                if (tries.size == 1) throw RecoveryAiServiceException("retry", status, 2400)
+                "OK"
+            }
+            assertEquals(listOf(2400L), waits)
+            assertEquals(listOf(first.id, second.id), tries)
+            assertEquals(second.id, reply.requestedModel)
+        }
+        val late = RecoveryAiServiceException("retry later", 429, 30_000)
+        var calls = 0
+        val result = runCatching {
+            executeAiModelRoute(route, {}, ::aiConnectionProbe, pause = { error("No short retry") }) { _, _ ->
+                calls++
+                throw late
+            }
+        }
+        assertSame(late, result.exceptionOrNull())
+        assertEquals(1, calls)
+    }
+
+    @Test fun `shared executor drops replies if the approved configuration has changed`() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "model", "https://example.org/v1/chat/completions")
+        settings.save(custom, "", false)
+        val route = settings.prepareRoute(custom, aiConnectionProbe(custom))
+        val executor = RecoveryAiOrchestrator(settings, RecoveryAiClient(app))
+        var sends = 0
+        val result = runCatching {
+            executor.execute(route, ::aiConnectionProbe, send = { target, key, body ->
+                sends++
+                assertEquals(custom, target)
+                assertEquals("", key)
+                assertEquals(custom.model, body.getString("model"))
+                settings.save(custom.copy(model = "another-model"), "", false)
+                "OK"
+            })
+        }
+        assertTrue(result.exceptionOrNull() is RecoveryAiServiceException)
+        assertEquals(1, sends)
     }
 
     @Test fun `toggling auto invalidates pending routing consent without changing connection revision`() {

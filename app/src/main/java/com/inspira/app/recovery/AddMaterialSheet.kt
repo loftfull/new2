@@ -57,7 +57,7 @@ private enum class PreviewState { Loading, Available, Unavailable }
 
 private data class ImportAiRequest(
     val config: RecoveryAiConfig, val evidence: String, val topics: List<String>,
-    val collections: List<LibraryCollection>, val tags: List<String>,
+    val collections: List<LibraryCollection>, val tags: List<String>, val connectionRevision: String,
 )
 
 private val importSuggestionSaver = listSaver<ImportSuggestion?, Any>(
@@ -232,10 +232,10 @@ internal fun AddMaterialSheet(
         aiState = ImportAiState.ANALYZING
         try {
             val result = withContext(Dispatchers.IO) {
-                val key = aiSettings.credential(approved.config)
-                require(key.isNotBlank() || approved.config.provider == RecoveryAiProvider.Custom)
-                val payload = importAiPayload(approved.config, approved.evidence, approved.topics, approved.collections, approved.tags)
-                val answer = aiSender?.invoke(approved.config, key, payload) ?: aiClient.send(approved.config, key, payload)
+                val route = AiModelRoute(approved.config, approved.connectionRevision)
+                val answer = RecoveryAiOrchestrator(aiSettings, aiClient).execute(route, { target ->
+                    importAiPayload(target, approved.evidence, approved.topics, approved.collections, approved.tags)
+                }, send = aiSender).text
                 parseImportSuggestion(answer, approved.topics, approved.collections)
             }
             suggestion = result
@@ -857,7 +857,8 @@ internal fun AddMaterialSheet(
                                 }) { Text("Остановить анализ") }
                                 if (credentialReady && evidence.isNotBlank() && aiState !in setOf(ImportAiState.QUEUED, ImportAiState.ANALYZING, ImportAiState.COMPLETED)) {
                                     TextButton(onClick = {
-                                        consent = ImportAiRequest(config, evidence, aiTopics.toList(), aiCollections.toList(), existingTags.take(80))
+                                        consent = ImportAiRequest(config, evidence, aiTopics.toList(), aiCollections.toList(), existingTags.take(80),
+                                            aiSettings.connectionRevision())
                                         backgroundApproval = null
                                     }, enabled = !busy) {
                                         Text(if (aiState == ImportAiState.FAILED) "Повторить анализ AI" else "Предложить с AI")

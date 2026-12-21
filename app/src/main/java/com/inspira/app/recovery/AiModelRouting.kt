@@ -1,6 +1,7 @@
 package com.inspira.app.recovery
 
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 
@@ -54,6 +55,7 @@ internal data class AiRoutedAnswer(val text: String, val requestedModel: String)
 
 internal suspend fun executeAiModelRoute(
     route: AiModelRoute, verify: () -> Unit, payload: (RecoveryAiConfig) -> JSONObject,
+    pause: suspend (Long) -> Unit = { delay(it) },
     send: suspend (RecoveryAiConfig, JSONObject) -> String,
 ): AiRoutedAnswer {
     suspend fun attempt(config: RecoveryAiConfig): AiRoutedAnswer {
@@ -70,7 +72,17 @@ internal suspend fun executeAiModelRoute(
     return try { attempt(route.primary) }
     catch (failure: RecoveryAiServiceException) {
         val reserve = route.reserve
-        if (!route.automatic || reserve == null || failure.status != 404) throw failure
+        if (!route.automatic || reserve == null) throw failure
+        val minimumWait = when (failure.status) {
+            404 -> 0L
+            429 -> 1000L
+            // A response without a retry hint can originate from a proxy after delivery.
+            503 -> if (failure.retryAfterMs != null) 1000L else throw failure
+            else -> throw failure
+        }
+        val wait = maxOf(minimumWait, failure.retryAfterMs ?: 0L)
+        if (wait > 10_000L) throw failure
+        if (wait > 0) pause(wait)
         attempt(reserve)
     }
 }

@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.util.Base64
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -69,21 +68,23 @@ internal suspend fun recognizeAiCenterPhoto(
     config: RecoveryAiConfig,
     consent: AiCenterVisionConsent,
     task: AiCenterTask = AiCenterTask.Text,
+    route: AiModelRoute,
 ): String {
     require(config.supportsAiCenterVision) { "Выберите OpenAI или свой сервер с моделью для изображений" }
     val app = context.applicationContext
-    val (credential, payload) = withContext(Dispatchers.IO) {
+    require(route.base == config && !route.automatic)
+    val settings = RecoveryAiSettings(app)
+    val image = withContext(Dispatchers.IO) {
         consent.consume(config, file)
-        val credential = try { RecoveryAiSettings(app).credential(config) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { throw RecoveryAiServiceException("Ключ недоступен. Сохраните его заново в настройках AI.") }
-        if (credential.isBlank() && config.provider != RecoveryAiProvider.Custom) {
+        settings.verifyRoute(route)
+        if (!settings.hasCredential(config) && config.provider != RecoveryAiProvider.Custom) {
             throw RecoveryAiServiceException("Добавьте ключ OpenAI в настройках AI.")
         }
-        credential to aiCenterVisionPayload(config, aiCenterVisionJpeg(file), task = task)
+        aiCenterVisionJpeg(file)
     }
     return try {
-        RecoveryAiClient(app).send(config, credential, payload)
+        RecoveryAiOrchestrator(settings, RecoveryAiClient(app))
+            .execute(route, { target -> aiCenterVisionPayload(target, image, task = task) }).text
     } catch (failure: RecoveryAiServiceException) {
         if (failure.status in setOf(400, 415, 422)) throw RecoveryAiServiceException(
             "Сервис отклонил изображение. Проверьте, что модель принимает фото в Chat Completions.", failure.status,

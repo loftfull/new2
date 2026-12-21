@@ -255,7 +255,25 @@ internal fun aiChatHttpError(status: Int): String = when (status) {
     else -> "Сервис отклонил запрос (HTTP $status)."
 }
 
-internal class RecoveryAiServiceException(message: String, val status: Int? = null) : IOException(message)
+internal class RecoveryAiServiceException(
+    message: String,
+    val status: Int? = null,
+    val retryAfterMs: Long? = null,
+) : IOException(message)
+
+internal fun aiRetryAfterMillis(value: String?, now: Long = System.currentTimeMillis()): Long? {
+    val header = value?.trim().takeUnless { it.isNullOrEmpty() } ?: return null
+    header.toLongOrNull()?.let { seconds ->
+        return seconds.takeIf { it >= 0 }?.coerceAtMost(Long.MAX_VALUE / 1000)?.times(1000)
+    }
+    return runCatching {
+        val parser = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+        parser.isLenient = false
+        val position = java.text.ParsePosition(0)
+        val date = parser.parse(header, position)?.takeIf { position.index == header.length } ?: return null
+        (date.time - now).coerceAtLeast(0L)
+    }.getOrNull()
+}
 
 internal class RecoveryAiClient(context: Context) {
     private val appContext = context.applicationContext
@@ -301,7 +319,7 @@ internal class RecoveryAiClient(context: Context) {
         }
     }
 
-    suspend fun send(config: RecoveryAiConfig, credential: String, payload: JSONObject): String {
+    suspend fun send(config: RecoveryAiConfig, credential: String, payload: JSONObject, verify: () -> Unit = {}): String {
         val endpoint = requireNotNull(config.endpoint)
         val client = when (config.provider) {
             RecoveryAiProvider.GigaChat -> gigaClient
@@ -316,6 +334,7 @@ internal class RecoveryAiClient(context: Context) {
             .post(body).apply {
                 if (token.isNotEmpty()) header("Authorization", "Bearer $token")
             }.build()
+        verify()
         return try { parseAiChatReply(client.json(request)) }
         catch (failure: RecoveryAiServiceException) {
             if (config.provider == RecoveryAiProvider.GigaChat && failure.status == 401) lastAccess = null
@@ -374,7 +393,8 @@ private suspend fun OkHttpClient.json(request: Request, responseLimit: Long = Ai
         override fun onResponse(call: Call, response: Response) {
             try {
                 val json = response.use {
-                    if (!it.isSuccessful) throw RecoveryAiServiceException(aiChatHttpError(it.code), it.code)
+                    if (!it.isSuccessful) throw RecoveryAiServiceException(aiChatHttpError(it.code), it.code,
+                        aiRetryAfterMillis(it.header("Retry-After")))
                     val body = it.body ?: throw IOException()
                     val output = ByteArrayOutputStream()
                     body.byteStream().use { stream -> copyBounded(stream, output, responseLimit) }

@@ -724,14 +724,12 @@ private fun AiCenterWorkspace(
                         check(current == photoRequest.file) { "Изображение изменилось. Выберите его заново." }
                         val consent = withContext(Dispatchers.IO) { confirmAiCenterVision(pending.config, photoRequest.file) }
                         settings.verifyRoute(pending.route)
-                        AiRoutedAnswer(recognizeAiCenterPhoto(app, photoRequest.file, pending.config, consent, pending.task),
+                        AiRoutedAnswer(recognizeAiCenterPhoto(app, photoRequest.file, pending.config, consent, pending.task, pending.route),
                             pending.config.model)
                     } else {
-                        val access = settings.credentialForRoute(pending.route)
-                        val client = RecoveryAiClient(app)
-                        executeAiModelRoute(pending.route, { settings.verifyRoute(pending.route) }, { target ->
+                        RecoveryAiOrchestrator(settings, RecoveryAiClient(app)).execute(pending.route, { target ->
                             aiCenterTextPayload(target, pending.task, pending.sources, pending.parameter)
-                        }) { target, payload -> client.send(target, access, payload) }
+                        })
                     }
                     val text = if (pending.task == AiCenterTask.Video) verifiedVideoAnswer(response.text, pending.sources.single()) else response.text
                     showResult(AiCenterResult(pending.task, text, pending.sources, pending.config.provider.label + " · " + response.requestedModel))

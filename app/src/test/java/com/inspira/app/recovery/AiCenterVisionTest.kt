@@ -121,13 +121,16 @@ class AiCenterVisionTest {
     @Test fun cloudRecognitionReusesEncryptedSettingsAndRequiresAnOpenAiKeyBeforeUpload() {
         val photo = testPhoto("requires-key.png")
         val context = RuntimeEnvironment.getApplication()
+        val settings = RecoveryAiSettings(context)
+        settings.save(openAi, "", false)
+        val route = settings.prepareRoute(openAi, null)
         val consent = confirmAiCenterVision(openAi, photo)
         val error = assertThrows(RecoveryAiServiceException::class.java) {
-            runBlocking { recognizeAiCenterPhoto(context, photo, openAi, consent) }
+            runBlocking { recognizeAiCenterPhoto(context, photo, openAi, consent, route = route) }
         }
         assertTrue(error.message.orEmpty().contains("ключ OpenAI"))
         assertThrows(IllegalStateException::class.java) {
-            runBlocking { recognizeAiCenterPhoto(context, photo, openAi, consent) }
+            runBlocking { recognizeAiCenterPhoto(context, photo, openAi, consent, route = route) }
         }
     }
 

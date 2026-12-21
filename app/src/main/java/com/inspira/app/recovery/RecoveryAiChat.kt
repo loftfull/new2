@@ -39,6 +39,7 @@ internal class RecoveryAiChatSession(
     private val client: RecoveryAiClient,
     private val scope: CoroutineScope,
 ) {
+    private val ai = RecoveryAiOrchestrator(settings, client)
     val workspaceDrafts = AiWorkspaceDrafts()
     var config by mutableStateOf(settings.config())
         private set
@@ -140,11 +141,8 @@ internal class RecoveryAiChatSession(
         stopped = false
         active = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val key = settings.credentialForRoute(request.route)
                 val answer = withContext(Dispatchers.Default) {
-                    executeAiModelRoute(request.route, { settings.verifyRoute(request.route) }, { target ->
-                        aiChatPayload(target, question, request.history, source, photo?.jpeg)
-                    }) { target, payload -> client.send(target, key, payload) }
+                    ai.execute(request.route, { target -> aiChatPayload(target, question, request.history, source, photo?.jpeg) })
                 }
                 turns = (turns + RecoveryAiTurn(question, answer.text, source?.copy(text = ""), photo?.title,
                     answer.requestedModel.takeIf { request.route.automatic })).takeLast(50)
@@ -510,7 +508,7 @@ internal fun AiModelRouteConsent(route: AiModelRoute) {
     Text(listOfNotNull(route.primary.model, route.primary.endpoint?.host).joinToString(" · "), style = HubType.CardTitle)
     if (!route.automatic) return
     route.reserve?.let { reserve ->
-        Text("При ответе сервиса о недоступности (HTTP 404) тот же запрос один раз получит ${reserve.model}.",
+        Text("При недоступности модели или временном лимите тот же запрос может один раз получить ${reserve.model}.",
             style = HubType.Body)
     }
     Text("OpenRouter может передать данные поставщику выбранной модели. Для этой отправки задана нулевая цена ввода, вывода и обращения. Действуют лимиты сервиса.",
