@@ -1240,7 +1240,7 @@ private fun RecoveryLibrary(
                                 }
                                 "AI" -> stateHolder.SaveableStateProvider("ai-center") {
                                     RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openReferencedMaterial,
-                                        onSearch = { openSearch() })
+                                        onSearch = { openSearch() }, onImportSettings = { importSettingsOpen = true })
                                 }
                                 "Заметки" -> stateHolder.SaveableStateProvider("notes") {
                                     RecoveryNotes(all, notesLinks, store, onSearch = { openSearch() }, onOpen = { id, attachment ->

@@ -63,6 +63,36 @@ class AiCenterRuntimeTest {
         }
     }
 
+    @Test fun compactDashboardOpensConnectionsAndUsesOnlyTheChosenTopic() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val source = store.saveSharedContent("Материал курса о керамике", JSONArray())
+            val related = store.saveSharedContent("Описание керамической плитки", JSONArray())
+            val other = store.saveSharedContent("Путешествие", JSONArray())
+            listOf(source, related).forEach { id -> store.edit(id) { it.put("topic", "Ремонт").put("recoveryTopicEdited", true) } }
+            store.edit(other) { it.put("topic", "Путешествия").put("recoveryTopicEdited", true) }
+            val entries = listOf(source, related, other).map { checkNotNull(store.find(it)) }
+            var opened: String? = null
+            compose.setContent {
+                RecoveryTheme { RecoveryAiCenter(entries, store, rememberRecoveryAiChatSession(), onOpenSaved = { opened = it },
+                    onImportSettings = {}) }
+            }
+            compose.waitForIdle()
+            compose.onRoot().captureRoboImage("recovery-ai-dashboard.png")
+            compose.onNodeWithTag("ai-dashboard-context").performClick()
+            compose.onNodeWithText("Ремонт").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithTag("ai-dashboard-connections").performScrollTo().performClick()
+            compose.onNodeWithText("Выбрать материал").performClick()
+            compose.onNodeWithText(entries.first().readerTitle).performScrollTo().performClick()
+            compose.onNodeWithText("Готово").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText(entries[1].readerTitle, substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(entries[1].readerTitle, substring = true).performClick()
+            compose.runOnIdle { assertEquals(related, opened) }
+            compose.onNodeWithText(entries.last().readerTitle, substring = true).assertDoesNotExist()
+        }
+    }
+
     @Test fun dashboardOpensTheSharedChatWithTheQuestionAndWithoutSubmitting() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(app).use { store ->

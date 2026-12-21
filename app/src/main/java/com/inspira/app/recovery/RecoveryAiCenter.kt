@@ -23,8 +23,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,6 +84,7 @@ internal fun RecoveryAiCenter(
     scopeName: String? = null,
     collectionId: String? = null,
     onSearch: (() -> Unit)? = null,
+    onImportSettings: (() -> Unit)? = null,
 ) {
     val owner = LocalView.current.findViewTreeViewModelStoreOwner()
     val drafts = remember(owner, session) { owner?.let { ViewModelProvider(it)[AiWorkspaceDrafts::class.java] } ?: session.workspaceDrafts }
@@ -94,87 +93,166 @@ internal fun RecoveryAiCenter(
     var settings by rememberSaveable { mutableStateOf(false) }
     var librarian by rememberSaveable { mutableStateOf(false) }
     var importActivity by rememberSaveable { mutableStateOf(false) }
+    var related by rememberSaveable { mutableStateOf(false) }
+    var choosingContext by remember { mutableStateOf(false) }
+    var choosingMaterials by remember { mutableStateOf(false) }
+    var contextFilter by rememberSaveable { mutableStateOf("library") }
+    var selectedIds by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val scope = rememberCoroutineScope()
+    var openingChat by remember { mutableStateOf(false) }
+    var scopeError by remember { mutableStateOf(false) }
+    val collections by store.collections.collectAsState()
+    val selectedCollection = collections.firstOrNull { contextFilter == "collection:${it.id}" }
+    val collectionContext = selectedCollection?.visibleMembers.orEmpty()
+    val selectedSection = remember(contextFilter) {
+        if (contextFilter.startsWith("section:")) runCatching { org.json.JSONArray(contextFilter.removePrefix("section:")).strings() }.getOrNull()
+        else null
+    }
+    val scoped = remember(entries, origin, contextFilter, selectedIds, collectionContext, selectedSection) {
+        when {
+            origin != null -> entries.filter { it.id == origin.id }
+            contextFilter == "notes" -> entries.filter(LibraryEntry::savedInNotes)
+            contextFilter == "selection" -> entries.filter { it.id in selectedIds }
+            contextFilter.startsWith("topic:") -> entries.filter { it.topic == contextFilter.removePrefix("topic:") }
+            contextFilter.startsWith("section:") -> entries.filter { entry ->
+                selectedSection == listOf(entry.topic, entry.topicSection)
+            }
+            contextFilter.startsWith("collection:") -> entries.filter { it.id in collectionContext }
+            else -> entries
+        }
+    }
+    val contextLabel = origin?.readerTitle ?: scopeName ?: when {
+        contextFilter == "notes" -> "Заметки"
+        contextFilter == "selection" -> "Выбрано ${scoped.size}"
+        contextFilter.startsWith("topic:") -> contextFilter.removePrefix("topic:")
+        contextFilter.startsWith("section:") -> selectedSection?.getOrNull(1) ?: "Подраздел"
+        contextFilter.startsWith("collection:") -> selectedCollection?.name ?: "Коллекция"
+        else -> "Вся медиатека"
+    }
+    fun openChat() {
+        if (openingChat) return
+        if (session.pending != null) { chat = true; return }
+        val conversation = when {
+            origin != null -> "material:${origin.id}"
+            collectionId != null -> "collection:$collectionId"
+            contextFilter == "selection" -> "selection:${selectedIds.sorted().joinToString(",")}"
+            else -> contextFilter
+        }
+        session.selectConversationScope(conversation)
+        if (conversation == "library") { chat = true; return }
+        val ids = scoped.mapTo(hashSetOf(), LibraryEntry::id)
+        val question = session.draft.text
+        openingChat = true
+        scopeError = false
+        scope.launch {
+            try {
+                val sources = withContext(Dispatchers.IO) {
+                    store.selectResearchSources(question, ids).take(4)
+                }
+                val source = if (sources.isNotEmpty()) RecoveryAiContext(contextLabel, "", sources.joinToString("\n\n") {
+                    "${it.title}\n${it.excerpt}"
+                }) else scoped.singleOrNull()?.let { RecoveryAiContext(it.readerTitle, it.url, aiCenterMaterialText(it)) }
+                // The selected scope is visible in the composer, and its exact excerpts remain subject to send consent.
+                session.attachment = source?.takeIf(RecoveryAiContext::available)?.let(RecoveryChatAttachment::Source)
+                chat = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                scopeError = true
+            } finally { openingChat = false }
+        }
+    }
     val activeMode = mode
     fun closeMode() {
         if (initialMode != null && onBack != null) onBack() else mode = null
     }
-    BackHandler(chat || activeMode != null || librarian || importActivity) {
-        if (importActivity) importActivity = false else if (librarian) librarian = false else if (chat) chat = false else closeMode()
+    BackHandler(chat || activeMode != null || librarian || importActivity || related) {
+        if (importActivity) importActivity = false else if (related) related = false
+        else if (librarian) librarian = false else if (chat) chat = false else closeMode()
     }
     when {
-        importActivity -> AiImportActivity(entries, { importActivity = false }, onOpenSaved)
-        librarian -> LibraryLibrarian(entries, store, { librarian = false }, onOpenSaved)
+        importActivity -> AiImportActivity(scoped, { importActivity = false }, onOpenSaved)
+        related -> DashboardConnections(scoped, store, { related = false }, onOpenSaved) {
+            related = false
+            mode = AiCenterMode.Assistant
+        }
+        librarian -> LibraryLibrarian(scoped, store, { librarian = false }, onOpenSaved)
         chat -> RecoveryAiChat(
             context = origin?.let { RecoveryAiContext(it.readerTitle, it.url, it.readerBody) },
             session = session,
-            entries = entries,
+            entries = scoped,
             onBack = { chat = false },
+            scopeLabel = contextLabel,
         )
         activeMode != null -> key(activeMode) {
-            val draftScope = collectionId?.let { "collection:$it" } ?: origin?.let { "material:${it.id}" } ?: "library"
+            val draftScope = collectionId?.let { "collection:$it" } ?: origin?.let { "material:${it.id}" } ?: contextFilter
             val draft = remember(drafts, store.projectId, draftScope, activeMode) { drafts.get(store.projectId, draftScope, activeMode) }
-            AiCenterWorkspace(activeMode, entries, store, session, origin, ::closeMode, { settings = true }, onOpenSaved, draft, scopeName)
+            val workspaceEntries = if (origin != null && activeMode in setOf(AiCenterMode.Research, AiCenterMode.Editor, AiCenterMode.Assistant)) entries else scoped
+            AiCenterWorkspace(activeMode, workspaceEntries, store, session, origin, ::closeMode, { settings = true }, onOpenSaved, draft, scopeName)
         }
         else -> CenterPage("AI-центр", Modifier.testTag("ai-center"), onBack, { settings = true },
-            backLabel = "К материалу", onSearch = onSearch) {
-            Text(origin?.readerTitle ?: scopeName ?: "Библиотека", style = HubType.Metadata,
-                color = HubPalette.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            OutlinedTextField(session.draft, { input ->
-                val bounded = recoveryAiPrefix(input.text, AiQuestionLimit)
-                session.draft = if (input.text == bounded) input else TextFieldValue(bounded, TextRange(bounded.length))
-            }, modifier = Modifier.fillMaxWidth().testTag("ai-center-question"),
-                label = { Text("Вопрос к AI") }, maxLines = 3, enabled = session.pending == null,
-                shape = RoundedCornerShape(14.dp))
-            HubPrimaryButton(if (session.pending != null) "Открыть текущий запрос" else "Открыть чат",
-                onClick = { chat = true }, modifier = Modifier.testTag("ai-center-chat"))
-            if (origin == null && scopeName == null) {
-                val activeImports = remember(entries) { entries.count { it.importAiState in activeImportAiStates } }
-                PostAction("history",
-                    if (activeImports == 0) "AI-анализ при импорте" else "AI-анализ при импорте · активных $activeImports") {
-                    importActivity = true
+            backLabel = "К материалу", onSearch = onSearch, onHistory = { importActivity = true }) {
+            Box {
+                OutlinedButton(onClick = { choosingContext = true }, enabled = origin == null && scopeName == null && !openingChat,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-context")) {
+                    Text(contextLabel, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Glyph("down", HubPalette.Muted, 16.dp)
                 }
-                val recentResults = remember(entries) {
-                    entries.asSequence().filter { it.json.text("recoveryAiTask").isNotBlank() && it.aiCenterReferences().isNotEmpty() }
-                        .sortedByDescending(LibraryEntry::savedAt).take(3).toList()
-                }
-                if (recentResults.isNotEmpty()) {
-                    Text("Последние результаты", style = HubType.Section)
-                    recentResults.forEach { result ->
-                        PostAction("document", result.readerTitle) { onOpenSaved(result.id) }
-                    }
-                }
-                val count = remember(entries) { entries.count(LibraryEntry::canApplyLibrarianSuggestion) }
-                Surface(onClick = { librarian = true }, shape = RoundedCornerShape(14.dp), color = HubPalette.Soft,
-                    modifier = Modifier.fillMaxWidth().testTag("open-library-librarian")) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Glyph("folder", HubPalette.Accent, 22.dp)
-                        Column(Modifier.weight(1f)) {
-                            Text("AI-библиотекарь", fontWeight = FontWeight.SemiBold)
-                            Text("Без темы · ${materialCount(count)}", color = HubPalette.Muted, fontSize = 13.sp)
+                HubMenu(choosingContext, { choosingContext = false }) {
+                    fun choose(filter: String) { contextFilter = filter; choosingContext = false }
+                    HubMenuAction("Вся медиатека") { choose("library") }
+                    HubMenuAction("Заметки") { choose("notes") }
+                    HubMenuAction("Выбрать материалы") { choosingContext = false; choosingMaterials = true }
+                    entries.map(LibraryEntry::topic).distinct().sorted().forEach { topic ->
+                        HubMenuAction(topic) { choose("topic:$topic") }
+                        entries.filter { it.topic == topic }.mapNotNull(LibraryEntry::topicSection).distinct().sorted().forEach { section ->
+                            HubMenuAction("$topic / $section") { choose("section:" + org.json.JSONArray(listOf(topic, section))) }
                         }
-                        Glyph("next", HubPalette.Muted, 15.dp)
+                    }
+                    collections.forEach { collection ->
+                        HubMenuAction(collection.name) { choose("collection:${collection.id}") }
                     }
                 }
             }
-            Text("Инструменты", style = HubType.Section)
-            AiCenterMode.entries.forEach { role ->
-                Surface(onClick = { mode = role }, shape = RoundedCornerShape(14.dp), color = HubPalette.Surface,
-                    modifier = Modifier.fillMaxWidth().testTag("ai-mode-${role.name}")) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.size(40.dp).background(role.color.surface, RoundedCornerShape(10.dp)), Alignment.Center) {
-                            Glyph(role.glyph, role.color.ink, 21.dp)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(role.title, color = HubPalette.Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                            Text(role.detail, color = HubPalette.Muted, fontSize = 13.sp, lineHeight = 17.sp)
-                        }
-                        Glyph("next", HubPalette.Muted, 15.dp)
-                    }
-                }
+            TextButton(onClick = { settings = true }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                Text(if (session.config.provider == RecoveryAiProvider.OpenRouter && session.automaticTextModel)
+                    "Режим · бесплатный автовыбор" else "Режим · закреплённая модель")
             }
+            DashboardQuestion(session, ::openChat)
+            if (scopeError) Text("Не удалось подобрать источники. Повторите попытку.", style = HubType.Metadata, color = HubPalette.Danger)
+            val count = remember(scoped) { scoped.count(LibraryEntry::canApplyLibrarianSuggestion) }
+            if (count > 0) PostAction("folder", "AI-библиотекарь · ${materialCount(count)} без темы") { librarian = true }
+            val tools = listOf(
+                DashboardTool("Распознать", "scan", "ai-mode-Recognition") { mode = AiCenterMode.Recognition },
+                DashboardTool("Видео", "play", "ai-mode-Video") { mode = AiCenterMode.Video },
+                DashboardTool("Создать", "edit", "ai-mode-Editor") { mode = AiCenterMode.Editor },
+                DashboardTool("Исследовать", "search", "ai-mode-Research") { mode = AiCenterMode.Research },
+                DashboardTool("Связи", "link", "ai-dashboard-connections") { related = true },
+            ) + listOfNotNull(onImportSettings?.let { DashboardTool("Сценарии", "tune", "ai-dashboard-scenarios", it) })
+            DashboardTools(tools)
+            val activeImports = remember(scoped) { scoped.count { it.importAiState in activeImportAiStates } }
+            PostAction("history", if (activeImports == 0) "AI-анализ при импорте" else "AI-анализ при импорте · активных $activeImports") {
+                importActivity = true
+            }
+            val recent = remember(entries, scoped) {
+                val ids = scoped.mapTo(hashSetOf(), LibraryEntry::id)
+                entries.asSequence().filter { result ->
+                    result.json.text("recoveryAiTask").isNotBlank() && result.aiCenterReferences().let { refs ->
+                        refs.isNotEmpty() && (result.id in ids || refs.any { it.text("materialId") in ids })
+                    }
+                }.sortedByDescending(LibraryEntry::savedAt).take(3).toList()
+            }
+            if (recent.isNotEmpty()) {
+                Text("Последние результаты", style = HubType.Section)
+                recent.forEach { result -> PostAction("document", result.readerTitle) { onOpenSaved(result.id) } }
+            }
+            onImportSettings?.let { PostAction("settings", "Автоматическая обработка", it) }
         }
+    }
+    if (choosingMaterials) CenterSourcePicker(entries, selectedIds, entries.size.coerceAtLeast(1), { choosingMaterials = false }) { ids ->
+        selectedIds = ids
+        contextFilter = "selection"
+        choosingMaterials = false
     }
     if (settings) RecoveryAiSettingsSheet(session) { settings = false }
 }
@@ -203,11 +281,12 @@ private fun AiImportActivity(entries: List<LibraryEntry>, onBack: () -> Unit, on
 
 @Composable
 private fun CenterPage(title: String, modifier: Modifier, onBack: (() -> Unit)?, onSettings: () -> Unit,
-    backLabel: String = "К AI-центру", onSearch: (() -> Unit)? = null,
+    backLabel: String = "К AI-центру", onSearch: (() -> Unit)? = null, onHistory: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding)) {
         HubPageHeader(title, back = onBack, backLabel = backLabel) {
             onSearch?.let { HubIcon("search", "Поиск в библиотеке", it) }
+            onHistory?.let { HubIcon("history", "Задачи AI", it) }
             HubIcon("settings", "Настройки AI", onSettings)
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())

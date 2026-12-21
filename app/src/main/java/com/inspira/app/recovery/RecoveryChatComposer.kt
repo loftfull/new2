@@ -58,6 +58,7 @@ internal fun RecoveryAiChat(
     session: RecoveryAiChatSession = rememberRecoveryAiChatSession(),
     entries: List<LibraryEntry> = emptyList(),
     onBack: (() -> Unit)? = null,
+    scopeLabel: String? = null,
 ) {
     val app = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -158,7 +159,7 @@ internal fun RecoveryAiChat(
             supporting = when {
                 busy -> "Ожидаем ответ"
                 needsSetup -> "Нужно подключить модель"
-                else -> "Модель настроена"
+                else -> scopeLabel ?: "Модель настроена"
             }, announceSupporting = true) {
             if (turns.isNotEmpty()) HubIcon("add", "Новый диалог", { clear = true }, enabled = !busy)
             HubIcon("settings", "Настройки AI", { settings = true }, enabled = !busy)

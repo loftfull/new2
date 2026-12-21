@@ -60,6 +60,22 @@ internal class RecoveryAiChatSession(
     private var active: Job? = null
     private var connectionRevision = settings.connectionRevision()
 
+    private data class ScopeConversation(val turns: List<RecoveryAiTurn>, val attachment: RecoveryChatAttachment?)
+    private val scopedConversations = linkedMapOf<String, ScopeConversation>()
+    private var conversationScope = "library"
+
+    fun selectConversationScope(next: String) {
+        if (next == conversationScope || pending != null) return
+        scopedConversations[conversationScope] = ScopeConversation(turns, attachment)
+        conversationScope = next
+        val restored = scopedConversations.remove(next)
+        if (scopedConversations.size > 12) scopedConversations.remove(scopedConversations.keys.first())
+        turns = restored?.turns.orEmpty()
+        attachment = restored?.attachment
+        error = null
+        stopped = false
+    }
+
     fun savedConfig(provider: RecoveryAiProvider) = settings.config(provider)
     fun hasSavedCredential(config: RecoveryAiConfig) = settings.hasCredential(config)
 
@@ -77,6 +93,7 @@ internal class RecoveryAiChatSession(
         if (saved != config || revision != connectionRevision) {
             active?.cancel()
             turns = emptyList()
+            scopedConversations.clear()
             stopped = false
             error = null
         }
@@ -95,6 +112,7 @@ internal class RecoveryAiChatSession(
         if (newConfig != config || settings.connectionRevision() != connectionRevision) {
             active?.cancel()
             turns = emptyList()
+            scopedConversations.clear()
             stopped = false
         }
         config = newConfig
