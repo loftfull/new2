@@ -15,9 +15,9 @@ internal fun aiVideoFramePositions(durationMs: Long): List<Long> {
 internal data class AiFrameText(val timeMs: Long, val text: String, val truncated: Boolean = false)
 internal data class AiFrameScan(val attempted: Int, val failures: Int, val frames: List<AiFrameText>)
 
-internal suspend fun scanAiVideoFrames(context: Context, file: File, durationMs: Long): AiFrameScan =
+internal suspend fun scanAiVideoFrames(context: Context, file: File, durationMs: Long, startMs: Long = 0): AiFrameScan =
     withContext(Dispatchers.IO) {
-        val times = aiVideoFramePositions(durationMs)
+        val times = aiVideoFramePositions(durationMs).map { startMs + it }
         val output = mutableListOf<AiFrameText>()
         var failures = 0
         for (time in times) {

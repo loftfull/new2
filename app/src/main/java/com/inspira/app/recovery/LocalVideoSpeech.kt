@@ -151,6 +151,7 @@ private suspend fun Call.downloadModel(archive: File, language: LocalSpeechLangu
 
 internal suspend fun transcribeLocalVideo(
     context: Context, file: File, language: LocalSpeechLanguage, maxDurationMs: Long = LocalSpeechPreviewMs,
+    startMs: Long = 0,
 ): ParsedTranscript = withTimeout(120_000L) {
     withContext(Dispatchers.IO) {
         speechLock.withLock {
@@ -159,7 +160,9 @@ internal suspend fun transcribeLocalVideo(
             val model = Model(speechModel(context, language).path)
             var recognizer: Recognizer? = null
             var sampleRate = 0
-            var originMs = 0L
+            var originUs = 0L
+            var sampleCount = 0L
+            val endMs = Math.addExact(startMs, maxDurationMs)
             fun collect(raw: String) {
                 val result = JSONObject(raw)
                 val text = result.text("text").trim()
@@ -168,20 +171,32 @@ internal suspend fun transcribeLocalVideo(
                 val last = words.optJSONObject(words.length() - 1) ?: return
                 val confidence = words.objects().map { it.optDouble("conf", 0.0) }.average()
                 if (text.isBlank() || words.length() < 2 || !confidence.isFinite() || confidence < .65) return
-                val start = originMs + (first.optDouble("start", 0.0) * 1_000).toLong().coerceIn(0L, maxDurationMs)
-                val end = (originMs + (last.optDouble("end", 0.0) * 1_000).toLong()).coerceIn(start, originMs + maxDurationMs)
+                val originMs = originUs / 1_000
+                val start = (originMs + (first.optDouble("start", 0.0) * 1_000).toLong().coerceIn(0L, maxDurationMs))
+                    .coerceIn(startMs, endMs)
+                val end = (originMs + (last.optDouble("end", 0.0) * 1_000).toLong().coerceIn(0L, maxDurationMs))
+                    .coerceIn(start, endMs)
                 if (start >= (cues.lastOrNull()?.startMs ?: 0L)) cues += TranscriptCue(start, end, text)
             }
             try {
-                readVideoAudio(file, maxDurationMs) { pcm, rate, presentationTimeUs ->
+                readVideoAudio(file, maxDurationMs, startMs) { pcm, rate, presentationTimeUs ->
+                    if (recognizer != null && sampleRate == rate &&
+                        speechTimestampDiscontinuity(originUs, sampleCount, rate, presentationTimeUs)) {
+                        val previous = checkNotNull(recognizer)
+                        recognizer = null
+                        try { collect(previous.finalResult) } finally { previous.close() }
+                        if (cues.size >= 300) return@readVideoAudio false
+                    }
                     if (recognizer == null) {
                         sampleRate = rate
-                        originMs = (presentationTimeUs / 1_000).coerceAtMost(359_000_000L - maxDurationMs)
+                        originUs = presentationTimeUs
+                        sampleCount = 0
                         recognizer = Recognizer(model, rate.toFloat()).apply { setWords(true) }
                     }
                     check(sampleRate == rate) { "Частота аудио изменилась внутри файла" }
                     val active = checkNotNull(recognizer)
                     if (pcm.isNotEmpty() && active.acceptWaveForm(pcm, pcm.size)) collect(active.result)
+                    sampleCount += pcm.size
                     cues.size < 300
                 }
                 recognizer?.let { collect(it.finalResult) }
@@ -193,4 +208,10 @@ internal suspend fun transcribeLocalVideo(
             }
         }
     }
+}
+
+internal fun speechTimestampDiscontinuity(originUs: Long, sampleCount: Long, rate: Int, nextUs: Long): Boolean {
+    val expectedUs = originUs + sampleCount * 1_000_000L / rate
+    // Container time bases can round each audio buffer independently.
+    return kotlin.math.abs(nextUs - expectedUs) > 40_000L
 }

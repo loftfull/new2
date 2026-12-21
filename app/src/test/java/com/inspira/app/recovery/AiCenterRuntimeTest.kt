@@ -1,6 +1,7 @@
 package com.inspira.app.recovery
 
 import android.content.Context
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.*
@@ -21,6 +22,21 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w360dp-h720dp-xhdpi")
 class AiCenterRuntimeTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun savedVideoMarksPassMillisecondPositionToThePlayerAction() {
+        var opened: AiVideoMark? = null
+        val marks = listOf(AiVideoMark(365_321, false), AiVideoMark(370_000, true))
+        compose.setContent {
+            RecoveryTheme { Column { VideoReferenceMarks(marks) { opened = it } } }
+        }
+        compose.onNodeWithText("Речь · 6:05").assertDoesNotExist()
+        compose.onNodeWithText("Таймкоды · 2").performClick()
+        compose.onNodeWithText("Речь · 6:05").performClick()
+        compose.runOnIdle { assertEquals(marks.first(), opened) }
+        compose.onNodeWithText("Кадр · около 6:10").assertIsDisplayed()
+        compose.onNodeWithText("Свернуть таймкоды").performClick()
+        compose.onNodeWithText("Кадр · около 6:10").assertDoesNotExist()
+    }
 
     @Test fun researchPreviewsOnlyIncludedCollectionExcerptsBeforeSending() {
         val app = ApplicationProvider.getApplicationContext<Context>()

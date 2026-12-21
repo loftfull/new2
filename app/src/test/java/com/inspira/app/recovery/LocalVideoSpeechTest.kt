@@ -16,6 +16,22 @@ import java.nio.ByteOrder
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class LocalVideoSpeechTest {
+    @Test fun clipsDecodedAudioAtBothAbsoluteBoundaries() {
+        val rate = 16_000
+        val samples = 1_600
+        assertEquals(0, audioSampleOffset(179_900_000, 179_950_000, rate, samples))
+        assertEquals(800, audioSampleOffset(180_000_000, 179_950_000, rate, samples))
+        assertEquals(801, audioSampleOffset(180_000_001, 179_950_000, rate, samples))
+        assertEquals(samples, audioSampleOffset(180_050_000, 179_950_000, rate, samples))
+        assertEquals(800, audioSampleOffset(0, -50_000, rate, samples))
+    }
+
+    @Test fun separatesTimelineGapsFromNormalBufferRounding() {
+        assertFalse(speechTimestampDiscontinuity(180_000_000, 16_000, 16_000, 181_001_000))
+        assertTrue(speechTimestampDiscontinuity(180_000_000, 16_000, 16_000, 181_200_000))
+        assertTrue(speechTimestampDiscontinuity(180_000_000, 16_000, 16_000, 180_920_000))
+    }
+
     @Test fun stereoDecoderSamplesBecomeBoundedMonoPcm() {
         val pcm = ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).apply {
             putShort(30_000).putShort(10_000).putShort(-30_000).putShort(-30_000)

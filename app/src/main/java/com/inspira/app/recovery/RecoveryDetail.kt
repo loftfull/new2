@@ -87,6 +87,7 @@ internal fun displayText(raw: String): String =
     initialMediaAttachment: String? = null,
     onOpenReference: ((String) -> Unit)? = null,
     onOpenReferenceAttachment: ((String, String) -> Unit)? = null,
+    onOpenReferenceTime: ((String, String, Long) -> Unit)? = null,
     referenceLibrary: List<LibraryEntry> = entries,
     foreground: Boolean = true,
     playbackAllowed: Boolean = foreground,
@@ -977,6 +978,18 @@ internal fun displayText(raw: String): String =
                                     } else onOpenReference(target.materialId)
                                 }) { Text(label) }
                             } else Text(label, color = HubPalette.Muted)
+                            val attachment = target?.attachmentId
+                            if (target != null && attachment != null && onOpenReferenceTime != null) {
+                                val marks = remember(reference, target, referenceLibrary) {
+                                    val asset = referenceLibrary.firstOrNull { it.id == target.materialId }
+                                        ?.visualAttachments?.firstOrNull { it.text("id") == attachment }
+                                    val marks = aiVideoReferenceMarks(reference, asset)
+                                    if (marks.isNotEmpty() && asset != null && store.usableVideoFile(asset) != null) marks else emptyList()
+                                }
+                                if (marks.isNotEmpty()) VideoReferenceMarks(marks) { mark ->
+                                    onOpenReferenceTime(target.materialId, attachment, mark.timeMs)
+                                }
+                            }
                         }
                     }
                 }
@@ -1446,6 +1459,20 @@ internal fun displayText(raw: String): String =
     }
     if(confirmDelete)AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Удалить материал?")},text={Text("Запись будет скрыта. Сразу после удаления можно нажать «Отменить».")},confirmButton={TextButton(onClick={confirmDelete=false;onDelete(current.id)}){Text("Удалить")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Отмена")}})
     warning?.let{text->AlertDialog(onDismissRequest={warning=null},text={Text(text)},confirmButton={TextButton(onClick={warning=null}){Text("Понятно")}})}
+}
+
+@Composable
+internal fun VideoReferenceMarks(marks: List<AiVideoMark>, onOpen: (AiVideoMark) -> Unit) {
+    var visible by rememberSaveable(marks.size) { mutableIntStateOf(0) }
+    TextButton(onClick = { visible = if (visible == 0) 12 else 0 }) {
+        Text(if (visible == 0) "Таймкоды · ${marks.size}" else "Свернуть таймкоды")
+    }
+    marks.take(visible).forEach { mark ->
+        TextButton(onClick = { onOpen(mark) }) { Text(mark.label) }
+    }
+    if (visible in 1 until marks.size) TextButton(onClick = { visible += 12 }) {
+        Text("Ещё ${minOf(12, marks.size - visible)}")
+    }
 }
 
 @Composable

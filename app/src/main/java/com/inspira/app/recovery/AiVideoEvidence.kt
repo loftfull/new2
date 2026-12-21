@@ -10,14 +10,30 @@ import org.json.JSONObject
 
 internal const val AiVideoEvidenceKind = "Речь и кадры видео"
 
+private fun AiVideoEvidence.includes(timeMs: Long): Boolean =
+    timeMs >= startMs && timeMs - startMs < windowMs
+
+internal data class AiVideoWindow(val startMs: Long, val endMs: Long) {
+    val durationMs: Long get() = endMs - startMs
+}
+
+internal fun aiVideoWindowCount(durationMs: Long): Long =
+    if (durationMs <= 0) 0 else (durationMs - 1) / LocalSpeechPreviewMs + 1
+
+internal fun aiVideoWindow(durationMs: Long, index: Long): AiVideoWindow {
+    require(index in 0 until aiVideoWindowCount(durationMs))
+    val startMs = index * LocalSpeechPreviewMs
+    return AiVideoWindow(startMs, startMs + minOf(durationMs - startMs, LocalSpeechPreviewMs))
+}
+
 internal data class AiVideoEvidence(
     val windowMs: Long,
     val transcript: ParsedTranscript?,
     val frames: AiFrameScan?,
     val speechIssue: String?,
     val frameIssue: String?,
+    val startMs: Long = 0,
 ) {
-    val hasContent: Boolean get() = transcript?.cues?.isNotEmpty() == true || frames?.frames?.isNotEmpty() == true
 }
 
 internal suspend fun inspectAiVideo(
@@ -47,37 +63,39 @@ internal suspend fun inspectAiVideo(
 
 internal suspend fun inspectLocalAiVideo(
     context: Context, file: File, durationMs: Long, language: LocalSpeechLanguage,
-    onStage: (String) -> Unit = {}, prepareSpeech: suspend () -> Unit = {},
+    windowIndex: Long = 0, onStage: (String) -> Unit = {}, prepareSpeech: suspend () -> Unit = {},
 ): AiVideoEvidence {
-    val window = minOf(durationMs, LocalSpeechPreviewMs)
-    return inspectAiVideo(window, onStage,
+    val window = aiVideoWindow(durationMs, windowIndex)
+    return inspectAiVideo(window.durationMs, onStage,
         recognizeSpeech = {
             prepareSpeech()
             onStage("Распознаём речь")
-            transcribeLocalVideo(context, file, language, maxDurationMs = window)
+            transcribeLocalVideo(context, file, language, maxDurationMs = window.durationMs, startMs = window.startMs)
         },
-        recognizeFrames = { scanAiVideoFrames(context, file, window) })
+        recognizeFrames = { scanAiVideoFrames(context, file, window.durationMs, startMs = window.startMs) })
+        .copy(startMs = window.startMs)
 }
 
-private data class TimedEvidence(val timeMs: Long?, val heading: String, val text: String)
+private data class TimedEvidence(val timeMs: Long?, val heading: String, val text: String, val frame: Boolean = false)
 
 internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evidence: AiVideoEvidence): AiCenterResult {
-    val speech = evidence.transcript?.cues.orEmpty()
-    val frames = evidence.frames?.frames.orEmpty()
+    val speech = evidence.transcript?.cues.orEmpty().filter { it.startMs?.let(evidence::includes) ?: true }
+    val frames = evidence.frames?.frames.orEmpty().filter { evidence.includes(it.timeMs) }
+    val hasContent = speech.isNotEmpty() || frames.isNotEmpty()
     val speechStatus = evidence.speechIssue ?: if (speech.isEmpty()) "Разборчивая речь не найдена" else "Фрагментов: ${speech.size}"
     val frameStatus = evidence.frameIssue ?: evidence.frames?.let { scan ->
-        "Текст на ${scan.frames.size} из ${scan.attempted} точек" +
+        "Текст на ${frames.size} из ${scan.attempted} точек" +
             (if (scan.failures > 0) " · ошибок: ${scan.failures}" else "")
     }.orEmpty()
     val rows = (speech.map { cue ->
         TimedEvidence(cue.startMs, cue.startMs?.let { "Речь · ${playbackTime(it)}" } ?: "Речь", cue.text)
     } + frames.map { frame ->
-        TimedEvidence(frame.timeMs, "Кадр · около ${playbackTime(frame.timeMs)}", frame.text)
+        TimedEvidence(frame.timeMs, "Кадр · около ${playbackTime(frame.timeMs)}", frame.text, frame = true)
     }).sortedBy { it.timeMs ?: Long.MAX_VALUE }
     val text = buildString {
         appendLine("## Речь и кадры")
         appendLine()
-        appendLine("Проверенный участок · до ${playbackTime(evidence.windowMs)}")
+        appendLine("Проверенный участок · ${playbackTime(evidence.startMs)}–${playbackTime(evidence.startMs + evidence.windowMs)}")
         appendLine("Речь · $speechStatus")
         appendLine("Кадры · $frameStatus")
         val perRow = if (rows.isEmpty()) 0 else
@@ -94,9 +112,13 @@ internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evide
     }.trimEnd()
     val engine = when {
         speech.isNotEmpty() && frames.isNotEmpty() -> "Локальный анализ · речь и кадры"
-        evidence.hasContent -> "Локальный анализ · частичный результат"
+        hasContent -> "Локальный анализ · частичный результат"
         else -> "Локальный анализ · текст не найден"
     }
-    val sources = if (evidence.hasContent) listOf(aiCenterSource(entry, AiVideoEvidenceKind, text, video)) else emptyList()
+    val sources = if (hasContent) {
+        val marks = rows.mapNotNull { row -> row.timeMs?.let { AiVideoMark(it, row.frame) } }
+            .distinct().take(AiVideoMarkLimit)
+        listOf(aiCenterSource(entry, AiVideoEvidenceKind, text, video).copy(videoMarks = marks))
+    } else emptyList()
     return AiCenterResult(AiCenterTask.Video, text, sources, engine)
 }

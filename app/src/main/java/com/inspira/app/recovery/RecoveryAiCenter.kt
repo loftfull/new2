@@ -390,6 +390,9 @@ private fun AiCenterWorkspace(
     val videoDuration by produceState(video?.optLong("durationMs")?.takeIf { it > 0 }, video, localVideo) {
         value = video?.optLong("durationMs")?.takeIf { it > 0 } ?: withContext(Dispatchers.IO) { localVideo?.let(::readAiVideoDuration) }
     }
+    val videoWindows = aiVideoWindowCount(videoDuration ?: 0)
+    var windowIndex by rememberSaveable(only?.id, video?.text("id"), video?.text("sha256")) { mutableLongStateOf(0) }
+    val analysisIndex = windowIndex.coerceIn(0, (videoWindows - 1).coerceAtLeast(0))
     var sampledFrames by remember(localVideo, video?.text("sha256")) { mutableStateOf<AiFrameScan?>(null) }
     val minSources = if (mode == AiCenterMode.Research) 2 else 1
     val maxSources = if (mode in setOf(AiCenterMode.Recognition, AiCenterMode.Video)) 1 else AiCenterSourceLimit
@@ -854,8 +857,21 @@ private fun AiCenterWorkspace(
                     Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(if (combinedVideo) "Первые 3 минуты. Распознавание речи и до трёх кадров на устройстве."
+                    Text(if (combinedVideo) "Распознавание речи и до трёх кадров на устройстве."
                         else "Первые 3 минуты видео. Распознавание выполняется на устройстве.", color = HubPalette.Muted)
+                    if (combinedVideo && videoWindows > 1) {
+                        val window = aiVideoWindow(checkNotNull(videoDuration), analysisIndex)
+                        Text("Участок ${analysisIndex + 1} из $videoWindows · ${playbackTime(window.startMs)}–${playbackTime(window.endMs)}",
+                            modifier = Modifier.testTag("ai-video-window"), color = HubPalette.Muted)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { windowIndex = analysisIndex - 1 },
+                                enabled = !busy && analysisIndex > 0,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Назад") }
+                            OutlinedButton(onClick = { windowIndex = analysisIndex + 1 },
+                                enabled = !busy && analysisIndex + 1 < videoWindows,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Далее") }
+                        }
+                    }
                     @OptIn(ExperimentalLayoutApi::class)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (option in LocalSpeechLanguage.entries) {
@@ -893,7 +909,8 @@ private fun AiCenterWorkspace(
                                 ?: error("Файл видео недоступен или повреждён")
                             if (combinedVideo) {
                                 val duration = checkNotNull(videoDuration) { "Продолжительность видео неизвестна" }
-                                val output = inspectLocalAiVideo(app, file, duration, language, onStage = { action = it }) {
+                                val output = inspectLocalAiVideo(app, file, duration, language,
+                                    windowIndex = analysisIndex, onStage = { action = it }) {
                                     if (!installed) {
                                         action = "Загружаем модель речи"
                                         installLocalSpeechModel(app, language)

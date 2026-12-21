@@ -38,6 +38,11 @@ internal const val AiCenterAnswerLimit = 32_000
 internal const val AiCenterRefsKey = "recoveryAiSources"
 internal const val AiCarouselReferenceLimit = MaxCarouselPhotos
 internal const val AiCarouselSourceKind = "Слайд карусели"
+internal const val AiVideoMarkLimit = 304
+
+internal data class AiVideoMark(val timeMs: Long, val frame: Boolean) {
+    val label: String get() = if (frame) "Кадр · около ${playbackTime(timeMs)}" else "Речь · ${playbackTime(timeMs)}"
+}
 
 internal data class AiCenterSource(
     val id: String,
@@ -51,6 +56,7 @@ internal data class AiCenterSource(
     val truncated: Boolean = false,
     val excerptStart: Int? = null,
     val mediaPosition: Int? = null,
+    val videoMarks: List<AiVideoMark> = emptyList(),
 ) {
     val label: String get() = mediaPosition?.let { "$title · Слайд $it" } ?: title
 
@@ -60,6 +66,9 @@ internal data class AiCenterSource(
         .apply {
             excerptStart?.let { put("excerptStart", it).put("excerptLength", excerpt.length) }
             mediaPosition?.let { put("mediaPosition", it) }
+            if (videoMarks.isNotEmpty()) put("videoMarks", JSONArray(videoMarks.take(AiVideoMarkLimit).map {
+                JSONObject().put("timeMs", it.timeMs).put("frame", it.frame)
+            }))
         }
 }
 
@@ -183,6 +192,22 @@ internal fun LibraryEntry.aiCenterReferences(): List<JSONObject> {
 
 internal data class AiCenterReferenceTarget(val materialId: String, val attachmentId: String? = null)
 
+internal fun aiVideoReferenceMarks(reference: JSONObject, asset: JSONObject?): List<AiVideoMark> {
+    if (reference.text("kind") != AiVideoEvidenceKind || asset == null ||
+        !asset.text("mimeType").startsWith("video/") || reference.text("attachmentId").isBlank() ||
+        asset.text("sha256").isBlank() || asset.text("sha256") != reference.text("sha256")) return emptyList()
+    val marks = reference.optJSONArray("videoMarks") ?: return emptyList()
+    val end = asset.optLong("durationMs").takeIf { it > 0 } ?: Long.MAX_VALUE / 1_000
+    return (0 until minOf(marks.length(), AiVideoMarkLimit)).mapNotNull { index ->
+        val mark = marks.optJSONObject(index) ?: return@mapNotNull null
+        val time = mark.opt("timeMs")
+        val frame = mark.opt("frame")
+        if ((time is Int || time is Long) && frame is Boolean) {
+            (time as Number).toLong().takeIf { it in 0 until end }?.let { AiVideoMark(it, frame) }
+        } else null
+    }.distinct().sortedBy(AiVideoMark::timeMs)
+}
+
 internal fun resolveAiCenterReference(reference: JSONObject, entries: List<LibraryEntry>): String? =
     resolveAiCenterReferenceTarget(reference, entries)?.materialId
 
@@ -198,7 +223,9 @@ internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List
             ?: entry.visualAttachments.singleOrNull { digest.isNotBlank() && it.text("sha256") == digest }) ?: return null
     val kind = reference.text("kind")
     if (asset != null && kind != "Транскрипция") {
-        return AiCenterReferenceTarget(entry.id, asset.text("id").takeIf { kind == AiCarouselSourceKind && it.isNotBlank() })
+        return AiCenterReferenceTarget(entry.id, asset.text("id").takeIf {
+            it.isNotBlank() && (kind == AiCarouselSourceKind || aiVideoReferenceMarks(reference, asset).isNotEmpty())
+        })
     }
     val text = if (kind == "Транскрипция") {
         entry.availableVideoTranscript(asset?.text("id"))?.let(::formatCenterTranscript) ?: return null

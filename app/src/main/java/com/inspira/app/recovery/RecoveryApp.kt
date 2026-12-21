@@ -449,12 +449,18 @@ private fun RecoveryLibrary(
         }
     }
     fun returnFromAi() { aiMaterialId = null }
-    fun openReferencedMaterial(id: String, attachment: String?) {
+    fun openReferencedMaterial(id: String, attachment: String?, timeMs: Long? = null) {
         if (aiMaterialId == id && attachment == null) {
             aiMaterialId = null
             return
         }
-        if (id !in materialById) return
+        val target = materialById[id] ?: return
+        if (timeMs != null && target.visualAttachments.none {
+            it.text("id") == attachment && store.usableVideoFile(it) != null
+        }) {
+            postNotice("Исходное видео недоступно")
+            return
+        }
         collectionVideoSequence = false
         val previous = selected
         if (previous != null) {
@@ -468,8 +474,8 @@ private fun RecoveryLibrary(
         aiMaterialId = null
         readerToken = UUID.randomUUID().toString()
         initialCollectionAttachment = attachment
-        initialFullscreenPosition = null
-        initialFullscreenPlayback = null
+        initialFullscreenPosition = timeMs
+        initialFullscreenPlayback = timeMs?.let { VideoPlayback(positionMs = it, playing = false) }
         selectedFromCatalog = false
         detailIds = listOf(id)
         selected = id
@@ -761,7 +767,8 @@ private fun RecoveryLibrary(
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
                 onAnalyze = { id -> aiMaterialId = id },
                 onOpenReference = ::openReferencedMaterial,
-                onOpenReferenceAttachment = ::openReferencedMaterial,
+                onOpenReferenceAttachment = { material, attachment -> openReferencedMaterial(material, attachment) },
+                onOpenReferenceTime = { material, attachment, time -> openReferencedMaterial(material, attachment, time) },
                 referenceLibrary = all,
                 relatedIndex = relatedIndex,
                 topicDisplayLabels = topicLabels,

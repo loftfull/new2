@@ -13,6 +13,30 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class LocalVideoSpeechDeviceTest {
+    @Test fun decodesOnlyTheRequestedAbsoluteSectionOfASavedVideo() = runBlocking {
+        val fixture = InstrumentationRegistry.getArguments().getString("combined_video_fixture")
+        assumeTrue("Requires the local combined video fixture", fixture != null)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.cacheDir, requireNotNull(fixture))
+        val startMs = 3_120L
+        val durationMs = 1_300L
+        assertTrue(checkNotNull(readAiVideoDuration(file)) > startMs + durationMs)
+        var firstUs = Long.MAX_VALUE
+        var lastUs = 0L
+        var sampleCount = 0L
+        var nonSilent = false
+        readVideoAudio(file, durationMs, startMs) { pcm, rate, timeUs ->
+            firstUs = minOf(firstUs, timeUs)
+            lastUs = maxOf(lastUs, timeUs + pcm.size.toLong() * 1_000_000L / rate)
+            sampleCount += pcm.size
+            nonSilent = nonSilent || pcm.any { kotlin.math.abs(it.toInt()) > 100 }
+            true
+        }
+        assertTrue("Unexpected first PCM timestamp: $firstUs", firstUs in startMs * 1_000..(startMs + 2) * 1_000)
+        assertTrue("Unexpected end PCM timestamp: $lastUs", lastUs in (startMs + durationMs - 20) * 1_000..(startMs + durationMs + 1) * 1_000)
+        assertTrue(sampleCount > 10_000 && nonSilent)
+    }
+
     @Test fun importsPublicImageWithoutChangingBytesAndRecognizesText() = runBlocking {
         val fixture = InstrumentationRegistry.getArguments().getString("ocr_image_fixture")
         assumeTrue("Requires the local image fixture", fixture != null)

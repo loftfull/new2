@@ -14,9 +14,13 @@ import java.nio.ByteOrder
 internal suspend fun readVideoAudio(
     file: File,
     maxDurationMs: Long,
+    startMs: Long = 0,
     onPcm: (ShortArray, Int, Long) -> Boolean,
 ) {
     require(maxDurationMs in 1..LocalSpeechPreviewMs)
+    require(startMs in 0..(Long.MAX_VALUE / 1_000 - maxDurationMs))
+    val startUs = startMs * 1_000
+    val endUs = startUs + maxDurationMs * 1_000
     val context = currentCoroutineContext()
     val extractor = MediaExtractor()
     try {
@@ -27,6 +31,7 @@ internal suspend fun readVideoAudio(
         val track = extractor.getTrackFormat(index)
         val mime = checkNotNull(track.getString(MediaFormat.KEY_MIME))
         extractor.selectTrack(index)
+        if (startUs > 0) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         val decoder = MediaCodec.createDecoderByType(mime)
         try {
             decoder.configure(track, null, null, 0)
@@ -34,9 +39,6 @@ internal suspend fun readVideoAudio(
             var format = track
             var endOfInput = false
             var emptyIterations = 0
-            var firstTimeUs: Long? = null
-            var emittedDurationUs = 0L
-            val limitUs = maxDurationMs * 1_000L
             val info = MediaCodec.BufferInfo()
             while (true) {
                 context.ensureActive()
@@ -46,8 +48,7 @@ internal suspend fun readVideoAudio(
                         val input = checkNotNull(decoder.getInputBuffer(inputIndex)).apply { clear() }
                         val size = extractor.readSampleData(input, 0)
                         val time = extractor.sampleTime
-                        if (firstTimeUs == null && size >= 0) firstTimeUs = time
-                        if (size < 0 || time - (firstTimeUs ?: 0L) >= limitUs) {
+                        if (size < 0 || time >= endUs) {
                             decoder.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             endOfInput = true
                         } else {
@@ -76,12 +77,14 @@ internal suspend fun readVideoAudio(
                                 val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                                 require(rate in 8_000..192_000) { "Не поддерживается частота аудио" }
                                 val samples = monoPcm(buffer, format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), encoding)
-                                val left = ((limitUs - emittedDurationUs) * rate / 1_000_000L).coerceAtLeast(0)
-                                val count = minOf(left, samples.size.toLong()).toInt()
-                                emittedDurationUs += count * 1_000_000L / rate
-                                count > 0 && onPcm(if (count == samples.size) samples else samples.copyOf(count), rate,
-                                    info.presentationTimeUs.coerceAtLeast(0L)) &&
-                                    count == samples.size
+                                val timeUs = info.presentationTimeUs
+                                val start = audioSampleOffset(startUs, timeUs, rate, samples.size)
+                                val end = audioSampleOffset(endUs, timeUs, rate, samples.size)
+                                val keepReading = if (start < end) {
+                                    val clipped = if (start == 0 && end == samples.size) samples else samples.copyOfRange(start, end)
+                                    onPcm(clipped, rate, timeUs + start.toLong() * 1_000_000 / rate)
+                                } else true
+                                keepReading && end == samples.size
                             } else true
                         } finally {
                             decoder.releaseOutputBuffer(output, false)
@@ -97,6 +100,16 @@ internal suspend fun readVideoAudio(
     } finally {
         extractor.release()
     }
+}
+
+/** First sample whose timestamp is at or after the boundary. */
+internal fun audioSampleOffset(boundaryUs: Long, bufferTimeUs: Long, rate: Int, size: Int): Int {
+    val bufferDurationUs = (size.toLong() * 1_000_000 + rate - 1) / rate
+    if (boundaryUs <= bufferTimeUs) return 0
+    // Bound the subtraction even for malformed timestamps far outside the selected window.
+    if (bufferTimeUs <= boundaryUs - bufferDurationUs) return size
+    val deltaUs = boundaryUs - bufferTimeUs
+    return ((deltaUs * rate + 999_999) / 1_000_000).toInt().coerceAtMost(size)
 }
 
 internal fun monoPcm(buffer: ByteBuffer, channels: Int, encoding: Int): ShortArray {
