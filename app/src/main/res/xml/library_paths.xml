@@ -2,4 +2,5 @@
 <paths>
     <files-path name="library_media" path="library-media/" />
     <cache-path name="backup_share" path="backup-share/" />
+    <cache-path name="ai_camera" path="ai-camera/" />
 </paths>

@@ -12,7 +12,7 @@ internal fun aiVideoFramePositions(durationMs: Long): List<Long> {
     return listOf(durationMs / 6, durationMs / 2, durationMs - durationMs / 6 - 1).distinct().sorted()
 }
 
-internal data class AiFrameText(val timeMs: Long, val text: String)
+internal data class AiFrameText(val timeMs: Long, val text: String, val truncated: Boolean = false)
 internal data class AiFrameScan(val attempted: Int, val failures: Int, val frames: List<AiFrameText>)
 
 internal suspend fun scanAiVideoFrames(context: Context, file: File, durationMs: Long): AiFrameScan =
@@ -30,7 +30,7 @@ internal suspend fun scanAiVideoFrames(context: Context, file: File, durationMs:
                 } finally { bitmap.recycle() }
                 val text = scanLocalText(context, scratch).text.trim()
                 ensureActive()
-                if (text.isNotBlank()) output += AiFrameText(time, recoveryAiPrefix(text, 3000))
+                if (text.isNotBlank()) output += AiFrameText(time, recoveryAiPrefix(text, 3000), text.length > 3000)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

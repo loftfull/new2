@@ -312,8 +312,13 @@ private fun AiCenterWorkspace(
 ) {
     val app = LocalContext.current
     val scope = rememberCoroutineScope()
-    val byId = remember(entries) { entries.associateBy(LibraryEntry::id) }
-    val available = remember(entries, mode) { entries.filter { entry ->
+    val projectEntries by store.entries.collectAsState()
+    var importedImageIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val visibleEntries = remember(entries, projectEntries, importedImageIds) {
+        (entries + projectEntries.filter { it.id in importedImageIds }).distinctBy(LibraryEntry::id)
+    }
+    val byId = remember(visibleEntries) { visibleEntries.associateBy(LibraryEntry::id) }
+    val available = remember(visibleEntries, mode) { visibleEntries.filter { entry ->
         when (mode) {
             AiCenterMode.Recognition -> entry.visualAttachments.any { it.text("mimeType").startsWith("image/") }
             AiCenterMode.Video -> centerVideo(entry) != null || videoLink(entry)
@@ -333,6 +338,10 @@ private fun AiCenterWorkspace(
     var transcriptOpen by rememberSaveable { mutableStateOf(false) }
     var videoTab by rememberSaveable { mutableStateOf("Главное") }
     var speechOptions by rememberSaveable { mutableStateOf(false) }
+    var combinedVideo by rememberSaveable { mutableStateOf(false) }
+    var pendingCamera by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var filePickerOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var speechLanguage by rememberSaveable { mutableStateOf(LocalSpeechLanguage.Russian) }
     val speechPrefs = remember(app, store.projectId) { topicCatalogPreferences(app, store.projectId) }
     var speechAuto by remember(speechPrefs) { mutableStateOf(speechPrefs.getString("instagram-speech-language", null)) }
@@ -372,7 +381,6 @@ private fun AiCenterWorkspace(
     val answer = draft.answer
     val editedAnswer = result != null && answer != recoveryAiPrefix(result.text, AiCenterAnswerLimit) && answer != draft.savedAnswer
     var discardAnswer by remember(answerKey) { mutableStateOf(false) }
-    val projectEntries by store.entries.collectAsState()
     val previousNote = draft.savedId?.let { id -> projectEntries.firstOrNull { it.id == id } }
     val canUpdateNote = previousNote != null && !previousNote.hasReaderBodyOverride && previousNote.aiNoteText() == draft.savedAiText
     val transcriptKey = only?.id.orEmpty() to video?.text("sha256")
@@ -441,6 +449,47 @@ private fun AiCenterWorkspace(
         excludedResearchIds = emptySet()
     }
 
+    fun selectImportedImage(id: String) {
+        importedImageIds = ArrayList((importedImageIds + id).takeLast(40))
+        photoId = null
+        selected = listOf(id)
+        task = AiCenterTask.Text
+        status = "Изображения сохранены в медиатеку"
+    }
+
+    val importImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val owned = filePickerOwner == store.projectId
+        filePickerOwner = null
+        if (owned && mode == AiCenterMode.Recognition && uris.isNotEmpty()) perform("Сохраняем изображения") {
+            selectImportedImage(importAiImages(app, store, uris, camera = false))
+        }
+    }
+    val camera = rememberLauncherForActivityResult(AiTakePicture()) { captured ->
+        val file = pendingCamera?.let { aiCameraFile(app, it) }
+        val owned = pendingCameraOwner == store.projectId
+        pendingCamera = null
+        pendingCameraOwner = null
+        if (!captured || file == null || busy || !owned) file?.delete()
+        else perform("Сохраняем снимок") {
+            try { selectImportedImage(importAiImages(app, store, listOf(aiCameraUri(app, file)), camera = true)) }
+            finally { file.delete() }
+        }
+    }
+    fun openCamera() {
+        var file: File? = null
+        try {
+            file = newAiCameraFile(app)
+            pendingCamera = file.name
+            pendingCameraOwner = store.projectId
+            camera.launch(aiCameraUri(app, file))
+        } catch (_: Exception) {
+            file?.delete()
+            pendingCamera = null
+            pendingCameraOwner = null
+            error = "Не удалось открыть приложение камеры"
+        }
+    }
+
     val importText = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) perform("Чтение файла") {
             val raw = withContext(Dispatchers.IO) {
@@ -467,6 +516,25 @@ private fun AiCenterWorkspace(
         OutlinedButton(onClick = { picking = true }, enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-select")) {
             Text(if (selection.isEmpty()) "Выбрать материалы" else "Выбрано материалов · ${selection.size}")
+        }
+        if (mode == AiCenterMode.Recognition) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    filePickerOwner = store.projectId
+                    runCatching { importImages.launch(arrayOf("image/*")) }.onFailure {
+                        filePickerOwner = null
+                        error = "Не удалось открыть выбор файлов"
+                    }
+                }, enabled = !busy && !editedAnswer && pendingCamera == null && filePickerOwner == null,
+                    modifier = Modifier.weight(1f).heightIn(min = HubDimensions.TouchTarget).testTag("ai-ocr-files")) {
+                    Text("Файлы")
+                }
+                OutlinedButton(onClick = ::openCamera, enabled = !busy && !editedAnswer && pendingCamera == null && filePickerOwner == null,
+                    modifier = Modifier.weight(1f).heightIn(min = HubDimensions.TouchTarget).testTag("ai-ocr-camera")) {
+                    Text("Камера")
+                }
+            }
+            Text("Новые изображения сохраняются в медиатеку", style = HubType.Metadata, color = HubPalette.Muted)
         }
         if (scopeName != null) Text(scopeName, color = HubPalette.Muted, fontSize = 13.sp)
         if (selection.isEmpty()) Text(
@@ -571,8 +639,15 @@ private fun AiCenterWorkspace(
                 TextButton(enabled = !busy, onClick = { addTranscript = true }) { Text("Вставить текст") }
                 TextButton(enabled = !busy, onClick = { importText.launch(arrayOf("*/*")) }) { Text("Открыть файл") }
             }
-            if (localVideo != null) OutlinedButton(enabled = !busy, onClick = { speechOptions = true },
-                modifier = Modifier.fillMaxWidth()) { Text("Распознать речь на устройстве") }
+            if (localVideo != null) {
+                Button(enabled = !busy && !editedAnswer && duration != null,
+                    onClick = { combinedVideo = true; speechOptions = true },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-video-combined")) {
+                    Text("Анализировать речь и кадры")
+                }
+                OutlinedButton(enabled = !busy, onClick = { combinedVideo = false; speechOptions = true },
+                    modifier = Modifier.fillMaxWidth()) { Text("Распознать речь на устройстве") }
+            }
             if (transcript != null) {
                 TextButton(onClick = { transcriptOpen = !transcriptOpen }) { Text(if (transcriptOpen) "Скрыть транскрипцию" else "Показать транскрипцию") }
                 if (transcriptOpen) OutlinedTextField(recoveryAiPrefix(formatCenterTranscript(transcript), 12_000), {},
@@ -671,7 +746,8 @@ private fun AiCenterWorkspace(
         result?.let { output ->
             HorizontalDivider(color = HubPalette.Border)
             Text("Результат · ${output.engine}", fontWeight = FontWeight.SemiBold)
-            if (output.task == AiCenterTask.Video) Text(
+            if (output.task == AiCenterTask.Video && output.sources.none { it.kind == AiVideoEvidenceKind } &&
+                output.sources.isNotEmpty()) Text(
                 if (output.sources.any(AiCenterSource::truncated)) "Источник · фрагмент транскрипции"
                 else "Источник · доступная транскрипция", style = HubType.Metadata, color = HubPalette.Muted)
             OutlinedTextField(answer, { draft.answer = recoveryAiPrefix(it, AiCenterAnswerLimit) },
@@ -772,12 +848,14 @@ private fun AiCenterWorkspace(
         val installed = localSpeechModelInstalled(app, language)
         RecoverySheet(onDismiss = { if (!busy) speechOptions = false }, busy = busy) {
             Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
-                RecoverySheetHeader("Распознавание речи", "Закрыть распознавание", { speechOptions = false }, busy)
+                RecoverySheetHeader(if (combinedVideo) "Речь и кадры" else "Распознавание речи",
+                    "Закрыть распознавание", { speechOptions = false }, busy)
                 Column(
                     Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Первые 3 минуты видео. Распознавание выполняется на устройстве.", color = HubPalette.Muted)
+                    Text(if (combinedVideo) "Первые 3 минуты. Распознавание речи и до трёх кадров на устройстве."
+                        else "Первые 3 минуты видео. Распознавание выполняется на устройстве.", color = HubPalette.Muted)
                     @OptIn(ExperimentalLayoutApi::class)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (option in LocalSpeechLanguage.entries) {
@@ -787,17 +865,19 @@ private fun AiCenterWorkspace(
                     }
                     if (!installed) Text("Для первого запуска нужна модель языка · ${language.bytes / 1_000_000} МБ",
                         fontSize = 13.sp, color = HubPalette.Muted)
-                    val automatic = speechAuto == language.name
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Switch(checked = automatic, enabled = !busy && (installed || automatic), onCheckedChange = { enable ->
-                            speechAuto = language.name.takeIf { enable }
-                            speechPrefs.edit().putString("instagram-speech-language", speechAuto).apply()
-                        }, modifier = Modifier.testTag("auto-instagram-speech"))
-                        Text(if (installed || automatic) "Автоматически уточнять темы Instagram"
-                            else "Автоклассификация станет доступна после установки модели", fontSize = 13.sp)
+                    if (!combinedVideo) {
+                        val automatic = speechAuto == language.name
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Switch(checked = automatic, enabled = !busy && (installed || automatic), onCheckedChange = { enable ->
+                                speechAuto = language.name.takeIf { enable }
+                                speechPrefs.edit().putString("instagram-speech-language", speechAuto).apply()
+                            }, modifier = Modifier.testTag("auto-instagram-speech"))
+                            Text(if (installed || automatic) "Автоматически уточнять темы Instagram"
+                                else "Автоклассификация станет доступна после установки модели", fontSize = 13.sp)
+                        }
+                        if (installed || automatic) Text("При загрузке видео без темы анализируются первые 45 секунд. Аудио остаётся на устройстве. Текст этой проверки не сохраняется.",
+                            fontSize = 13.sp, color = HubPalette.Muted)
                     }
-                    if (installed || automatic) Text("При загрузке видео без темы анализируются первые 45 секунд. Аудио остаётся на устройстве. Текст этой проверки не сохраняется.",
-                        fontSize = 13.sp, color = HubPalette.Muted)
                     error?.let { Text(it, color = HubPalette.Danger) }
                 }
                 if (busy) {
@@ -809,20 +889,30 @@ private fun AiCenterWorkspace(
                 } else {
                     Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
                         perform(if (installed) "Распознаём речь" else "Загружаем модель речи") {
-                            if (!installed) installLocalSpeechModel(app, language)
-                            action = "Распознаём речь"
                             val file = withContext(Dispatchers.IO) { store.usableVideoFile(video, verifySha256 = true) }
                                 ?: error("Файл видео недоступен или повреждён")
-                            val result = try {
-                                transcribeLocalVideo(app, file, language)
-                            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-                                error("Распознавание заняло слишком много времени")
-                            } catch (_: LinkageError) {
-                                error("Распознавание речи недоступно на этом устройстве")
+                            if (combinedVideo) {
+                                val duration = checkNotNull(videoDuration) { "Продолжительность видео неизвестна" }
+                                val output = inspectLocalAiVideo(app, file, duration, language, onStage = { action = it }) {
+                                    if (!installed) {
+                                        action = "Загружаем модель речи"
+                                        installLocalSpeechModel(app, language)
+                                    }
+                                }
+                                sampledFrames = output.frames
+                                showResult(aiVideoEvidenceResult(only, video, output))
+                                speechOptions = false
+                                videoTab = "Главное"
+                            } else {
+                                if (!installed) installLocalSpeechModel(app, language)
+                                action = "Распознаём речь"
+                                val result = try { transcribeLocalVideo(app, file, language) }
+                                catch (_: kotlinx.coroutines.TimeoutCancellationException) { error("Распознавание заняло слишком много времени") }
+                                catch (_: LinkageError) { error("Распознавание речи недоступно на этом устройстве") }
+                                workspace.transcripts[transcriptKey] = result.asWebVtt()
+                                speechOptions = false
+                                addTranscript = true
                             }
-                            workspace.transcripts[transcriptKey] = result.asWebVtt()
-                            speechOptions = false
-                            addTranscript = true
                         }
                     }) { Text(if (installed) "Распознать" else "Скачать модель и распознать") }
                 }
