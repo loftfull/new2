@@ -1,8 +1,10 @@
 package com.inspira.app.recovery
 
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.UrlAnnotation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import org.json.JSONObject
@@ -56,5 +58,36 @@ class NoteAiEditingTest {
         assertEquals("\n цель \n", target.original.text)
         val result = target.applyTo(note, target.cloudReplacement("\nновая цель\n"), 100)
         assertEquals("Начало\n новая цель \nконец", result.text)
+    }
+
+    @OptIn(ExperimentalTextApi::class)
+    @Test fun selectingOneOfTwoChangesPreservesOtherWordsAndLink() {
+        val opening = "Старое слово и ссылка и другой текст."
+        val start = opening.indexOf("ссылка")
+        val rich = AnnotatedString.Builder(opening).apply {
+            addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, start + 6)
+            addUrlAnnotation(UrlAnnotation("https://example.org"), start, start + 6)
+        }.toAnnotatedString()
+        val value = TextFieldValue(rich)
+        val target = value.noteEditTarget()
+        val proposal = noteRevisionChanges(rich, AnnotatedString("Новое слово и ссылка и точный текст."))
+        assertEquals(listOf("Старое", "другой"), proposal.map { it.before.text })
+        val accepted = target.applyReviewedChanges(value, listOf(proposal.last()), 100)
+        assertEquals("Старое слово и ссылка и точный текст.", accepted.text)
+        assertEquals("https://example.org", accepted.annotatedString.getUrlAnnotations(0, accepted.text.length).single().item.url)
+        assertEquals("ссылка", accepted.annotatedString.spanStyles.single().let { accepted.text.substring(it.start, it.end) })
+        assertEquals(start + 6, accepted.annotatedString.spanStyles.single().end)
+    }
+
+    @Test fun changesReassembleInsertionsDeletionsAndEmojiWithoutRewritingSource() {
+        val before = TextFieldValue("начало 🌿\nудалить эту часть, конец")
+        val target = before.noteEditTarget()
+        val revised = AnnotatedString("начало 🌱\nновая часть и конец!")
+        val changes = noteRevisionChanges(target.original, revised)
+        assertEquals(revised.text, target.applyReviewedChanges(before, changes, 100).text)
+        assertEquals(before, target.applyReviewedChanges(before, emptyList(), 100))
+        assertThrows(IllegalStateException::class.java) {
+            target.applyReviewedChanges(TextFieldValue("уже другой текст"), changes, 100)
+        }
     }
 }

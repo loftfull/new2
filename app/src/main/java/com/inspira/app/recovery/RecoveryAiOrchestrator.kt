@@ -21,12 +21,17 @@ internal class RecoveryAiOrchestrator(
         }
         verify()
         val key = settings.credentialForRoute(route)
+        var elapsedMs = 0L
         val answer = executeAiModelRoute(route, ::verify, payload) { target, body ->
             // Checked again in the transport after OAuth/body preparation and immediately before enqueue.
-            if (send != null) send(target, key, body) else client.send(target, key, body, ::verify)
+            val started = android.os.SystemClock.elapsedRealtime()
+            val reply = if (send != null) send(target, key, body) else client.send(target, key, body, ::verify)
+            elapsedMs = android.os.SystemClock.elapsedRealtime() - started
+            reply
         }
         currentCoroutineContext().ensureActive()
         verify()
+        if (send == null) settings.recordRouteSuccess(route, answer.requestedModel, elapsedMs)
         return answer
     }
 }

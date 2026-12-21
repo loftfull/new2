@@ -7,6 +7,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
+import kotlin.math.roundToLong
 
 internal const val AiVideoEvidenceKind = "Речь и кадры видео"
 
@@ -33,7 +34,45 @@ internal data class AiVideoEvidence(
     val speechIssue: String?,
     val frameIssue: String?,
     val startMs: Long = 0,
-) {
+    val level: AiVideoLevel = AiVideoLevel.Standard,
+    val audioCoverage: AiAudioCoverage? = null,
+    val framesOnly: Boolean = false,
+)
+
+internal data class AiAudioCoverage(val durationMs: Long, val startMs: Long, val endMs: Long, val segments: Int)
+
+internal fun AiVideoEvidence.isPartial(): Boolean {
+    val scan = frames
+    if (frameIssue != null || scan == null || scan.extracted == 0 || scan.failures > 0) return true
+    if (framesOnly || level == AiVideoLevel.Quick) return false
+    val coverage = audioCoverage
+    return speechIssue != null || transcript?.cues.isNullOrEmpty() ||
+        coverage != null && (coverage.durationMs + 250 < windowMs || coverage.segments > 1)
+}
+
+private fun audioTimeLabel(time: Long): String = if (time < 60_000) {
+    val seconds = time / 1000
+    val tenths = time % 1000 / 100
+    if (tenths == 0L) "$seconds с" else "$seconds,$tenths с"
+} else playbackTime(time)
+
+internal class AiAudioCoverageTracker {
+    private var firstUs: Long? = null
+    private var endUs = 0L
+    private var durationUs = 0L
+    private var segments = 0
+
+    fun add(start: Long, end: Long) {
+        if (end <= start || end <= endUs) return
+        if (firstUs == null) firstUs = start
+        if (segments == 0 || start - endUs > 40_000) segments++
+        durationUs += end - maxOf(start, endUs)
+        endUs = end
+    }
+
+    fun result(): AiAudioCoverage? = firstUs?.let {
+        AiAudioCoverage((durationUs / 1000.0).roundToLong(), it / 1000, endUs / 1000, segments)
+    }
 }
 
 internal suspend fun inspectAiVideo(
@@ -41,12 +80,13 @@ internal suspend fun inspectAiVideo(
     onStage: (String) -> Unit = {},
     recognizeSpeech: suspend () -> ParsedTranscript,
     recognizeFrames: suspend () -> AiFrameScan,
+    includeSpeech: Boolean = true,
 ): AiVideoEvidence {
     require(windowMs in 1..LocalSpeechPreviewMs)
     var speechIssue: String? = null
     var frameIssue: String? = null
-    onStage("Распознаём речь")
-    val transcript = try { recognizeSpeech() }
+    if (includeSpeech) onStage("Распознаём речь")
+    val transcript = if (!includeSpeech) null else try { recognizeSpeech() }
     catch (_: TimeoutCancellationException) { speechIssue = "Истекло время распознавания речи"; null }
     catch (cancelled: CancellationException) { throw cancelled }
     catch (failure: Exception) { speechIssue = failure.message?.take(160) ?: "Речь не распознана"; null }
@@ -63,17 +103,62 @@ internal suspend fun inspectAiVideo(
 
 internal suspend fun inspectLocalAiVideo(
     context: Context, file: File, durationMs: Long, language: LocalSpeechLanguage,
-    windowIndex: Long = 0, onStage: (String) -> Unit = {}, prepareSpeech: suspend () -> Unit = {},
+    windowIndex: Long = 0, onStage: (String) -> Unit = {}, level: AiVideoLevel = AiVideoLevel.Standard,
+    prepareSpeech: suspend () -> Unit = {},
 ): AiVideoEvidence {
     val window = aiVideoWindow(durationMs, windowIndex)
+    val audio = AiAudioCoverageTracker()
     return inspectAiVideo(window.durationMs, onStage,
         recognizeSpeech = {
             prepareSpeech()
             onStage("Распознаём речь")
-            transcribeLocalVideo(context, file, language, maxDurationMs = window.durationMs, startMs = window.startMs)
+            transcribeLocalVideo(context, file, language, maxDurationMs = window.durationMs, startMs = window.startMs,
+                onAudioRead = audio::add)
         },
-        recognizeFrames = { scanAiVideoFrames(context, file, window.durationMs, startMs = window.startMs) })
-        .copy(startMs = window.startMs)
+        recognizeFrames = { scanAiVideoFrames(context, file, window.durationMs, startMs = window.startMs, level = level) },
+        includeSpeech = level != AiVideoLevel.Quick)
+        .copy(startMs = window.startMs, level = level, audioCoverage = audio.result())
+}
+
+internal fun AiVideoEvidence.audioCoverageLabel(): String {
+    if (framesOnly) return "Аудио не анализировалось в режиме «Кадры»"
+    if (level == AiVideoLevel.Quick) return "Речь не анализировалась в быстром режиме"
+    val cues = transcript?.cues.orEmpty().count { it.startMs?.let(::includes) ?: true }
+    val result = speechIssue ?: if (cues == 0) "Разборчивая речь не найдена" else "Фрагментов: $cues"
+    val coverage = audioCoverage ?: return result
+    val actual = if (coverage.durationMs in 1..99) "менее 0,1 с" else audioTimeLabel(coverage.durationMs)
+    return "$result · декодировано $actual из ${audioTimeLabel(windowMs)}" +
+        if (coverage.segments > 1) " · участков аудио: ${coverage.segments}" else ""
+}
+
+internal fun AiVideoEvidence.frameCoverageLabel(): String =
+    frameIssue ?: frames?.coverage() ?: "Кадры недоступны"
+
+internal data class AiVideoChapter(val timeMs: Long, val text: String, val frame: Boolean = false)
+
+internal fun AiVideoEvidence.chapters(): List<AiVideoChapter> {
+    if (level == AiVideoLevel.Quick || framesOnly) return emptyList()
+    val speech = transcript?.cues.orEmpty().mapNotNull { cue ->
+        cue.startMs?.takeIf(::includes)?.let { AiVideoChapter(it, cue.text) }
+    }
+    val frameText = frames?.frames.orEmpty().filter { includes(it.timeMs) }.map { AiVideoChapter(it.timeMs, it.text, frame = true) }
+    val interval = if (level == AiVideoLevel.Deep) 18_000L else 30_000L
+    return (speech + frameText).sortedBy { it.timeMs }.groupBy { (it.timeMs - startMs) / interval }
+        .map { (_, candidates) -> candidates.maxBy { minOf(it.text.length, 220) } }
+}
+
+internal fun AiVideoEvidence.instructions(): List<AiVideoChapter> = if (level != AiVideoLevel.Deep || framesOnly) emptyList() else {
+    val markers = Regex("(?iu)^(?:шаг\\s+\\d|\\d+[.)]\\s|(?:сначала|затем|после этого|откройте|нажмите|выберите|first|then|click|select)(?![\\p{L}\\p{N}_]))")
+    val speech = transcript?.cues.orEmpty().mapNotNull { cue ->
+        cue.startMs?.takeIf(::includes)?.let { time ->
+            cue.text.trim().takeIf(markers::containsMatchIn)?.let { AiVideoChapter(time, it) }
+        }
+    }
+    val frameSteps = frames?.frames.orEmpty().filter { includes(it.timeMs) }.flatMap { frame ->
+        frame.text.lineSequence().map(String::trim).filter(markers::containsMatchIn)
+            .map { AiVideoChapter(frame.timeMs, it, frame = true) }.toList()
+    }
+    (speech + frameSteps).sortedBy(AiVideoChapter::timeMs).distinctBy { aiVideoOcrKey(it.text) }.take(14)
 }
 
 private data class TimedEvidence(val timeMs: Long?, val heading: String, val text: String, val frame: Boolean = false)
@@ -81,12 +166,8 @@ private data class TimedEvidence(val timeMs: Long?, val heading: String, val tex
 internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evidence: AiVideoEvidence): AiCenterResult {
     val speech = evidence.transcript?.cues.orEmpty().filter { it.startMs?.let(evidence::includes) ?: true }
     val frames = evidence.frames?.frames.orEmpty().filter { evidence.includes(it.timeMs) }
-    val hasContent = speech.isNotEmpty() || frames.isNotEmpty()
-    val speechStatus = evidence.speechIssue ?: if (speech.isEmpty()) "Разборчивая речь не найдена" else "Фрагментов: ${speech.size}"
-    val frameStatus = evidence.frameIssue ?: evidence.frames?.let { scan ->
-        "Выборочная проверка · извлечено ${scan.extracted} из ${scan.attempted} кадров · с текстом: ${frames.size}" +
-            (if (scan.failures > 0) " · ошибок: ${scan.failures}" else "")
-    }.orEmpty()
+    val sourceMetadata = evidence.level == AiVideoLevel.Quick || evidence.framesOnly
+    val hasContent = speech.isNotEmpty() || frames.isNotEmpty() || sourceMetadata
     val rows = (speech.map { cue ->
         TimedEvidence(cue.startMs, cue.startMs?.let { "Речь · ${playbackTime(it)}" } ?: "Речь", cue.text)
     } + frames.map { frame ->
@@ -96,8 +177,34 @@ internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evide
         appendLine("## Речь и кадры")
         appendLine()
         appendLine("Выбранный участок · ${playbackTime(evidence.startMs)}–${playbackTime(evidence.startMs + evidence.windowMs)}")
-        appendLine("Речь · $speechStatus")
-        appendLine("Кадры · $frameStatus")
+        appendLine("Режим · ${if (evidence.framesOnly) "Кадры · ${evidence.level.label}" else evidence.level.label}")
+        appendLine("Речь · ${evidence.audioCoverageLabel()}")
+        appendLine("Кадры · ${evidence.frameCoverageLabel()}")
+        if (sourceMetadata) {
+            appendLine("\n### Метаданные видео")
+            appendLine(recoveryAiPrefix(entry.readerTitle, 200))
+            video.optLong("durationMs").takeIf { it > 0 }?.let { appendLine("Продолжительность · ${playbackTime(it)}") }
+            video.text("mimeType").takeIf(String::isNotBlank)?.let { appendLine("Формат · $it") }
+        }
+        if (evidence.level != AiVideoLevel.Quick && !evidence.framesOnly) {
+            val chapters = evidence.chapters()
+            if (chapters.isNotEmpty()) {
+                appendLine("\n### ${if (evidence.level == AiVideoLevel.Deep) "Главы по материалу" else "Тезисы по материалу"}")
+                chapters.forEach { appendLine("- ${if (it.frame) "около " else ""}${playbackTime(it.timeMs)} · ${recoveryAiPrefix(it.text, 160)}") }
+            }
+        }
+        val steps = evidence.instructions()
+        if (steps.isNotEmpty()) {
+            appendLine("\n### Шаги из распознанного текста")
+            steps.forEach { appendLine("- ${if (it.frame) "около " else ""}${playbackTime(it.timeMs)} · ${recoveryAiPrefix(it.text, 160)}") }
+        }
+        if (evidence.level == AiVideoLevel.Deep && !evidence.framesOnly) {
+            val links = rows.flatMap { linksFromText(it.text) }.distinct().take(8)
+            if (links.isNotEmpty()) {
+                appendLine("\n### Ссылки в распознанном тексте")
+                links.forEach { appendLine("- ${recoveryAiPrefix(it, 280)}") }
+            }
+        }
         val perRow = if (rows.isEmpty()) 0 else
             ((AiCenterAnswerLimit - length - 160) / rows.size - 45).coerceIn(1, 1800)
         var shortened = frames.any(AiFrameText::truncated)
@@ -111,7 +218,10 @@ internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evide
         if (shortened) appendLine("\nНекоторые фрагменты сокращены по размеру заметки.")
     }.trimEnd()
     val engine = when {
-        speech.isNotEmpty() && frames.isNotEmpty() && (evidence.frames?.failures ?: 0) == 0 -> "Локальный анализ · речь и выборочные кадры"
+        speech.isNotEmpty() && frames.isNotEmpty() && !evidence.isPartial() -> "Локальный анализ · речь и выборочные кадры"
+        evidence.isPartial() && hasContent -> "Локальный анализ · частичный результат"
+        sourceMetadata && frames.isNotEmpty() -> "Локальный анализ · выборочные кадры"
+        sourceMetadata -> "Локальный анализ · метаданные"
         hasContent -> "Локальный анализ · частичный результат"
         else -> "Локальный анализ · текст не найден"
     }

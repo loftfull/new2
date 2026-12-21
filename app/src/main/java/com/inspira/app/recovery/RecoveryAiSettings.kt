@@ -79,13 +79,46 @@ internal class RecoveryAiSettings(context: Context) {
     fun autoOpenRouter(): Boolean = prefs.getBoolean("auto_openrouter_text", false)
     private fun routePolicyRevision(): String = prefs.getString("route_policy_revision", "").orEmpty()
 
+    fun rules(): AiExecutionRules = AiExecutionRules(
+        mode = AiExecutionMode.entries.find { it.name == prefs.getString("execution_mode", null) }
+            ?: AiExecutionMode.Automatic,
+        cloudAllowed = prefs.getBoolean("cloud_processing", true),
+        zeroCost = prefs.getBoolean("zero_cost", false),
+        reserveAllowed = prefs.getBoolean("approved_reserve", true),
+    )
+
+    fun modelPinned(provider: RecoveryAiProvider): Boolean = prefs.getBoolean("pinned_${provider.name}", false)
+    fun catalogRevision(provider: RecoveryAiProvider): String = prefs.getString("catalog_revision_${provider.name}", "").orEmpty()
+
+    private fun recentOpenRouterLatency(catalog: OpenRouterCatalog?, now: Long): Map<String, Long> =
+        catalog?.models.orEmpty().mapNotNull { model ->
+            val measured = prefs.getLong("latency_ms_${model.id}", 0)
+            val checked = prefs.getLong("latency_at_${model.id}", 0)
+            if (measured > 0 && checked in 1..now && now - checked < 86_400_000L) model.id to measured else null
+        }.toMap()
+
+    fun recordRouteSuccess(route: AiModelRoute, usedModel: String, latency: Long) = synchronized(aiConnectionLock) {
+        if (!route.automatic || latency <= 0) return@synchronized
+        verifyRoute(route)
+        val previous = prefs.getLong("latency_ms_$usedModel", latency)
+        prefs.edit().putLong("latency_ms_$usedModel", (previous + latency) / 2)
+            .putLong("latency_at_$usedModel", System.currentTimeMillis()).apply()
+    }
+
     fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?): AiModelRoute {
         val revision = connectionRevision()
         verifyConnection(config, revision)
-        val policy = routePolicyRevision().takeIf { config.provider == RecoveryAiProvider.OpenRouter && textPayload != null }
-        val auto = policy != null && autoOpenRouter()
-        return planAiModelRoute(config, revision, auto, if (auto) catalog.read() else null,
-            System.currentTimeMillis(), textPayload, policy).also(::verifyRoute)
+        val policy = routePolicyRevision()
+        val rules = rules()
+        val pinned = modelPinned(config.provider)
+        val auto = config.provider == RecoveryAiProvider.OpenRouter && textPayload != null &&
+            (autoOpenRouter() || rules.mode != AiExecutionMode.Automatic || rules.zeroCost) &&
+            (!pinned || config.model != RecoveryAiProvider.OpenRouter.model)
+        val snapshot = if (auto) catalog.read() else null
+        val now = System.currentTimeMillis()
+        return planAiModelRoute(config, revision, auto, snapshot, now, textPayload, policy, rules, pinned,
+            observedLatency = if (rules.mode == AiExecutionMode.Fast) recentOpenRouterLatency(snapshot, now) else emptyMap(),
+        ).also(::verifyRoute)
     }
 
     fun verifyConnection(base: RecoveryAiConfig, revision: String) {
@@ -96,6 +129,7 @@ internal class RecoveryAiSettings(context: Context) {
 
     fun verifyRoute(route: AiModelRoute) {
         verifyConnection(route.base, route.revision)
+        rules().verifyCloud(route.base.provider)
         if (route.policyRevision != null && route.policyRevision != routePolicyRevision()) {
             throw RecoveryAiServiceException("Автовыбор модели изменился. Подтвердите запрос заново.")
         }
@@ -130,22 +164,40 @@ internal class RecoveryAiSettings(context: Context) {
             .putLong("check_time_$name", System.currentTimeMillis()).commit())
     }
 
-    fun save(config: RecoveryAiConfig, replacement: String, clearCredential: Boolean, autoText: Boolean? = null) = synchronized(aiConnectionLock) {
+    fun save(
+        config: RecoveryAiConfig, replacement: String, clearCredential: Boolean, autoText: Boolean? = null,
+        executionRules: AiExecutionRules? = null, pinned: Boolean? = null, makeActive: Boolean = true,
+    ) = synchronized(aiConnectionLock) {
         require(config.error == null && validAiCredential(replacement))
         val provider = config.provider
         val binding = requireNotNull(config.credentialBinding())
         val secretName = "secret_${provider.name}"
         val bindingName = "binding_${provider.name}"
-        val editor = prefs.edit().putString("active", provider.name).putString("model_${provider.name}", config.model)
-        if (autoText != null && autoText != autoOpenRouter()) {
+        val editor = prefs.edit().putString("model_${provider.name}", config.model)
+        if (makeActive) editor.putString("active", provider.name)
+        val rulesChanged = executionRules != null && executionRules != rules()
+        val policyChanged = rulesChanged ||
+            pinned != null && pinned != modelPinned(provider) || autoText != null && autoText != autoOpenRouter()
+        if (policyChanged) editor.putString("route_policy_revision", java.util.UUID.randomUUID().toString())
+        if (autoText != null) {
             editor.putBoolean("auto_openrouter_text", autoText)
-                .putString("route_policy_revision", java.util.UUID.randomUUID().toString())
         }
-        if (config != this.config() || clearCredential || replacement.isNotEmpty()) {
+        executionRules?.let {
+            editor.putString("execution_mode", it.mode.name).putBoolean("cloud_processing", it.cloudAllowed)
+                .putBoolean("zero_cost", it.zeroCost).putBoolean("approved_reserve", it.reserveAllowed)
+        }
+        pinned?.let { editor.putBoolean("pinned_${provider.name}", it) }
+        val active = this.config()
+        if (rulesChanged ||
+            makeActive && config != active ||
+            provider == active.provider && (config != active || clearCredential || replacement.isNotEmpty())) {
             editor.putString("connection_revision", java.util.UUID.randomUUID().toString())
         }
         if (config != this.config(provider) || clearCredential || replacement.isNotEmpty()) {
             editor.remove("check_status_${provider.name}").remove("check_time_${provider.name}")
+        }
+        if (config.credentialBinding() != this.config(provider).credentialBinding() || clearCredential || replacement.isNotEmpty()) {
+            editor.putString("catalog_revision_${provider.name}", java.util.UUID.randomUUID().toString())
         }
         if (provider == RecoveryAiProvider.Custom) editor.putString("custom_endpoint", config.endpoint.toString())
         when {

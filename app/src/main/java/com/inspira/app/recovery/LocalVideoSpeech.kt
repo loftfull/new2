@@ -117,7 +117,7 @@ private suspend fun Call.downloadModel(archive: File, expectedBytes: Long) =
 
 internal suspend fun transcribeLocalVideo(
     context: Context, file: File, language: LocalSpeechLanguage, maxDurationMs: Long = LocalSpeechPreviewMs,
-    startMs: Long = 0,
+    startMs: Long = 0, onAudioRead: (Long, Long) -> Unit = { _, _ -> },
 ): ParsedTranscript = withTimeout(120_000L) {
     withContext(Dispatchers.IO) {
         speechLock.withLock {
@@ -168,6 +168,7 @@ internal suspend fun transcribeLocalVideo(
                     }
                     check(sampleRate == rate) { "Частота аудио изменилась внутри файла" }
                     val active = checkNotNull(recognizer)
+                    if (pcm.isNotEmpty()) onAudioRead(presentationTimeUs, presentationTimeUs + pcm.size * 1_000_000L / rate)
                     if (pcm.isNotEmpty() && active.acceptWaveForm(pcm, pcm.size)) collect(active.result)
                     sampleCount += pcm.size
                     cues.size < 300

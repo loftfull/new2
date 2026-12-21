@@ -85,14 +85,6 @@ internal enum class RecoveryAiProvider(
 
     fun endpoint(customUrl: String = ""): HttpUrl? = if (this == Custom) customAiEndpoint(customUrl) else url.toHttpUrl()
 
-    val modelPresets: List<String> get() = when (this) {
-        GigaChat -> listOf(model, "GigaChat-2-Pro", "GigaChat-2-Max")
-        OpenRouter -> listOf(model)
-        DeepSeek -> listOf(model, "deepseek-v4-pro")
-        OpenAi -> listOf(model, "gpt-4.1", "gpt-4.1-nano")
-        Custom -> emptyList()
-    }
-
     val modelsUrl: String get() = when (this) {
         GigaChat -> "https://developers.sber.ru/docs/ru/gigachat/models"
         OpenRouter -> "https://openrouter.ai/models?pricing=free"
@@ -117,7 +109,7 @@ internal data class RecoveryAiConfig(
 ) {
     val endpoint get() = provider.endpoint(customUrl)
     val error: String? get() = when {
-        !AiModelId.matches(model) -> "Укажите имя модели из настроек сервиса"
+        !validRecoveryAiModelId(model) -> "Укажите имя модели из настроек сервиса"
         provider == RecoveryAiProvider.OpenRouter && !isOpenRouterFreeModel(model) -> "Для этого подключения выберите openrouter/free или модель с окончанием :free"
         endpoint == null -> "Нужен публичный HTTPS-адрес без логина, параметров и фрагмента"
         else -> null
@@ -125,6 +117,7 @@ internal data class RecoveryAiConfig(
 }
 
 private val AiModelId = Regex("[A-Za-z0-9_.:/~-]{1,160}")
+internal fun validRecoveryAiModelId(id: String): Boolean = AiModelId.matches(id)
 
 internal fun customAiEndpoint(input: String): HttpUrl? {
     val value = input.trim()
@@ -319,6 +312,32 @@ internal class RecoveryAiClient(context: Context) {
         }
     }
 
+    suspend fun accountModels(config: RecoveryAiConfig, credential: String, verify: () -> Unit): List<ProviderModel> {
+        val provider = config.provider
+        val endpoint = when (provider) {
+            RecoveryAiProvider.OpenAi -> "https://api.openai.com/v1/models".toHttpUrl()
+            RecoveryAiProvider.DeepSeek -> "https://api.deepseek.com/models".toHttpUrl()
+            RecoveryAiProvider.GigaChat -> "https://api.giga.chat/v1/models".toHttpUrl()
+            RecoveryAiProvider.Custom -> config.endpoint?.takeIf { it.encodedPath.endsWith("/chat/completions") }
+                ?.let { it.newBuilder().encodedPath(it.encodedPath.removeSuffix("/chat/completions") + "/models").build() }
+                ?: throw RecoveryAiServiceException("Для своего сервера каталог доступен рядом с /chat/completions.")
+            RecoveryAiProvider.OpenRouter -> error("Use the public OpenRouter catalog")
+        }
+        val client = when (provider) {
+            RecoveryAiProvider.Custom -> customClient
+            RecoveryAiProvider.GigaChat -> gigaClient
+            else -> standardClient
+        }
+        verify()
+        val token = if (provider == RecoveryAiProvider.GigaChat) gigaToken(credential, verify) else credential
+        val request = Request.Builder().url(endpoint).header("Accept", "application/json").apply {
+            if (token.isNotEmpty()) header("Authorization", "Bearer $token")
+        }.build()
+        verify()
+        val response = client.json(request, AiModelCatalogResponseLimit)
+        return withContext(Dispatchers.Default) { parseAccountModels(response) }
+    }
+
     suspend fun send(config: RecoveryAiConfig, credential: String, payload: JSONObject, verify: () -> Unit = {}): String {
         val endpoint = requireNotNull(config.endpoint)
         val client = when (config.provider) {
@@ -326,7 +345,7 @@ internal class RecoveryAiClient(context: Context) {
             RecoveryAiProvider.Custom -> customClient
             else -> standardClient
         }
-        val token = if (config.provider == RecoveryAiProvider.GigaChat) gigaToken(credential) else credential
+        val token = if (config.provider == RecoveryAiProvider.GigaChat) gigaToken(credential, verify) else credential
         val body = withContext(Dispatchers.Default) {
             payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()).singleUse()
         }
@@ -342,7 +361,7 @@ internal class RecoveryAiClient(context: Context) {
         }
     }
 
-    private suspend fun gigaToken(credential: String): String {
+    private suspend fun gigaToken(credential: String, verify: () -> Unit): String {
         val fingerprint = Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(credential.toByteArray()), Base64.NO_WRAP)
         val now = System.currentTimeMillis()
         lastAccess?.takeIf { it.fingerprint == fingerprint && it.expiresAt > now + 30_000 }?.let { return it.token }
@@ -350,6 +369,7 @@ internal class RecoveryAiClient(context: Context) {
             .header("Accept", "application/json").header("RqUID", UUID.randomUUID().toString())
             .header("Authorization", "Basic $credential")
             .post(FormBody.Builder().add("scope", "GIGACHAT_API_PERS").build().singleUse()).build()
+        verify()
         val response = gigaClient.json(request)
         val token = response.optString("access_token").takeIf { it.isNotBlank() && it.all { c -> c in '!'..'~' } }
             ?: throw RecoveryAiServiceException("GigaChat не вернул токен доступа. Проверьте ключ проекта.")

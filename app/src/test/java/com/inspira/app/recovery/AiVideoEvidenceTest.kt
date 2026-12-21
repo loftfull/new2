@@ -28,7 +28,8 @@ class AiVideoEvidenceTest {
         val result = aiVideoEvidenceResult(entry, video, inspected)
         assertEquals(listOf("Распознаём речь", "Распознаём кадры"), stages)
         assertEquals("Локальный анализ · речь и выборочные кадры", result.engine)
-        assertTrue(result.text.indexOf("Надпись") in 0 until result.text.indexOf("Речь автора"))
+        assertTrue(result.text.indexOf("### Кадр · около 0:02\nНадпись") in
+            0 until result.text.indexOf("### Речь · 0:07\nРечь автора"))
         assertTrue(result.text.contains("Кадр · около 0:02"))
         assertEquals("video", result.sources.single().attachmentId)
         assertEquals(AiVideoEvidenceKind, result.sources.single().kind)
@@ -43,6 +44,14 @@ class AiVideoEvidenceTest {
         assertEquals("Локальный анализ · частичный результат", result.engine)
         assertTrue(result.text.contains("Выбранный участок"))
         assertTrue(result.text.contains("извлечено 3 из 3 кадров · с текстом: 1 · ошибок: 1"))
+    }
+
+    @Test fun marksIncompleteDecodedAudioAsPartialWithoutPenalizingQuickMode() {
+        val measured = AiVideoEvidence(12_000, speech, frames, null, null,
+            audioCoverage = AiAudioCoverage(4_000, 0, 4_000, 1))
+        assertTrue(measured.isPartial())
+        assertEquals("Локальный анализ · частичный результат", aiVideoEvidenceResult(entry, video, measured).engine)
+        assertFalse(measured.copy(level = AiVideoLevel.Quick, transcript = null).isPartial())
     }
 
     @Test fun contiguousVideoWindowsIncludeTheShortFinalSection() {

@@ -244,6 +244,7 @@ internal class LibraryStore(
     val entries = mutable.asStateFlow()
     private val mutableFileJobs = MutableStateFlow<List<ImportFileJob>>(emptyList())
     val fileJobs = mutableFileJobs.asStateFlow()
+    val aiJobs by lazy { AiJobStore(this) }
     private var hasCatalogSnapshot = false
     private val catalogRowOrder = mutableMapOf<String, Long>()
     private val catalogOrder = compareByDescending<LibraryEntry> { it.savedAt }
@@ -294,6 +295,7 @@ internal class LibraryStore(
                 draft TEXT NOT NULL, material_id TEXT, error TEXT, created_at INTEGER NOT NULL, copied INTEGER NOT NULL DEFAULT 0
             )
         """.trimIndent())
+        if (!db.isReadOnly) createAiJobsTable(db)
         mutableTagAliases.value = readTagPolicy(db) ?: TagAliases()
     }
 
@@ -1250,9 +1252,18 @@ internal class LibraryStore(
             terms, limit, checkCancelled)
     }
 
-    internal fun researchCandidates(terms: List<String>, allowedIds: Set<String>, checkCancelled: () -> Unit): Sequence<LibraryEntry> =
-        if (terms.isEmpty() || allowedIds.isEmpty()) emptySequence()
-        else searchCandidates(terms, allowedIds, matchAny = true, checkCancelled = checkCancelled)
+    internal fun researchCandidates(terms: List<String>, allowedIds: Set<String>, checkCancelled: () -> Unit): Sequence<LibraryEntry> {
+        if (terms.isEmpty() || allowedIds.isEmpty()) return emptySequence()
+        val lexical = searchCandidates(terms, allowedIds, matchAny = true, checkCancelled = checkCancelled)
+        // Transcripts from earlier versions were persisted outside the article FTS index.
+        // Reuse their bound records without rebuilding or migrating the regular library search.
+        val videos = entries.value.asSequence().filter { entry ->
+            checkCancelled()
+            entry.id in allowedIds && (entry.source == "YouTube" || entry.content.any { it.text("mimeType").startsWith("video/") } ||
+                instagramPostIdentity(entry.url)?.first in setOf("reel", "tv"))
+        }
+        return (lexical + videos).distinctBy(LibraryEntry::id)
+    }
 
     private fun searchCandidates(terms: List<String>, allowedIds: Set<String>?, titleOnly: Boolean = false,
         aliases: TagAliases = TagAliases(),
@@ -1555,7 +1566,8 @@ internal class LibraryStore(
         tags: List<String> = emptyList(), collectionId: String? = null, newCollectionName: String? = null,
         collectionIds: Set<String> = emptySet(), generalCollection: Boolean = false, topicSection: String? = null,
         importEdits: ImportEdits = ImportEdits(), preventDuplicateFiles: Boolean = false, saveInNotes: Boolean = false,
-        configureNote: ((JSONObject) -> Unit)? = null): String {
+        noteId: String? = null, configureNote: ((JSONObject) -> Unit)? = null): String {
+        require(noteId == null || saveInNotes && runCatching { UUID.fromString(noteId).toString() == noteId }.getOrDefault(false))
         val body = text.take(32_000).trim()
         require(body.isNotBlank() || attachments.length() != 0 || saveInNotes && configureNote != null) {
             "Добавьте текст или файл"
@@ -1565,7 +1577,7 @@ internal class LibraryStore(
             val existing = activeFileImport(wanted)
             if (existing != null) throw DuplicateImportException(existing.id)
         }
-        val id = UUID.randomUUID().toString()
+        val id = noteId ?: UUID.randomUUID().toString()
         val title = body.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
             ?: attachments.objects().firstOrNull()?.text("displayName")?.takeIf(String::isNotBlank)
             ?: "Файлы · ${attachments.length()}"

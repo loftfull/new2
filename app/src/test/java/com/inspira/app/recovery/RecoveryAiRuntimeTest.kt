@@ -47,12 +47,12 @@ class RecoveryAiRuntimeTest {
         compose.onNodeWithText("openrouter/free").assertIsDisplayed()
         compose.onNodeWithTag("ai-settings-Models").captureRoboImage("recovery-ai-models.png")
         compose.onNodeWithTag("ai-settings-Rules").performClick()
-        compose.onNodeWithText("Автовыбор бесплатной модели для текста").performClick()
+        compose.onNodeWithText("Автовыбор бесплатной модели для текста").performScrollTo().performClick()
         compose.onNodeWithTag("ai-settings-Rules").captureRoboImage("recovery-ai-rules.png")
         compose.onNodeWithTag("ai-settings-Models").performClick()
         compose.onNodeWithText("openrouter/free").assertIsDisplayed()
         compose.onNodeWithTag("ai-settings-Rules").performClick()
-        compose.onNodeWithText("Автовыбор бесплатной модели для текста").assertIsOn()
+        compose.onNodeWithText("Автовыбор бесплатной модели для текста").performScrollTo().assertIsOn()
         compose.onNodeWithTag("ai-settings-Connections").performClick()
         compose.onNodeWithTag("ai-provider-key").performScrollTo().assertIsDisplayed()
     }
@@ -81,7 +81,7 @@ class RecoveryAiRuntimeTest {
         assertEquals(initialClose, close.assertIsDisplayed().getUnclippedBoundsInRoot())
         assertEquals(initialSave, save.assertIsDisplayed().getUnclippedBoundsInRoot())
         compose.onNodeWithTag("ai-settings-Rules").performScrollTo().assertIsDisplayed().performClick()
-        compose.onNodeWithText("Закреплённая модель").assertIsDisplayed()
+        compose.onNodeWithText("Режим выполнения").assertIsDisplayed()
         compose.onRoot().captureRoboImage("recovery-ai-settings-large-font.png")
     }
 }

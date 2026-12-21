@@ -340,7 +340,7 @@ internal fun shouldTryStructuredOcr(text: String, confidence: Int, table: String
         documentCommandHint.findAll(text).take(3).count() == 3
 
 internal fun scanLocalText(context: Context, file: File, region: ImageEdit = ImageEdit(),
-    mode: OcrMode = OcrMode.Automatic): MediaOcrResult {
+    mode: OcrMode = OcrMode.Automatic, tesseractOnly: Boolean = false): MediaOcrResult {
     val bitmap = decodeMediaImage(file, 4096)
     try {
         val selection = region.apply(bitmap)
@@ -354,7 +354,7 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
             } catch (_: OcrRegionTooDenseException) {
                 ""
             }
-            val found = if (mode == OcrMode.Document) "" else rapid()
+            val found = if (mode == OcrMode.Document || tesseractOnly) "" else rapid()
             if (found.isNotBlank()) {
                 check(found.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
                 return MediaOcrResult(found, "PP-OCRv5 mobile", "ONNX Runtime")
@@ -399,7 +399,7 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                         val fallback = recognize(if (region.hasSelection && mode == OcrMode.Automatic) PageSegMode.PSM_AUTO else PageSegMode.PSM_SPARSE_TEXT)
                         if (fallback.table != null || fallback.score > primary.score) fallback else primary
                     }
-                    if (mode == OcrMode.Document &&
+                    if (!tesseractOnly && mode == OcrMode.Document &&
                         (shouldTryStructuredOcr(primary.text, primary.confidence, primary.table, primary.columnLayout) ||
                             shouldTryStructuredOcr(result.text, result.confidence, result.table, result.columnLayout))) {
                         val structured = rapid(tableOnly = true)

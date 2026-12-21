@@ -38,7 +38,7 @@ internal const val AiCenterAnswerLimit = 32_000
 internal const val AiCenterRefsKey = "recoveryAiSources"
 internal const val AiCarouselReferenceLimit = MaxCarouselPhotos
 internal const val AiCarouselSourceKind = "Слайд карусели"
-internal const val AiVideoMarkLimit = 304
+internal const val AiVideoMarkLimit = 320
 
 internal data class AiVideoMark(val timeMs: Long, val frame: Boolean) {
     val label: String get() = if (frame) "Кадр · около ${playbackTime(timeMs)}" else "Речь · ${playbackTime(timeMs)}"
@@ -57,6 +57,7 @@ internal data class AiCenterSource(
     val excerptStart: Int? = null,
     val mediaPosition: Int? = null,
     val videoMarks: List<AiVideoMark> = emptyList(),
+    val excerptLength: Int = excerpt.length,
 ) {
     val label: String get() = mediaPosition?.let { "$title · Слайд $it" } ?: title
 
@@ -64,7 +65,7 @@ internal data class AiCenterSource(
         .put("kind", kind).put("inputHash", inputHash).put("truncated", truncated)
         .put("attachmentId", attachmentId).put("sha256", sha256)
         .apply {
-            excerptStart?.let { put("excerptStart", it).put("excerptLength", excerpt.length) }
+            excerptStart?.let { put("excerptStart", it).put("excerptLength", excerptLength) }
             mediaPosition?.let { put("mediaPosition", it) }
             if (videoMarks.isNotEmpty()) put("videoMarks", JSONArray(videoMarks.take(AiVideoMarkLimit).map {
                 JSONObject().put("timeMs", it.timeMs).put("frame", it.frame)
@@ -192,8 +193,19 @@ internal fun LibraryEntry.aiCenterReferences(): List<JSONObject> {
 
 internal data class AiCenterReferenceTarget(val materialId: String, val attachmentId: String? = null)
 
+internal fun aiSourceFromReference(reference: JSONObject, excerpt: String = ""): AiCenterSource = AiCenterSource(
+    id = reference.text("materialId"), title = reference.text("title"), url = reference.text("url"),
+    kind = reference.text("kind"), excerpt = excerpt, attachmentId = reference.text("attachmentId"),
+    sha256 = reference.text("sha256"), inputHash = reference.text("inputHash"),
+    truncated = reference.optBoolean("truncated"), excerptStart = reference.optInt("excerptStart", -1).takeIf { it >= 0 },
+    mediaPosition = reference.optInt("mediaPosition", -1).takeIf { it > 0 },
+    videoMarks = reference.optJSONArray("videoMarks")?.objects().orEmpty().take(AiVideoMarkLimit).mapNotNull { mark ->
+        mark.optLong("timeMs", -1).takeIf { it >= 0 }?.let { AiVideoMark(it, mark.optBoolean("frame")) }
+    }, excerptLength = reference.optInt("excerptLength", excerpt.length),
+)
+
 internal fun aiVideoReferenceMarks(reference: JSONObject, asset: JSONObject?): List<AiVideoMark> {
-    if (reference.text("kind") != AiVideoEvidenceKind || asset == null ||
+    if (reference.text("kind") !in setOf(AiVideoEvidenceKind, "Транскрипция") || asset == null ||
         !asset.text("mimeType").startsWith("video/") || reference.text("attachmentId").isBlank() ||
         asset.text("sha256").isBlank() || asset.text("sha256") != reference.text("sha256")) return emptyList()
     val marks = reference.optJSONArray("videoMarks") ?: return emptyList()
@@ -218,18 +230,30 @@ internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List
     val entry = candidates.singleOrNull() ?: return null
     val attachment = reference.text("attachmentId")
     val digest = reference.text("sha256")
-    val asset = if (attachment.isBlank()) null else
-        (entry.visualAttachments.firstOrNull { it.text("id") == attachment && it.text("sha256") == digest }
-            ?: entry.visualAttachments.singleOrNull { digest.isNotBlank() && it.text("sha256") == digest }) ?: return null
+    val asset = if (attachment.isBlank()) null else referencedAiAsset(entry, attachment, digest) ?: return null
     val kind = reference.text("kind")
-    if (asset != null && kind != "Транскрипция") {
+    if (asset != null && kind !in setOf("Транскрипция", AiResearchScanKind)) {
         return AiCenterReferenceTarget(entry.id, asset.text("id").takeIf {
             it.isNotBlank() && (kind == AiCarouselSourceKind || aiVideoReferenceMarks(reference, asset).isNotEmpty())
         })
     }
-    val text = if (kind == "Транскрипция") {
-        entry.availableVideoTranscript(asset?.text("id"))?.let(::formatCenterTranscript) ?: return null
-    } else aiCenterMaterialText(entry)
+    if (currentAiReferenceExcerpt(reference, entry) == null) return null
+    return AiCenterReferenceTarget(entry.id, asset?.text("id")?.takeIf { it.isNotBlank() })
+}
+
+internal fun referencedAiAsset(entry: LibraryEntry, attachment: String, digest: String): JSONObject? =
+    entry.visualAttachments.firstOrNull { it.text("id") == attachment && it.text("sha256") == digest }
+        ?: entry.visualAttachments.singleOrNull { digest.isNotBlank() && it.text("sha256") == digest }
+
+internal fun currentAiReferenceExcerpt(reference: JSONObject, entry: LibraryEntry): String? {
+    val kind = reference.text("kind")
+    val attachment = reference.text("attachmentId")
+    val asset = if (attachment.isBlank()) null else referencedAiAsset(entry, attachment, reference.text("sha256")) ?: return null
+    val text = when (kind) {
+        "Транскрипция" -> entry.availableVideoTranscript(asset?.text("id"))?.let(::formatCenterTranscript) ?: return null
+        AiResearchScanKind -> asset?.let(entry::researchScanText) ?: return null
+        else -> aiCenterMaterialText(entry)
+    }
     val excerpt = if (reference.has("excerptStart")) {
         val start = reference.optInt("excerptStart", -1)
         val length = reference.optInt("excerptLength", -1)
@@ -237,7 +261,7 @@ internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List
         if (start < 0 || length !in 1..AiResearchExcerptLimit || start > normalized.length - length) return null
         normalized.substring(start, start + length)
     } else aiCenterSource(entry, reference.text("kind"), text).excerpt
-    return AiCenterReferenceTarget(entry.id).takeIf { excerpt.isNotBlank() && aiCenterHash(excerpt) == reference.text("inputHash") }
+    return excerpt.takeIf { it.isNotBlank() && aiCenterHash(it) == reference.text("inputHash") }
 }
 
 internal fun formatCenterTranscript(transcript: ParsedTranscript): String =
