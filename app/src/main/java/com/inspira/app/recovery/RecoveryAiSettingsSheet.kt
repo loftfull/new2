@@ -3,6 +3,7 @@
 package com.inspira.app.recovery
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
@@ -28,7 +29,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -172,15 +172,25 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                         }
                         val modelCount = if (provider == RecoveryAiProvider.OpenRouter) catalog?.models?.size
                             else selectedModels[provider]?.models?.size
-                        val count = modelCount?.let { "Моделей в каталоге: $it" } ?: "Каталог ещё не получен"
-                        val whenChecked = check?.let { catalogDate.format(java.util.Date(it.checkedAt)) }
-                        val capabilities = if (saved.supportsAiCenterVision) "Адаптер: текст и фото" else "Адаптер: текст"
-                        val supporting = listOfNotNull(state, whenChecked, count, capabilities).joinToString(" · ")
-                        HubSelectionRow(provider.label, session.config.provider == provider, onClick = {
+                        val supporting = listOfNotNull(state, modelCount?.takeIf { configured }?.let { "Моделей: $it" }).joinToString(" · ")
+                        val active = session.config.provider == provider
+                        Surface(shape = RoundedCornerShape(HubDimensions.FieldRadius),
+                            color = if (active) HubPalette.Selected else HubPalette.Surface,
+                            modifier = Modifier.fillMaxWidth().testTag("ai-connection-${provider.name}")) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
+                                .clickable(enabled = !busy, role = Role.Button) {
                             if (selected == provider) details = provider
                             else if (draftChanged) pendingProvider = provider
                             else chooseProvider(provider)
-                        }, modifier = Modifier.testTag("ai-connection-${provider.name}"), supporting = supporting, enabled = !busy)
+                                }.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(provider.label, style = HubType.CardTitle, color = HubPalette.Ink)
+                                    Text(if (active) "Основное · $supporting" else supporting, style = HubType.Metadata, color = HubPalette.Muted)
+                                }
+                                Glyph("next", HubPalette.Muted, 16.dp)
+                            }
+                        }
                     }
                 }
                 val fieldShape = RoundedCornerShape(12.dp)
@@ -206,7 +216,8 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                                 style = HubType.Metadata, color = HubPalette.Muted,
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         }
-                        Text(selected.help, color = HubPalette.Muted, fontSize = 13.sp)
+                        Text(if (candidate.supportsChatVision) "Текст и изображения в чате" else "Текст",
+                            color = HubPalette.Muted, style = HubType.Metadata)
                         if (selected.keyConsoleUrl.isNotEmpty()) {
                             OutlinedButton(onClick = { openPage(selected.keyConsoleUrl) }, enabled = !busy,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-provider-console")) {
@@ -214,7 +225,7 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                                 Spacer(Modifier.width(8.dp))
                                 Text("Открыть кабинет API")
                             }
-                            Text("Создайте ключ в кабинете и вставьте его ниже.", style = HubType.Metadata, color = HubPalette.Muted)
+                            Text(selected.help, color = HubPalette.Muted, style = HubType.Metadata)
                             if (selected == RecoveryAiProvider.GigaChat) TextButton(onClick = {
                                 openPage("https://developers.sber.ru/docs/ru/gigachat/quickstart/ind-create-project")
                             }, enabled = !busy) { Text("Как создать проект GigaChat") }
@@ -261,11 +272,11 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                                 failure = null
                             }, enabled = !busy, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text("Удалить ключ") }
                         }
-                        if (removeKey) Text("Ключ будет удалён после сохранения.", color = HubPalette.Muted, fontSize = 13.sp)
+                        if (removeKey) Text("Ключ будет удалён после сохранения.", color = HubPalette.Muted, style = HubType.Metadata)
                         if (!checking && selected == RecoveryAiProvider.OpenRouter) {
                             OutlinedButton(onClick = { probe = candidate }, enabled = ready && !busy && !dirty,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Проверить подключение") }
-                            if (dirty) Text("Для проверки сначала сохраните изменения.", color = HubPalette.Muted, fontSize = 13.sp)
+                            if (dirty) Text("Для проверки сначала сохраните изменения.", color = HubPalette.Muted, style = HubType.Metadata)
                         } else if (selected != RecoveryAiProvider.OpenRouter) {
                             Text("Тест API доступен только для OpenRouter с нулевой ценой.",
                                 color = HubPalette.Muted, style = HubType.Metadata)

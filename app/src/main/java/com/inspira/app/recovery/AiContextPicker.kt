@@ -91,12 +91,25 @@ internal fun AiContextPicker(entries: List<LibraryEntry>, collections: List<Libr
 }
 
 internal fun LibraryStore.chatResearchContext(question: String, scope: String, selectedIds: Set<String>,
-    explicitSelection: Boolean, checkCancelled: () -> Unit = {},
+    explicitSelection: Boolean, orderedSources: List<String> = emptyList(), checkCancelled: () -> Unit = {},
 ): Pair<RecoveryChatAttachment.Source, List<AiCenterSource>>? {
-    val ranked = selectResearchSources(question, selectedIds, checkCancelled).take(4)
-    val sources = if (ranked.isNotEmpty()) ranked else if (explicitSelection && selectedIds.size <= 4) {
-        selectedIds.mapNotNull { id -> checkCancelled(); find(id)?.defaultResearchSource() }
-    } else emptyList()
+    fun source(id: String): AiCenterSource? {
+        checkCancelled()
+        return find(id)?.defaultResearchSource()
+    }
+    val sources = if (orderedSources.isNotEmpty()) {
+        val center = orderedSources.first()
+        if (center !in selectedIds) return null
+        val first = source(center) ?: return null
+        val neighbors = orderedSources.asSequence().drop(1).filter(selectedIds::contains).distinct()
+            .filterNot { it == center }.mapNotNull(::source).take(3).toList()
+        if (neighbors.isEmpty()) return null
+        listOf(first) + neighbors
+    } else {
+        selectResearchSources(question, selectedIds, checkCancelled).take(4).ifEmpty {
+            if (explicitSelection && selectedIds.size <= 4) selectedIds.mapNotNull(::source) else emptyList()
+        }
+    }
     if (sources.isEmpty()) return null
     val quote = sources.mapIndexed { index, source -> "[${index + 1}] ${source.title} · ${source.kind}\n${source.excerpt}" }
         .joinToString("\n\n")

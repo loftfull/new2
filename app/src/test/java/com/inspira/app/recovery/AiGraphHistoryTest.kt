@@ -17,6 +17,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiGraphHistoryTest {
+    @Test fun graphPlanAlwaysUsesTheCenterAndOnlyItsAvailableNeighbors() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val ids = (1..6).map { store.saveSharedContent("Материал $it о ремонте и строительстве", JSONArray()) }
+            val center = ids.first()
+            val excluded = ids.last()
+            val pack = checkNotNull(store.chatResearchContext("План", "Связи", ids.dropLast(1).toSet(), false,
+                orderedSources = listOf(center, excluded, ids[1], ids[2], ids[3], ids[4])))
+            assertEquals(ids.take(4), pack.second.map(AiCenterSource::id))
+            assertNull(store.chatResearchContext("План", "Связи", ids.drop(1).toSet(), false, orderedSources = ids))
+            assertNull(store.chatResearchContext("План", "Связи", setOf(center), false, orderedSources = ids))
+        }
+    }
+
     @Test fun voiceOwnerChangesWithConversationAndHistoryPreferenceIsPerProfile() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val session = RecoveryAiChatSession(RecoveryAiSettings(app), RecoveryAiClient(app), CoroutineScope(Dispatchers.Unconfined))

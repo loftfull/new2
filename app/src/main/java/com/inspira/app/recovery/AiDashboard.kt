@@ -2,9 +2,11 @@ package com.inspira.app.recovery
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.produceState
@@ -23,7 +25,7 @@ internal data class DashboardTool(val label: String, val glyph: String, val tag:
 
 @Composable
 internal fun DashboardQuestion(question: androidx.compose.ui.text.input.TextFieldValue,
-    onQuestion: (androidx.compose.ui.text.input.TextFieldValue) -> Unit, busy: Boolean, onAttach: () -> Unit, onOpen: () -> Unit,
+    onQuestion: (androidx.compose.ui.text.input.TextFieldValue) -> Unit, busy: Boolean, onOpen: () -> Unit,
 ) {
     OutlinedTextField(
         question, { input ->
@@ -33,11 +35,7 @@ internal fun DashboardQuestion(question: androidx.compose.ui.text.input.TextFiel
         },
         modifier = Modifier.fillMaxWidth().testTag("ai-center-question"),
         label = { Text("Вопрос к AI") }, maxLines = 3, enabled = !busy,
-        shape = RoundedCornerShape(HubDimensions.CardRadius),
-        leadingIcon = {
-            HubIcon("link", "Прикрепить материалы", onAttach, color = HubPalette.Accent,
-                modifier = Modifier.testTag("ai-dashboard-attach"))
-        },
+        shape = RoundedCornerShape(HubDimensions.FieldRadius),
         trailingIcon = {
             HubIcon(if (busy) "next" else "send-up", "Открыть диалог", onOpen,
                 color = HubPalette.Accent, modifier = Modifier.testTag("ai-center-chat"))
@@ -46,33 +44,63 @@ internal fun DashboardQuestion(question: androidx.compose.ui.text.input.TextFiel
 }
 
 @Composable
-internal fun DashboardTools(tools: List<DashboardTool>) {
-    val columns = if (LocalDensity.current.fontScale >= 1.5f) 1 else 2
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
-        tools.chunked(columns).forEach { group ->
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
-                group.forEach { tool ->
-                    AiActionTile(tool.label, tool.glyph, tool.open,
-                        Modifier.weight(1f).fillMaxHeight().heightIn(min = 72.dp).testTag(tool.tag), detail = tool.detail)
+internal fun DashboardScope(label: String, mode: String, onContext: (() -> Unit)?, onRules: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.4f
+        val context: @Composable (Modifier) -> Unit = { modifier ->
+            if (onContext == null) {
+                Text(label, modifier.padding(vertical = HubDimensions.ItemGap), style = HubType.Body, color = HubPalette.Ink)
+            } else {
+                OutlinedButton(onContext, modifier.heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-context"),
+                    shape = RoundedCornerShape(HubDimensions.FieldRadius), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text(label, Modifier.weight(1f), style = HubType.Body, color = HubPalette.Ink,
+                        maxLines = if (stacked) 3 else 2, overflow = TextOverflow.Ellipsis)
+                    Glyph("down", HubPalette.Muted, 16.dp)
                 }
-                repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+        val rules: @Composable (Modifier) -> Unit = { modifier ->
+            TextButton(onRules, modifier.heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-execution-mode"),
+                contentPadding = PaddingValues(horizontal = HubDimensions.ItemGap)) {
+                Glyph("tune", HubPalette.Accent, 16.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(mode, style = HubType.Body, color = HubPalette.Accent)
+            }
+        }
+        if (stacked) Column { context(Modifier.fillMaxWidth()); rules(Modifier) }
+        else Row(horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap),
+            verticalAlignment = Alignment.CenterVertically) { context(Modifier.weight(1f)); rules(Modifier) }
     }
 }
 
 @Composable
-internal fun DashboardPrimaryTools(tools: List<DashboardTool>) {
-    if (tools.isEmpty()) return
-    val primary = tools.first()
-    val secondary = tools.drop(1)
-    if (LocalDensity.current.fontScale >= 1.4f || secondary.isEmpty()) DashboardTools(tools)
-    else Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        AiActionTile(primary.label, primary.glyph, primary.open,
-            Modifier.weight(1f).fillMaxHeight().testTag(primary.tag), detail = primary.detail, selected = true)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            secondary.forEach { tool ->
-                AiActionTile(tool.label, tool.glyph, tool.open, Modifier.fillMaxWidth().testTag(tool.tag), detail = tool.detail)
+internal fun DashboardTools(tools: List<DashboardTool>) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val columns = when {
+        LocalDensity.current.fontScale >= 1.4f -> 1
+        maxWidth < 310.dp -> 2
+        else -> 3
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+        tools.chunked(columns).forEach { group ->
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                group.forEach { tool ->
+                    if (columns == 1) {
+                        AiActionTile(tool.label, tool.glyph, tool.open,
+                            Modifier.weight(1f).fillMaxHeight().testTag(tool.tag), detail = tool.detail)
+                    } else {
+                        Surface(onClick = tool.open, modifier = Modifier.weight(1f).fillMaxHeight()
+                            .heightIn(min = 70.dp).testTag(tool.tag), shape = RoundedCornerShape(HubDimensions.CardRadius),
+                            color = HubPalette.Surface) {
+                            Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+                                AiToolMark(tool.glyph, size = 30.dp)
+                                Text(tool.label, style = HubType.Navigation, color = HubPalette.Ink,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            }
+                        }
+                    }
+                }
+                repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -83,18 +111,18 @@ internal fun dashboardFocus(entries: List<LibraryEntry>): LibraryEntry? = entrie
     .maxWithOrNull(compareBy<LibraryEntry> { it.savedAt }.thenBy { it.id })
 
 @Composable
-internal fun DashboardResult(label: String, supporting: String, entry: LibraryEntry?, store: LibraryStore,
-    icon: String, onClick: () -> Unit,
+internal fun DashboardResult(label: String, supporting: String?, entry: LibraryEntry?, store: LibraryStore,
+    icon: String, modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     val cover = entry?.localCover(store)?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile)
     Surface(onClick = onClick, shape = RoundedCornerShape(HubDimensions.CardRadius), color = HubPalette.Surface,
-        modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) {
+        modifier = modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AiMediaThumb(cover, icon)
             Column(Modifier.weight(1f)) {
                 Text(label, style = HubType.CardTitle, color = HubPalette.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(supporting, style = HubType.Metadata, color = HubPalette.Muted)
+                if (!supporting.isNullOrBlank()) Text(supporting, style = HubType.Metadata, color = HubPalette.Muted)
             }
             Glyph("next", HubPalette.Muted, 16.dp)
         }
@@ -103,7 +131,7 @@ internal fun DashboardResult(label: String, supporting: String, entry: LibraryEn
 
 @Composable
 internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibraryStore, onBack: () -> Unit,
-    onOpen: (String) -> Unit, onPlan: () -> Unit,
+    onOpen: (String) -> Unit, onPlan: (List<String>) -> Unit,
 ) {
     var sourceId by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
     var selecting by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -118,22 +146,26 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
         if (source != null) value = withContext(Dispatchers.Default) { graph?.neighbors(source) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding)) {
-        HubPageHeader("Связи", back = onBack, backLabel = "К AI-центру")
-        androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+        HubPageHeader("Связи", back = onBack, backLabel = "К AI-центру") {
+            if (source != null) HubIcon("search", "Выбрать другой материал", { selecting = true })
+        }
+        androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap),
+            contentPadding = PaddingValues(bottom = HubDimensions.PagePadding)) {
             item {
-                if (entries.isEmpty()) Text("В этом контексте нет материалов", style = HubType.Body, color = HubPalette.Muted)
-                else PostAction("document", source?.readerTitle ?: "Выбрать материал") { selecting = true }
+                if (entries.isEmpty()) HubScreenState("link", "В этой области нет материалов")
+                else if (source == null) HubPrimaryButton("Выбрать материал", { selecting = true }, glyph = "link")
+                else DashboardResult(source.readerTitle, "В центре графа", source, store, "document") { onOpen(source.id) }
             }
             if (source != null && matches?.isEmpty() == true) item {
-                Text("В выбранной области связи не найдены", color = HubPalette.Muted, style = HubType.Body)
+                HubScreenState("link", "Связей в этой области пока нет")
             }
             if (source != null && matches.orEmpty().isNotEmpty()) item {
-                AiGraphOverview(source, matches.orEmpty()) { sourceId = it }
+                AiGraphOverview(matches.orEmpty(), store, onOpen) { sourceId = it }
             }
-            if (entries.isNotEmpty()) item { PostAction("star", "План действий по материалам", onPlan) }
-            matches.orEmpty().forEach { match ->
-                item(match.entry.id) {
-                    DashboardResult(match.entry.readerTitle, match.reasons.joinToString("\n"), match.entry, store, "link") { onOpen(match.entry.id) }
+            if (source?.hasResearchEvidence() == true && matches.orEmpty().any { it.entry.hasResearchEvidence() }) item {
+                PostAction("star", "План по связанным материалам") {
+                    onPlan(listOf(source.id) + matches.orEmpty().asSequence().map(AiGraphEdge::entry)
+                        .filter(LibraryEntry::hasResearchEvidence).take(3).map(LibraryEntry::id).toList())
                 }
             }
         }

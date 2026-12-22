@@ -76,7 +76,7 @@ class AiContextualResultsTest {
                 val density = LocalDensity.current.density
                 CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
                     Box(Modifier.width(320.dp).padding(16.dp)) {
-                        DashboardPrimaryTools(listOf(
+                        DashboardTools(listOf(
                             DashboardTool("Исследовать", "search", "wide-research", "Ответ с источниками") { tapped = true },
                             DashboardTool("Распознать", "scan", "wide-scan", "Текст и таблицы") {},
                             DashboardTool("Видео", "play", "wide-video", "Речь, кадры, главы") {},

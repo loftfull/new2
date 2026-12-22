@@ -11,9 +11,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun AiChatHistoryPanel(history: List<AiChatHistoryEntry>, initial: String?, onClose: () -> Unit) {
+internal fun AiChatHistoryPanel(history: List<AiChatHistoryEntry>, recommendationsEnabled: Boolean,
+    onToggleRecommendations: () -> Unit, onClose: () -> Unit,
+) {
     val app = LocalContext.current
-    var opened by remember(initial) { mutableStateOf(initial) }
+    var opened by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val conversation = history.firstOrNull { it.scope == opened }
     PostActionSheet("История диалогов", onClose) {
         if (conversation != null) HubIcon("back", "К списку диалогов", { opened = null })
@@ -24,6 +26,10 @@ internal fun AiChatHistoryPanel(history: List<AiChatHistoryEntry>, initial: Stri
                     PostAction("text", entry.title) { opened = entry.scope }
                 }
                 if (history.isEmpty()) item { Text("Сохранённых диалогов пока нет", style = HubType.Body) }
+                item {
+                    HubSelectionRow("Рекомендации по истории", recommendationsEnabled, onToggleRecommendations,
+                        multiple = true)
+                }
             } else {
                 items(conversation.turns, key = RecoveryAiTurn::id) { turn ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -1,7 +1,6 @@
 package com.inspira.app.recovery
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -10,17 +9,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-internal enum class AiTone(val ink: Color, val wash: Color, val light: Color) {
-    Blue(Color(0xFF285BA5), Color(0xFFDCEAFF), Color(0xFFF1F7FF)),
-    Violet(Color(0xFF6246A0), Color(0xFFE7DDFB), Color(0xFFF5F0FF)),
-    Teal(Color(0xFF17685F), Color(0xFFD6EEE8), Color(0xFFEDF9F6)),
-    Amber(Color(0xFF805413), Color(0xFFF4E6CC), Color(0xFFFFF7E9)),
+internal enum class AiTone(val ink: Color, val wash: Color) {
+    Blue(HubPalette.Accent, HubPalette.Soft),
+    Violet(Color(0xFF6246A0), Color(0xFFF0EBFA)),
+    Teal(Color(0xFF17685F), Color(0xFFE7F4EF)),
+    Amber(Color(0xFF805413), Color(0xFFF9F1E2)),
 }
 
 internal fun aiToolTone(icon: String): AiTone = when (icon) {
@@ -32,10 +30,7 @@ internal fun aiToolTone(icon: String): AiTone = when (icon) {
 
 @Composable
 internal fun AiToolMark(icon: String, tone: AiTone = aiToolTone(icon), size: Dp = 36.dp) {
-    val shape = RoundedCornerShape(11.dp)
-    Box(Modifier.size(size).clip(shape).background(Brush.verticalGradient(listOf(tone.light, tone.wash)))
-        .border(1.dp, tone.ink.copy(alpha = .12f), shape), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(size * .72f).background(Color.White.copy(alpha = .43f), RoundedCornerShape(8.dp)))
+    Box(Modifier.size(size).background(tone.wash, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
         Glyph(icon, tone.ink, size * .52f)
     }
 }
@@ -44,14 +39,14 @@ internal fun AiToolMark(icon: String, tone: AiTone = aiToolTone(icon), size: Dp 
 internal fun AiActionTile(title: String, icon: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     detail: String? = null, enabled: Boolean = true, selected: Boolean = false,
 ) {
-    val tone = aiToolTone(icon)
     Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(HubDimensions.CardRadius),
-        color = if (selected) tone.wash else tone.light, modifier = modifier.heightIn(min = HubDimensions.TouchTarget)) {
+        color = if (selected) HubPalette.Selected else HubPalette.Surface,
+        modifier = modifier.heightIn(min = HubDimensions.TouchTarget)) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AiToolMark(icon, tone, 32.dp)
+            AiToolMark(icon, size = 32.dp)
             Column(Modifier.weight(1f)) {
-                Text(title, style = HubType.Navigation, color = HubPalette.Ink)
+                Text(title, style = HubType.Navigation, color = if (enabled) HubPalette.Ink else HubPalette.Muted)
                 if (detail != null) Text(detail, style = HubType.Metadata, color = HubPalette.Muted)
             }
         }

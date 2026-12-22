@@ -104,8 +104,6 @@ internal fun RecoveryAiCenter(
     var importActivity by rememberSaveable { mutableStateOf(false) }
     var jobHistory by rememberSaveable(store.projectId) { mutableStateOf(false) }
     var chatHistory by rememberSaveable(store.projectId) { mutableStateOf(false) }
-    var historyItem by rememberSaveable(store.projectId) { mutableStateOf<String?>(null) }
-    var showTools by rememberSaveable { mutableStateOf(false) }
     val useHistory = session.historyRecommendationsEnabled
     var retryJobs by remember(store) { mutableStateOf<List<AiJobRecord>>(emptyList()) }
     var related by rememberSaveable { mutableStateOf(false) }
@@ -113,6 +111,7 @@ internal fun RecoveryAiCenter(
     var contextFilter by rememberSaveable { mutableStateOf("library") }
     var selectedIds by rememberSaveable { mutableStateOf(listOf<String>()) }
     var focusedMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
+    var graphChatIds by rememberSaveable { mutableStateOf(listOf<String>()) }
     var question by rememberSaveable(store.projectId, origin?.id, collectionId, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue())
     }
@@ -146,9 +145,10 @@ internal fun RecoveryAiCenter(
         contextFilter.startsWith("collection:") -> selectedCollection?.name ?: "Коллекция"
         else -> "Вся медиатека"
     }
-    fun openChat(initialQuestion: String? = null, focusMaterial: LibraryEntry? = null) {
+    fun openChat(initialQuestion: String? = null, focusMaterial: LibraryEntry? = null, graphIds: List<String> = emptyList()) {
         val conversation = when {
             focusMaterial != null -> "material:${focusMaterial.id}"
+            graphIds.isNotEmpty() -> "graph:${graphIds.sorted().joinToString(",")}"
             origin != null -> "material:${origin.id}"
             collectionId != null -> "collection:$collectionId"
             contextFilter == "selection" -> "selection:${selectedIds.sorted().joinToString(",")}"
@@ -160,6 +160,7 @@ internal fun RecoveryAiCenter(
         }
         chatBlocked = false
         focusedMaterialId = focusMaterial?.id
+        graphChatIds = graphIds
         session.selectConversationScope(conversation, carryDraft = false)
         if (initialQuestion != null) session.draft = TextFieldValue(initialQuestion)
         chat = true
@@ -180,21 +181,29 @@ internal fun RecoveryAiCenter(
         importActivity -> AiImportActivity(scoped, { importActivity = false }, onOpenSaved)
         jobHistory -> AiJobCenter(store, scoped, { jobHistory = false }, { importActivity = true }, onOpenSaved,
             onOpenCitation, onReview = { retryJobs = it })
-        related -> DashboardConnections(scoped, store, { related = false }, onOpenSaved) {
+        related -> DashboardConnections(scoped, store, { related = false }, onOpenSaved) { ids ->
             related = false
-            openChat("Составь план действий по выбранным материалам.")
+            openChat("Составь план действий по связанным материалам.", graphIds = ids)
         }
         librarian -> LibraryLibrarian(scoped, store, { librarian = false }, onOpenSaved)
         chat -> {
             val focused = scoped.firstOrNull { it.id == focusedMaterialId }
-            val chatEntries = focused?.let(::listOf) ?: scoped.takeIf { focusedMaterialId == null }.orEmpty()
-            val chatLabel = focused?.readerTitle ?: contextLabel
+            val chatEntries = when {
+                graphChatIds.isNotEmpty() -> scoped.filter { it.id in graphChatIds }
+                focusedMaterialId != null -> listOfNotNull(focused)
+                else -> scoped
+            }
+            val chatLabel = when {
+                graphChatIds.isNotEmpty() -> "Связи · ${materialCount(chatEntries.size)}"
+                else -> focused?.readerTitle ?: contextLabel
+            }
             RecoveryAiChat(
             context = origin?.let { RecoveryAiContext(it.readerTitle, it.url, it.readerBody) },
             session = session,
             entries = chatEntries,
             onBack = ::closeChat,
             scopeLabel = chatLabel,
+            requiresResearchSources = graphChatIds.isNotEmpty(),
             resultStore = store, onOpenResultNote = onOpenSaved,
             onOpenResultSource = { source ->
                 val target = resolveAiCenterReferenceTarget(source.reference(), scoped)
@@ -203,11 +212,12 @@ internal fun RecoveryAiCenter(
                 } else if (target != null) onOpenSaved(target.materialId)
             },
             onOpenVideoMark = onOpenVideoMark,
-            researchSources = if (chatEntries.isEmpty()) null else { question ->
+            researchSources = if (chatEntries.isEmpty() && graphChatIds.isEmpty()) null else { question ->
                 withContext(Dispatchers.IO) {
                     val co = coroutineContext
                     store.chatResearchContext(question, chatLabel, chatEntries.mapTo(hashSetOf(), LibraryEntry::id),
-                        explicitSelection = focused != null || origin != null || contextFilter == "selection", checkCancelled = { co.ensureActive() })
+                        explicitSelection = focused != null || origin != null || contextFilter == "selection", orderedSources = graphChatIds,
+                        checkCancelled = { co.ensureActive() })
                 }
             },
             )
@@ -221,47 +231,29 @@ internal fun RecoveryAiCenter(
                 initialAttachment = initialMaterialAttachment, initialAction = initialMaterialAction)
         }
         else -> CenterPage("AI-центр", Modifier.testTag("ai-center"), onBack, { settings = true },
-            backLabel = "К материалу", onSearch = onSearch, onHistory = { jobHistory = true }) {
+            backLabel = "К материалу", onSearch = onSearch, historyLabel = "История диалогов", onHistory = { chatHistory = true }) {
             val ready = session.config.error == null && (session.hasCredential || session.config.provider == RecoveryAiProvider.Custom)
             val status = when {
                 !session.executionRules.allowsCloud -> "Локальный режим"
-                !ready -> "Подключите модель"
-                session.lastConnectionCheck(session.config.provider)?.status == AiConnectionCheckStatus.Verified -> "Подключение проверено"
-                else -> "Подключение настроено · ожидает проверки"
-            }
-            Surface(shape = RoundedCornerShape(18.dp), color = AiTone.Blue.light) {
-            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AiToolMark("star", size = 48.dp)
-                Column(Modifier.weight(1f)) {
-                    Text("Knowledge AI", style = HubType.Section, color = HubPalette.Ink)
-                    Text(status, style = HubType.Metadata, color = HubPalette.Muted)
+                !ready || session.acrossConnectionsEnabled -> null
+                else -> when (val checked = session.lastConnectionCheck(session.config.provider)?.status) {
+                    AiConnectionCheckStatus.Verified -> null
+                    null -> "Подключение ещё не проверено"
+                    else -> checked.label
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-              Box(Modifier.weight(1.4f)) {
-                OutlinedButton(onClick = { choosingContext = true }, enabled = origin == null && scopeName == null && session.pending == null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-context")) {
-                    Text(contextLabel, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Glyph("down", HubPalette.Muted, 16.dp)
-                }
-              }
-              TextButton(onClick = { settingsRules = true; settings = true }, modifier = Modifier.weight(.85f)
-                  .heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-execution-mode"),
-                  contentPadding = PaddingValues(horizontal = 4.dp)) {
-                  Text(if (session.executionRules.mode == AiExecutionMode.Automatic) "Авто" else session.executionRules.mode.label,
-                      maxLines = 1, overflow = TextOverflow.Ellipsis)
-              }
-            }
-            DashboardQuestion(question, { question = it }, session.pending != null, onAttach = {
-                if (session.pending == null && origin == null && scopeName == null) choosingContext = true
-                else openChat()
-            }, onOpen = {
+            DashboardScope(contextLabel, if (session.executionRules.mode == AiExecutionMode.Automatic) "Авто" else session.executionRules.mode.label,
+                onContext = if (origin == null && scopeName == null && session.pending == null) ({ choosingContext = true }) else null,
+                onRules = { settingsRules = true; settings = true })
+            DashboardQuestion(question, { question = it }, session.pending != null) {
                 openChat(question.text.takeIf(String::isNotBlank))
                 if (chat) question = TextFieldValue()
-            })
             }
+            if (session.executionRules.allowsCloud && !ready && !session.acrossConnectionsEnabled) {
+                TextButton(onClick = { settings = true }, contentPadding = PaddingValues(horizontal = HubDimensions.ItemGap),
+                    modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) { Text("Подключить модель", style = HubType.Body) }
+            } else if (status != null) {
+                Text(status, Modifier.padding(horizontal = HubDimensions.ItemGap), style = HubType.Metadata, color = HubPalette.Muted)
             }
             if (chatBlocked) Text("В другом диалоге выполняется запрос", style = HubType.Metadata, color = HubPalette.Muted)
             val aliases by store.tagAliases.collectAsState()
@@ -279,14 +271,6 @@ internal fun RecoveryAiCenter(
                 val title = recoveryAiPrefix(item.readerTitle, 100)
                 DashboardResult(title, suggestion.reason, item, store, "star") { openChat("Выдели главное из материала «$title».", item) }
             }
-            if (session.history.isNotEmpty()) {
-                CompactChip("Рекомендации по истории", useHistory, onClick = session::toggleHistoryRecommendations)
-                Text("Последние диалоги", style = HubType.Section)
-                session.history.take(2).forEach { item ->
-                    DashboardResult(item.title, "Последняя переписка", null, store, "text") { historyItem = item.scope; chatHistory = true }
-                }
-                TextButton(onClick = { historyItem = null; chatHistory = true }) { Text("История диалогов") }
-            }
             val count = remember(scoped) { scoped.count(LibraryEntry::canApplyLibrarianSuggestion) }
             if (count > 0) DashboardResult("AI-библиотекарь", "${materialCount(count)} к распределению", null, store, "folder") { librarian = true }
             val tools = listOf(
@@ -295,23 +279,17 @@ internal fun RecoveryAiCenter(
                 DashboardTool("Создать", "edit", "ai-mode-Editor", "Заметка или план") { mode = AiCenterMode.Editor },
                 DashboardTool("Исследовать", "search", "ai-mode-Research", "Ответ с источниками") { mode = AiCenterMode.Research },
                 DashboardTool("Связи", "link", "ai-dashboard-connections", "Похожие материалы") { related = true },
-            ) + listOfNotNull(onImportSettings?.let { DashboardTool("Сценарии", "tune", "ai-dashboard-scenarios", "Правила обработки", it) })
-            if (origin == null) {
-                val primary = listOf(tools[3], tools[0], tools[1])
-                Text("Инструменты AI", style = HubType.Section)
-                DashboardPrimaryTools(primary)
-                if (showTools) DashboardTools(tools.filterNot { it in primary })
-                TextButton(onClick = { showTools = !showTools }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
-                    Text(if (showTools) "Свернуть инструменты" else "Все инструменты")
-                }
-            } else DashboardTools(tools)
+            ) + listOfNotNull(onImportSettings?.let { DashboardTool("Сценарии", "tune", "ai-dashboard-scenarios", "Автоматическая обработка", it) })
+            Text("Инструменты", style = HubType.Section, color = HubPalette.Ink)
+            DashboardTools(tools)
             val activeImports = remember(scoped) { scoped.count { it.importAiState in activeImportAiStates } }
             val jobs by store.aiJobs.records.collectAsState()
             val activeJobs = remember(scoped, jobs) {
                 val ids = scoped.mapTo(hashSetOf(), LibraryEntry::id)
                 jobs.count { it.state.active && it.input.materialIds.any(ids::contains) }
             }
-            if (activeJobs > 0) DashboardResult("Текущие задачи", "В очереди и обработке · $activeJobs", null, store, "history") { jobHistory = true }
+            DashboardResult("Задачи AI", if (activeJobs > 0) "Активных задач: $activeJobs" else null,
+                null, store, "list") { jobHistory = true }
             PostAction("history", if (activeImports == 0) "AI-анализ при импорте" else "AI-анализ при импорте · активных $activeImports") {
                 importActivity = true
             }
@@ -328,10 +306,9 @@ internal fun RecoveryAiCenter(
                 val byId = remember(entries) { entries.associateBy(LibraryEntry::id) }
                 recent.forEach { result ->
                     val source = result.aiCenterReferences().firstOrNull()?.text("materialId")?.let(byId::get)
-                    DashboardResult(result.readerTitle, "Сохранённый результат", source, store, "document") { onOpenSaved(result.id) }
+                    DashboardResult(result.readerTitle, null, source, store, "document") { onOpenSaved(result.id) }
                 }
             }
-            onImportSettings?.let { PostAction("settings", "Автоматическая обработка", it) }
         }
     }
     if (choosingContext) AiContextPicker(entries, collections, store, selectedIds, { choosingContext = false }) { filter, ids ->
@@ -343,7 +320,7 @@ internal fun RecoveryAiCenter(
         settings = false
         settingsRules = false
     }
-    if (chatHistory) AiChatHistoryPanel(session.history, historyItem) { chatHistory = false }
+    if (chatHistory) AiChatHistoryPanel(session.history, useHistory, session::toggleHistoryRecommendations) { chatHistory = false }
     if (retryJobs.isNotEmpty()) CenterRetryReview(retryJobs, store, scoped, session) { retryJobs = emptyList() }
 }
 
@@ -372,11 +349,12 @@ private fun AiImportActivity(entries: List<LibraryEntry>, onBack: () -> Unit, on
 @Composable
 private fun CenterPage(title: String, modifier: Modifier, onBack: (() -> Unit)?, onSettings: () -> Unit,
     backLabel: String = "К AI-центру", onSearch: (() -> Unit)? = null, onHistory: (() -> Unit)? = null,
+    historyLabel: String = "Задачи AI",
     content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding)) {
         HubPageHeader(title, back = onBack, backLabel = backLabel) {
             onSearch?.let { HubIcon("search", "Поиск в библиотеке", it) }
-            onHistory?.let { HubIcon("history", "Задачи AI", it) }
+            onHistory?.let { HubIcon("history", historyLabel, it) }
             HubIcon("settings", "Настройки AI", onSettings)
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())

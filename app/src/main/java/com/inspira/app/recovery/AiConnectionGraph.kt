@@ -2,12 +2,10 @@ package com.inspira.app.recovery
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
@@ -45,29 +43,26 @@ internal class AiConnectionGraph(entries: List<LibraryEntry>, aliases: TagAliase
 }
 
 @Composable
-internal fun AiGraphOverview(source: LibraryEntry, edges: List<AiGraphEdge>, onRecenter: (String) -> Unit) {
-    if (edges.isEmpty() || LocalDensity.current.fontScale >= 1.5f) return
-    val nodes = edges.take(4)
+internal fun AiGraphOverview(edges: List<AiGraphEdge>, store: LibraryStore,
+    onOpen: (String) -> Unit, onRecenter: (String) -> Unit,
+) {
     Box(Modifier.fillMaxWidth().testTag("ai-connection-graph")) {
         Canvas(Modifier.matchParentSize()) {
-            val mid = size.width / 2
-            val line = 2.dp.toPx()
-            drawLine(HubPalette.Border, Offset(mid, 36.dp.toPx()), Offset(mid, size.height - 22.dp.toPx()), line)
-            nodes.chunked(2).forEachIndexed { index, row ->
-                val y = if (index == 0) 52.dp.toPx() else size.height - 27.dp.toPx()
-                drawLine(HubPalette.Border, Offset(size.width / 4, y), Offset(if (row.size == 1) mid else 3 * size.width / 4, y), line)
-            }
+            val x = 8.dp.toPx()
+            drawLine(HubPalette.Border, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
         }
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(13.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(recoveryAiPrefix(source.readerTitle, 80), style = HubType.CardTitle, maxLines = 1, modifier = Modifier.padding(8.dp))
-            nodes.chunked(2).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { edge ->
-                        AiActionTile(recoveryAiPrefix(edge.entry.readerTitle, 60), "link", { onRecenter(edge.entry.id) },
-                            Modifier.weight(1f).testTag("ai-graph-node-${edge.entry.id}"))
+        Column(verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+            edges.forEach { edge ->
+                val entry = edge.entry
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Canvas(Modifier.width(18.dp).height(8.dp)) {
+                        drawLine(HubPalette.Border, Offset(8.dp.toPx(), center.y),
+                            Offset(size.width, center.y), 1.dp.toPx())
                     }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                    DashboardResult(entry.readerTitle, edge.reasons.joinToString(" · "), entry, store, "link",
+                        modifier = Modifier.weight(1f)) { onOpen(entry.id) }
+                    HubIcon("link", "Показать связи: ${entry.readerTitle}", { onRecenter(entry.id) },
+                        modifier = Modifier.testTag("ai-graph-node-${entry.id}"))
                 }
             }
         }

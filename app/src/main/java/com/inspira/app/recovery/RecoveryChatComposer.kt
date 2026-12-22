@@ -51,7 +51,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val ComposerEmojis = listOf("👍", "🎉", "🙏", "🔥", "✨", "👀", "🚀", "💡")
 
 @Composable
 internal fun RecoveryAiChat(
@@ -72,6 +71,7 @@ internal fun RecoveryAiChat(
     onOpenVideoMark: ((String, String, Long) -> Unit)? = null,
     referencesFor: (RecoveryChatAttachment?) -> List<AiCenterSource> = { emptyList() },
     researchSources: (suspend (String) -> Pair<RecoveryChatAttachment.Source, List<AiCenterSource>>?)? = null,
+    requiresResearchSources: Boolean = false,
     verifyMaterialSource: () -> Unit = {},
 ) {
     val app = LocalContext.current
@@ -116,7 +116,7 @@ internal fun RecoveryAiChat(
             it.readerTitle.contains(mention.query, true) || it.topic.contains(mention.query, true)
         }.take(5).toList()
     }
-    val mentionOpen = inputFocused && !mentionDismissed && !busy && !reading && mentionOptions.isNotEmpty()
+    val mentionOpen = !requiresResearchSources && inputFocused && !mentionDismissed && !busy && !reading && mentionOptions.isNotEmpty()
     val activeMention = mentionIndex.coerceIn(0, (mentionOptions.size - 1).coerceAtLeast(0))
 
     LaunchedEffect(turns.size, turns.lastOrNull(), busy) {
@@ -170,13 +170,14 @@ internal fun RecoveryAiChat(
                 feedback = problem.message
             }
         }
-        if (attached == null && researchSources != null) {
+        if (researchSources != null && (attached == null || requiresResearchSources)) {
             reading = true
             scope.launch {
                 try {
                     val pack = researchSources(question)
-                    if (session.config == config && session.draft.text.trim() == draftText && session.attachment == null && chosenAction == action) {
-                        prepare(pack?.first, pack?.second.orEmpty(), pack != null)
+                    if (session.config == config && session.draft.text.trim() == draftText && session.attachment == attached && chosenAction == action) {
+                        if (pack == null && requiresResearchSources) feedback = "Материалы для плана больше недоступны. Проверьте связи."
+                        else prepare(pack?.first, pack?.second.orEmpty(), pack != null)
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { feedback = "Не удалось подобрать источники. Повторите попытку." }
@@ -215,11 +216,7 @@ internal fun RecoveryAiChat(
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = HubDimensions.PagePadding).testTag("ai-chat")) {
         HubPageHeader(if (materialContext) "Спросить AI" else "AI-помощник", back = onBack,
             backLabel = if (materialContext) "К материалу" else "К AI-центру",
-            supporting = when {
-                busy -> "Ожидаем ответ"
-                needsSetup -> "Нужно подключить модель"
-                else -> if (materialContext) null else scopeLabel
-            }, announceSupporting = true) {
+            supporting = scopeLabel.takeUnless { materialContext }) {
             if (turns.isNotEmpty()) HubIcon("add", "Новый диалог", { clear = true }, enabled = !busy)
             if (session.history.isNotEmpty()) HubIcon("history", "История диалогов", { historyOpen = true }, enabled = !busy)
             HubIcon("settings", "Настройки AI", { settings = true }, enabled = !busy)
@@ -237,7 +234,11 @@ internal fun RecoveryAiChat(
                 contextualSuggestions.forEach { item ->
                     AiActionTile(item.label, item.icon, { action = item }, Modifier.fillMaxWidth(), selected = action == item)
                 }
-                if (needsSetup) TextButton(onClick = { settings = true }) { Text("Настроить провайдера") }
+                if (needsSetup && session.executionRules.allowsCloud) {
+                    TextButton(onClick = { settings = true }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                        Text("Подключить модель", style = HubType.Body)
+                    }
+                }
             }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = chatScroll,
@@ -268,7 +269,8 @@ internal fun RecoveryAiChat(
                             Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text("Ждём ответ…", style = HubType.Metadata, color = HubPalette.Muted)
+                                Text("Ждём ответ…", Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                    style = HubType.Metadata, color = HubPalette.Muted)
                             }
                         }
                     }
@@ -286,8 +288,8 @@ internal fun RecoveryAiChat(
             style = HubType.Metadata, color = if (reading) HubPalette.Muted else HubPalette.Danger)
         if (session.historyError) Text("Не удалось записать историю на устройство", style = HubType.Metadata, color = HubPalette.Danger)
 
-        Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(20.dp),
-            color = HubPalette.Surface, shadowElevation = 1.dp,
+        Surface(Modifier.fillMaxWidth().padding(bottom = HubDimensions.ItemGap), shape = RoundedCornerShape(HubDimensions.FieldRadius),
+            color = HubPalette.Surface,
             border = androidx.compose.foundation.BorderStroke(1.dp, if (inputFocused) HubPalette.Accent else HubPalette.Border)) {
             Column(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)) {
                 AnimatedVisibility(mentionOpen, enter = fadeIn(tween(SelectionMotionMs)), exit = fadeOut(tween(SelectionMotionMs))) {
@@ -356,7 +358,7 @@ internal fun RecoveryAiChat(
                     })
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box {
-                        HubIcon("attach", "Добавить вложение", { attachMenu = true }, enabled = !busy && !reading, glyphSize = 19.dp)
+                        if (!requiresResearchSources) HubIcon("attach", "Добавить вложение", { attachMenu = true }, enabled = !busy && !reading, glyphSize = 19.dp)
                         HubMenu(attachMenu, { attachMenu = false }) {
                             if (context?.available == true) DropdownMenuItem(text = { Text("Открытый материал") }, onClick = {
                                 attachMenu = false; attachSource(context)
@@ -382,31 +384,22 @@ internal fun RecoveryAiChat(
                         HubMenu(toolMenu, { toolMenu = false }) {
                             val tools = contextualSuggestions.ifEmpty { listOf(MaterialAiAction.Summary, MaterialAiAction.Improve, MaterialAiAction.Translate) }
                             tools.forEach { item -> HubMenuAction(item.label) { action = item; toolMenu = false } }
-                            HubMenuAction("Упомянуть материал") {
+                            if (!requiresResearchSources) HubMenuAction("Упомянуть материал") {
                                 toolMenu = false
                                 val before = draft.text.getOrNull(draft.selection.min - 1)
                                 mentionDismissed = false
                                 insert(if (before != null && !before.isWhitespace()) " @" else "@")
                             }
-                            ComposerEmojis.chunked(4).forEach { batch ->
-                                Row { batch.forEach { emoji ->
-                                    TextButton(onClick = { toolMenu = false; insert(emoji) },
-                                        modifier = Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)) {
-                                        Text(emoji, style = HubType.Section)
-                                    }
-                                } }
-                            }
                         }
                     }
                     if (voiceAvailable) HubIcon("mic", "Голосовой ввод", { voiceConsentOwner = session.voiceDraftOwner },
                         enabled = !busy && !reading && pendingVoiceOwner == null)
-                    Spacer(Modifier.weight(1f))
-                    Box(Modifier.weight(4f, fill = false)) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                         TextButton(onClick = { focus.clearFocus(); settings = true }, enabled = !busy,
                             modifier = Modifier.heightIn(min = 48.dp).testTag("ai-provider-settings"), contentPadding = PaddingValues(4.dp)) {
                             val modelLabel = when {
                                 session.executionRules.mode != AiExecutionMode.Automatic -> session.executionRules.mode.label
-                                config.provider == RecoveryAiProvider.OpenRouter && session.automaticTextModel -> "Авто"
+                                session.acrossConnectionsEnabled || config.provider == RecoveryAiProvider.OpenRouter && session.automaticTextModel -> "Авто"
                                 config.model.isNotBlank() -> config.model
                                 else -> "Модель"
                             }
@@ -466,7 +459,8 @@ internal fun RecoveryAiChat(
             }
         }) { Text("Продолжить") } },
         dismissButton = { TextButton(onClick = { voiceConsentOwner = null }) { Text("Отмена") } })
-    if (historyOpen) AiChatHistoryPanel(session.history, null) { historyOpen = false }
+    if (historyOpen) AiChatHistoryPanel(session.history, session.historyRecommendationsEnabled,
+        session::toggleHistoryRecommendations) { historyOpen = false }
     if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Начать новый диалог?") },
         text = { Text("Текущая переписка останется в истории.") }, confirmButton = {
             TextButton(onClick = { session.startNewConversation(); clear = false }) { Text("Начать") }

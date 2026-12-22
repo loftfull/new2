@@ -54,12 +54,12 @@ internal fun MaterialAiPanel(
     val primary = actions.filter { it.unavailable == null }.take(2)
     val extras = actions - primary.toSet()
     if (!current.canAsk && primary.isEmpty() && extras.isEmpty()) return
-    Surface(Modifier.fillMaxWidth().testTag("material-ai-panel"), shape = RoundedCornerShape(18.dp), color = HubPalette.Surface) {
+    Surface(Modifier.fillMaxWidth().testTag("material-ai-panel"), shape = RoundedCornerShape(HubDimensions.CardRadius), color = HubPalette.Surface) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AiToolMark("star")
                 Column(Modifier.weight(1f)) {
-                    Text("Knowledge AI", style = HubType.CardTitle, color = HubPalette.Ink)
+                    Text("Действия с AI", style = HubType.CardTitle, color = HubPalette.Ink)
                     val detail = listOfNotNull(current.subject?.label, current.localStatus).joinToString(" · ")
                     if (detail.isNotBlank()) Text(detail, style = HubType.Metadata, color = HubPalette.Muted)
                 }
