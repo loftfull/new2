@@ -8,6 +8,22 @@ import org.junit.Test
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35])
 class OcrReadingOrderTest {
+    @Test fun alignedNumericGridPreservesCellsAndRejectsTwoColumnsOfProse() {
+        val expected = listOf(listOf("Код", "Сумма"), listOf("А01", "15,50"), listOf("А02", "24,00"))
+        fun boxes(rows: List<List<String>>) = rows.flatMapIndexed { row, cells ->
+            cells.mapIndexed { column, cell ->
+                val x = 14 + 116 * column
+                OcrFragment(x, row * 31, x + 38, row * 31 + 16, cell)
+            }
+        }
+        val table = requireNotNull(detectOcrGrid(boxes(expected).reversed()))
+        assertEquals(expected, table)
+        val markdown = ocrGridMarkdown(table)
+        assertTrue(parseAiResultDocument(markdown).firstChild is org.commonmark.ext.gfm.tables.TableBlock)
+        assertEquals(null, detectOcrGrid(boxes(listOf(listOf("Тема", "Статья"), listOf("Один", "Два"), listOf("Три", "Четыре")))))
+        assertTrue(ocrGridMarkdown(listOf(listOf("Код", "Описание"), listOf("А01", "А | Б"))).contains("А \\| Б"))
+    }
+
     @Test fun ingredientLinesStaySeparateAndOcrDoesNotRewriteUncertainUnits() {
         val card = "Классическое тесто\nМука — 500р\nВода — 220 мл\nЯйцо — 1 шт.\nСоль — 5 г\nМасло — 15 мл"
         val prose = "Смешайте продукты и хорошо\nвымесите тесто."

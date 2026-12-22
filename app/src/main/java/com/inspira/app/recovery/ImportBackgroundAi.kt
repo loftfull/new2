@@ -226,14 +226,15 @@ class ImportBackgroundAiWorker(context: Context, params: WorkerParameters) : Cor
                         importAiPayload(target, source, approval.topics, destinations, approval.tags)
                     }, verifyOwner = {
                         check(store.find(id)?.importAiApproval?.id == approvalId) { "Разрешение на анализ отозвано" }
-                    }).text
-                    val parsed = parseImportSuggestion(response, approval.topics, destinations)
+                    })
+                    val parsed = parseImportSuggestion(response.text, approval.topics, destinations)
                     val result = parsed.copy(title = parsed.title?.let { title ->
                         importPreviewTitle(title, "", source, "").takeIf(String::isNotBlank)
                     })
                     store.finishBackgroundAi(id, approvalId,
                         if (result.topic != null) ImportAiState.COMPLETED else ImportAiState.REVIEW_REQUIRED, result)
-                    AiJobOutcome(AiCenterResult(AiCenterTask.Summary, "", emptyList(), ""), partial = result.topic == null)
+                    AiJobOutcome(AiCenterResult(AiCenterTask.Summary, "", emptyList(), ""),
+                        partial = result.topic == null, executionInfo = route.jobExecutionInfo(response))
                 }
             }
             Result.success()

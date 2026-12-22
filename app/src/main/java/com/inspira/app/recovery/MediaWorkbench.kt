@@ -534,6 +534,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     onSave: (String?) -> Unit,
     fresh: Boolean = false,
     sourceImage: File? = null,
+    grid: List<List<String>>? = null,
     versions: List<JSONObject> = emptyList(),
     stale: Boolean = false,
     onActivateVersion: (String) -> Unit = {},
@@ -548,7 +549,11 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     var beforeCheck by rememberSaveable { mutableStateOf<String?>(null) }
     val ticket = remember(displayed) { railTicketDetails(displayed) }
     var showOriginal by rememberSaveable(displayed, original) { mutableStateOf(false) }
-    var showDocument by rememberSaveable(displayed, original) { mutableStateOf(ticket.isNotEmpty()) }
+    val document = remember(displayed) { structureAiDocument(displayed) }
+    val documentFields = document.fields.takeIf { it.size >= 2 }.orEmpty()
+    val sourceGrid = grid.takeIf { saved.isBlank() || saved == original }
+    val structured = ticket.isNotEmpty() || documentFields.isNotEmpty() || sourceGrid != null
+    var showDocument by rememberSaveable(displayed, original, sourceGrid) { mutableStateOf(structured) }
     var compareWithPhoto by rememberSaveable { mutableStateOf(false) }
     var reviewRevision by rememberSaveable { mutableStateOf<String?>(null) }
     val review = versions.drop(1).firstOrNull { it.ocrRevision() == reviewRevision }
@@ -593,19 +598,19 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             if (stale) Text("Активная версия изменилась. Можно скопировать этот черновик и открыть актуальную версию заново.",
                 color = HubPalette.Danger, fontSize = 13.sp)
             val hasTextVersions = !editing && saved.isNotBlank() && original.isNotBlank() && saved != original
-            if (sourceImage != null || hasTextVersions || ticket.isNotEmpty()) Row(
+            if (sourceImage != null || hasTextVersions || structured) Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (sourceImage != null) CompactChip("Сверить с фото", selected = compareWithPhoto, icon = "image", dense = true) {
                     compareWithPhoto = !compareWithPhoto
                 }
-                if (!editing && ticket.isNotEmpty()) {
-                    CompactChip("Документ", selected = showDocument) { showDocument = true; showOriginal = false }
+                if (!editing && structured) {
+                    CompactChip(if (ticket.isNotEmpty() || documentFields.isNotEmpty()) "Документ" else "Таблица", selected = showDocument) { showDocument = true; showOriginal = false }
                     CompactChip("Текст", selected = !showDocument && !showOriginal) { showDocument = false; showOriginal = false }
                 }
                 if (hasTextVersions) {
-                    if (ticket.isEmpty()) CompactChip("Сохранённый текст", selected = !showOriginal) { showOriginal = false }
+                    if (!structured) CompactChip("Сохранённый текст", selected = !showOriginal) { showOriginal = false }
                     CompactChip("Исходный OCR", selected = showOriginal) { showDocument = false; showOriginal = true }
                 }
             }
@@ -649,6 +654,18 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                                     Text(field, Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Muted)
                                     Text(value, Modifier.weight(1f), style = HubType.Body)
                                 }
+                            }
+                        } else if (showDocument && (documentFields.isNotEmpty() || sourceGrid != null)) Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (documentFields.isNotEmpty()) Text(document.type, style = HubType.Section)
+                            documentFields.forEach { field ->
+                                Text("${field.label} · ${field.value}", style = HubType.CardTitle)
+                                Text(field.evidence, style = HubType.Metadata, color = HubPalette.Muted)
+                            }
+                            if (sourceGrid != null) {
+                                Text("Распознанный фрагмент таблицы", style = HubType.Metadata, color = HubPalette.Muted)
+                                AiResultDocument(ocrGridMarkdown(sourceGrid))
                             }
                         } else Text(current, fontSize = 16.sp, lineHeight = 24.sp, color = HubPalette.Ink)
                     }

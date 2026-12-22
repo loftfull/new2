@@ -346,18 +346,18 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
         val selection = region.apply(bitmap)
         try {
             fun rapid(tableOnly: Boolean = false) = try {
-                RapidPhotoOcr.recognize(context, selection, tableOnly)
+                RapidPhotoOcr.read(context, selection, tableOnly)
             } catch (_: ai.onnxruntime.OrtException) {
-                ""
+                null
             } catch (_: LinkageError) {
-                ""
+                null
             } catch (_: OcrRegionTooDenseException) {
-                ""
+                null
             }
-            val found = if (mode == OcrMode.Document || tesseractOnly) "" else rapid()
-            if (found.isNotBlank()) {
-                check(found.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
-                return MediaOcrResult(found, "PP-OCRv5 mobile", "ONNX Runtime")
+            val found = if (mode == OcrMode.Document || tesseractOnly) null else rapid()
+            if (found != null && found.text.isNotBlank()) {
+                check(found.text.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
+                return MediaOcrResult(found.text, "PP-OCRv5 mobile", "ONNX Runtime", found.grid)
             }
             val root = prepareOcrModels(context)
             val prepared = selection.prepareForOcr()
@@ -368,7 +368,7 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                         "Не удалось запустить распознавание текста"
                     }
                     engine.setVariable("user_defined_dpi", "300")
-                    data class Pass(val text: String, val confidence: Int, val table: String?, val columnLayout: Boolean) {
+                    data class Pass(val text: String, val confidence: Int, val table: String?, val columnLayout: Boolean, val grid: List<List<String>>?) {
                         val usefulCharacters = text.count(Char::isLetterOrDigit)
                         val score = confidence * minOf(usefulCharacters, 80) / 80 + minOf(usefulCharacters, 80)
                     }
@@ -391,7 +391,7 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                             } finally { iterator.delete() }
                         }
                         return Pass(text, if (text.isEmpty()) 0 else engine.meanConfidence(), arrangeOcrTable(words),
-                            hasOcrColumnLayout(words))
+                            hasOcrColumnLayout(words), detectOcrGrid(words))
                     }
                     val primary = recognize(if (region.hasSelection && mode == OcrMode.Automatic) PageSegMode.PSM_SINGLE_BLOCK else PageSegMode.PSM_AUTO)
                     val result = if (primary.table != null ||
@@ -402,7 +402,7 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                     if (!tesseractOnly && mode == OcrMode.Document &&
                         (shouldTryStructuredOcr(primary.text, primary.confidence, primary.table, primary.columnLayout) ||
                             shouldTryStructuredOcr(result.text, result.confidence, result.table, result.columnLayout))) {
-                        val structured = rapid(tableOnly = true)
+                        val structured = rapid(tableOnly = true)?.text.orEmpty()
                         val rowCount = structuredDocumentCommand.findAll(structured).count()
                         val documentCount = structuredDocumentCommand.findAll(result.table.orEmpty()).count()
                         if (rowCount >= documentCount && rowCount >= 3 && structured.length <= 100_000) {
@@ -411,7 +411,7 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                     }
                     check(result.text.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
                     return MediaOcrResult(result.table ?: result.text.takeIf { result.usefulCharacters > 0 }?.let(::formatDocumentOcr).orEmpty(),
-                        "tessdata_best", "Tesseract 5.5.1")
+                        "tessdata_best", "Tesseract 5.5.1", result.grid.takeIf { result.table == null })
                 } finally {
                     engine.recycle()
                 }

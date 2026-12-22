@@ -10,6 +10,9 @@ import org.json.JSONObject
 internal fun CenterRequest.jobInput() = AiJobInput(task, AiJobKind.Cloud, sources.map(AiCenterSource::reference), parameter,
     "${config.provider.label} · ${if (route.automatic) "бесплатный автовыбор" else config.model}")
 
+internal fun AiModelRoute.jobExecutionInfo(answer: AiRoutedAnswer) =
+    AiJobExecutionInfo(answer.requestedModel, primary.provider == RecoveryAiProvider.OpenRouter)
+
 internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pending: CenterRequest): AiJobOutcome {
     val settings = RecoveryAiSettings(app)
     settings.verifyRoute(pending.route)
@@ -46,7 +49,7 @@ internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pen
     require(text.isNotBlank()) { "Модель вернула пустой ответ" }
     return AiJobOutcome(AiCenterResult(pending.task, text, pending.sources,
         "${pending.config.provider.label} · ${response.requestedModel}"),
-        partial = audit != null && audit.unverifiedClaims > 0)
+        partial = audit != null && audit.unverifiedClaims > 0, executionInfo = pending.route.jobExecutionInfo(response))
 }
 
 internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, record: AiJobRecord,
@@ -103,7 +106,11 @@ internal suspend fun recognizeMaterialPhoto(
         val (entry, asset) = current()
         val file = checkNotNull(store.localFile(asset)) { "Изображение недоступно" }
         check(file.length() > 0 && hash(file) == digest) { "Файл изображения повреждён" }
-        fun JSONObject.asScan() = MediaOcrResult(if (useEditedText) mediaOcrText() else text("text"), text("model"), text("engine"))
+        fun JSONObject.asScan(): MediaOcrResult {
+            val edited = text("editedText").takeIf { useEditedText && it.isNotBlank() }
+            return MediaOcrResult(edited ?: text("text"), text("model"), text("engine"),
+                grid = ocrGrid().takeIf { edited == null })
+        }
         val cached = entry.ocrVersions(asset).firstOrNull { !it.has("region") && it.mediaOcrText().isNotBlank() }
         if (cached != null) {
             return@withLock cached.asScan()
@@ -115,7 +122,7 @@ internal suspend fun recognizeMaterialPhoto(
             val saved = latest.ocrVersions(target).firstOrNull { !it.has("region") && it.mediaOcrText().isNotBlank() }
             if (saved != null) return@synchronized saved.asScan()
             if (result.text.isNotBlank()) {
-                store.saveMediaOcr(materialId, target, result.text, model = result.model, engine = result.engine)
+                store.saveMediaOcr(materialId, target, result.text, model = result.model, engine = result.engine, grid = result.grid)
             }
             result
         }
@@ -126,7 +133,12 @@ internal suspend fun runPhotoOcrJob(app: Context, store: LibraryStore, task: AiC
     recognize: suspend (java.io.File) -> MediaOcrResult = { scanAiCenterPhoto(app, it) },
 ): AiJobOutcome {
     val ocr = recognizeMaterialPhoto(store, source.id, source.attachmentId, source.sha256, recognize = recognize)
-    return AiJobOutcome(AiCenterResult(task, ocr.text.ifBlank { "Текст не найден" },
+    val view = ocr.grid?.let(::ocrGridMarkdown)?.let { table ->
+        val original = recoveryAiPrefix(ocr.text, AiCenterAnswerLimit - table.length - 80)
+        "## Распознанный фрагмент таблицы\n\n$table\n\n## Распознанный текст\n$original" +
+            if (original.length < ocr.text.length) "\n\n[Текст сокращён]" else ""
+    } ?: ocr.text
+    return AiJobOutcome(AiCenterResult(task, view.ifBlank { "Текст не найден" },
         listOf(source), ocr.engine), partial = ocr.text.isBlank())
 }
 

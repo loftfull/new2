@@ -67,9 +67,9 @@ internal suspend fun reviseNoteWithAi(
     action: NoteAiAction,
     target: NoteEditTarget,
     parameter: String,
-): AnnotatedString {
+): Pair<AnnotatedString, AiJobExecutionInfo> {
     val response = RecoveryAiOrchestrator(settings, client).execute(route, { config ->
         noteAiEditPayload(config, action, target, parameter)
     })
-    return target.cloudReplacement(response.text)
+    return target.cloudReplacement(response.text) to route.jobExecutionInfo(response)
 }

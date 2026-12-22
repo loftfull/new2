@@ -100,7 +100,8 @@ class AiJobStoreTest {
                 val completed = jobs.start(input) {
                     running.complete(Unit)
                     release.await()
-                    AiJobOutcome(AiCenterResult(input.task, "Один источник [1]", listOf(source), "Локальный подбор"), true)
+                    AiJobOutcome(AiCenterResult(input.task, "Один источник [1]", listOf(source), "Локальный подбор"), true,
+                        AiJobExecutionInfo("test/model:free", zeroCost = true))
                 }
                 completedId = completed.id
                 running.await()
@@ -114,13 +115,19 @@ class AiJobStoreTest {
                 release.complete(Unit)
                 completed.completion.await()
                 queued.completion.join()
-                assertEquals(AiJobState.Cancelled, jobs.records.value.first { it.id == queued.id }.state)
+                val cancelled = jobs.records.value.first { it.id == queued.id }
+                assertEquals(AiJobState.Cancelled, cancelled.state)
+                assertNull(cancelled.durationMs)
+                assertTrue(AiJobFilter.Attention.shows(cancelled))
+                assertFalse(AiJobFilter.Active.shows(cancelled))
             }
         }
         LibraryStore(app, projectId = profile).use { store ->
             store.aiJobs.refresh()
             val result = store.aiJobs.records.value.first { it.id == completedId }
             assertEquals(AiJobState.Partial, result.state)
+            assertNotNull(result.durationMs)
+            assertEquals(AiJobExecutionInfo("test/model:free", zeroCost = true), result.executionInfo)
             val citation = checkNotNull(result.result).sources.single().reference()
             assertTrue(citation.optInt("excerptLength") > 0)
             assertEquals(result.input.materialIds.single(), resolveAiCenterReference(citation,

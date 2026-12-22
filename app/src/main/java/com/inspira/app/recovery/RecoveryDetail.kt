@@ -1115,7 +1115,7 @@ internal fun displayText(raw: String): String =
                     val computed = scanLocalText(context, file, region, mode)
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     if (computed.text.isNotBlank()) {
-                        store.saveMediaOcr(entry.id, asset, computed.text, region, computed.model, computed.engine)
+                        store.saveMediaOcr(entry.id, asset, computed.text, region, computed.model, computed.engine, grid = computed.grid)
                     }
                     computed
                 }
@@ -1229,6 +1229,7 @@ internal fun displayText(raw: String): String =
                                 done = { displayedScan.value = store.find(entry.id)?.ocrVersions(asset)?.firstOrNull() })
                             else selectPart(entry.id, PostPart.Text(text, asset), ocrRevision = revision)
                         }, fresh = fresh != null, sourceImage = file,
+                        grid = fresh?.first?.grid ?: displayedScan.value?.ocrGrid(),
                         versions = if (fresh == null) versions else emptyList(),
                         stale = fresh == null && (revision != saved?.ocrRevision() || displayedScan.value?.text("sha256") != asset.text("sha256")),
                         onActivateVersion = { revision -> perform("Выбор версии", work = {
@@ -1371,7 +1372,7 @@ internal fun displayText(raw: String): String =
                                     if (scan != null) {
                                         check(scanSha == asset.text("sha256")) { "Изображение изменилось. Повторите распознавание." }
                                         ocrActivated = store.saveMediaOcr(id, asset, scan.first.text, scan.second,
-                                            scan.first.model, scan.first.engine, editedText = part.body)
+                                            scan.first.model, scan.first.engine, editedText = part.body, grid = scan.first.grid)
                                     } else store.editMediaOcr(id, asset, part.body, revision)
                                 }
                             }

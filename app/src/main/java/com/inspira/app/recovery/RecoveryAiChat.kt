@@ -244,7 +244,8 @@ internal class RecoveryAiChatSession(
                             verifyOwner = verifySource)
                     }
                     answer = response
-                    AiJobOutcome(AiCenterResult(AiCenterTask.ResearchAnswer, "", emptyList(), ""))
+                    AiJobOutcome(AiCenterResult(AiCenterTask.ResearchAnswer, "", emptyList(), ""),
+                        executionInfo = request.route.jobExecutionInfo(response))
                 }
                 val input = AiJobInput(AiCenterTask.ResearchAnswer, AiJobKind.Chat, request.references.map(AiCenterSource::reference),
                     destination = chosen.provider.label)

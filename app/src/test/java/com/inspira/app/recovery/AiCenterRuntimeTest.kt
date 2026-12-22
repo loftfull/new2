@@ -47,6 +47,39 @@ class AiCenterRuntimeTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-xhdpi")
+    fun jobHistoryFiltersErrorsAndShowsRecordedModelAndDuration() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val db = store.writableDatabase
+            val input = org.json.JSONObject().put("task", "Summary").put("kind", "Cloud").toString()
+            db.execSQL("INSERT INTO ai_processing_jobs(id,state,input,updated_at) VALUES(?,?,?,?)",
+                arrayOf<Any>("ready", "Done", input, 2L))
+            db.execSQL("INSERT INTO ai_processing_jobs(id,state,input,diagnostic,updated_at) VALUES(?,?,?,?,?)",
+                arrayOf<Any>("broken", "Failed", input, "Лимит запросов", 1L))
+            db.execSQL("INSERT INTO ai_job_execution(job_id,duration_ms,model,zero_cost) VALUES(?,?,?,?)",
+                arrayOf<Any>("ready", 2500L, "test/model:free", 1))
+            compose.setContent {
+                val density = LocalDensity.current.density
+                CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+                    RecoveryTheme { AiJobCenter(store, emptyList(), {}, {}, null, {}, wholeProfile = true) }
+                }
+            }
+            compose.waitUntil(7_000) { compose.onAllNodesWithTag("ai-job-broken").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("ai-job-filter-Attention").performScrollTo().performClick()
+            compose.onNodeWithTag("ai-job-ready").assertDoesNotExist()
+            compose.onNodeWithTag("ai-job-broken").performClick()
+            compose.onNodeWithText("Лимит запросов").assertIsDisplayed()
+            compose.onNodeWithContentDescription("К задачам AI").performClick()
+            compose.onNodeWithTag("ai-job-filter-Done").performScrollTo().performClick()
+            compose.onNodeWithTag("ai-job-ready").performClick()
+            compose.onNodeWithText("Модель · test/model:free").assertIsDisplayed()
+            compose.onNodeWithText("Время обработки", substring = true).assertIsDisplayed()
+            compose.onRoot().captureRoboImage("unified-ai-job-history.png")
+        }
+    }
+
     @Test fun savedVideoMarksPassMillisecondPositionToThePlayerAction() {
         var opened: AiVideoMark? = null
         val marks = listOf(AiVideoMark(365_321, false), AiVideoMark(370_000, true))

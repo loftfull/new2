@@ -10,7 +10,11 @@ import java.nio.FloatBuffer
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-internal data class MediaOcrResult(val text: String, val model: String, val engine: String) : java.io.Serializable
+internal data class MediaOcrResult(val text: String, val model: String, val engine: String,
+    val grid: List<List<String>>? = null,
+) : java.io.Serializable
+
+internal data class RapidOcrResult(val text: String, val grid: List<List<String>>? = null)
 
 internal class OcrRegionTooDenseException : IllegalStateException("На изображении слишком много строк. Выделите меньшую область.")
 
@@ -21,7 +25,9 @@ internal object RapidPhotoOcr {
     private const val MODEL_FOLDER = "ocr/rapid"
     private val environment by lazy { OrtEnvironment.getEnvironment() }
 
-    @Synchronized fun recognize(context: Context, image: Bitmap, tableOnly: Boolean = false): String {
+    fun recognize(context: Context, image: Bitmap): String = read(context, image).text
+
+    @Synchronized fun read(context: Context, image: Bitmap, tableOnly: Boolean = false): RapidOcrResult {
         OrtSession.SessionOptions().use { options ->
             options.setIntraOpNumThreads(2)
             options.setInterOpNumThreads(1)
@@ -40,7 +46,7 @@ internal object RapidPhotoOcr {
                 val mapHeight = prediction.shape[prediction.shape.lastIndex - 1].toInt()
                 detectedLines(prediction.values, mapWidth, mapHeight, image.width, image.height)
             }
-            if (lines.isEmpty()) return ""
+            if (lines.isEmpty()) return RapidOcrResult("")
             if (lines.size > 180) throw OcrRegionTooDenseException()
             val cyrillic = dictionary("cyrillic")
             val english = dictionary("english")
@@ -67,7 +73,9 @@ internal object RapidPhotoOcr {
                             if (line !== image) line.recycle()
                         }
                     }
-                    return arrangeOcrTable(fragments) ?: if (tableOnly) "" else formatDocumentOcr(arrangeOcrText(fragments))
+                    val commands = arrangeOcrTable(fragments)
+                    val text = commands ?: if (tableOnly) "" else formatDocumentOcr(arrangeOcrText(fragments))
+                    return RapidOcrResult(text, if (commands == null && !tableOnly) detectOcrGrid(fragments) else null)
                 }
             }
         }

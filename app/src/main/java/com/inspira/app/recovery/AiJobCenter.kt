@@ -2,7 +2,12 @@ package com.inspira.app.recovery
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -22,6 +27,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal typealias OpenAiCitation = (String, String?, Long?) -> Unit
+
+internal enum class AiJobFilter(val label: String) {
+    All("Все"), Active("В работе"), Attention("Требуют внимания"), Done("Готово");
+
+    fun shows(job: AiJobRecord): Boolean = when (this) {
+        All -> true
+        Active -> job.state.active
+        Attention -> job.state.retryable
+        Done -> job.state == AiJobState.Done
+    }
+}
 
 @Composable
 internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBack: () -> Unit,
@@ -44,7 +60,9 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(store) { store.aiJobs.refresh() }
     val detail = visible.firstOrNull { it.id == opening }
-    val availableRetries = visible.filter(AiJobRecord::canRetry)
+    var filter by rememberSaveable(store.projectId) { mutableStateOf(AiJobFilter.All) }
+    val filtered = visible.filter(filter::shows)
+    val availableRetries = filtered.filter(AiJobRecord::canRetry)
     Column(Modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding).testTag("ai-job-center")) {
         HubPageHeader(if (detail == null) "Задачи AI" else aiJobTitle(detail),
             back = { if (opening != null) opening = null else if (selecting) { selecting = false; selected = emptyList() } else onBack() },
@@ -55,7 +73,23 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
         if (detail != null) {
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = HubDimensions.PagePadding),
                 verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
-                item { Text(aiJobMetadata(detail), style = HubType.Metadata, color = HubPalette.Muted) }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        detail.referenceTitles.takeIf { it.isNotEmpty() }?.let {
+                            Text(it.joinToString(" · "), style = HubType.Body)
+                        }
+                        Text(aiJobMetadata(detail), style = HubType.Metadata, color = HubPalette.Muted)
+                        detail.durationMs?.let { ms ->
+                            val duration = if (ms < 1_000L) "< 1 с" else playbackTime(ms)
+                            Text("Время обработки · $duration", style = HubType.Metadata, color = HubPalette.Muted)
+                        }
+                        detail.executionInfo?.let { info ->
+                            Text("Модель · ${info.model}", style = HubType.Metadata, color = HubPalette.Muted)
+                            Text(if (info.zeroCost) "Стоимость запроса · 0 (лимит OpenRouter)" else "Стоимость запроса · данных нет",
+                                style = HubType.Metadata, color = HubPalette.Muted)
+                        }
+                    }
+                }
                 if (detail.diagnostic.isNotBlank()) item {
                     Text(detail.diagnostic, Modifier.testTag("ai-job-diagnostic"), style = HubType.Body, color = HubPalette.Danger)
                 }
@@ -87,7 +121,6 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                     }
                 }
                 if (detail.result == null && detail.referenceTitles.isNotEmpty()) item {
-                    Text(detail.referenceTitles.joinToString(" · "), style = HubType.Body)
                     detail.input.materialIds.firstOrNull(visibleIds::contains)?.let { id ->
                         TextButton(onClick = { onOpen(id) }) { Text("Открыть материал") }
                     }
@@ -118,54 +151,77 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                 error?.let { item { Text(it, color = HubPalette.Danger) } }
             }
         } else {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                AiJobFilter.entries.forEach { option ->
+                    CompactChip("${option.label} · ${visible.count(option::shows)}", filter == option,
+                        modifier = Modifier.testTag("ai-job-filter-${option.name}")) {
+                        filter = option
+                        selecting = false
+                        selected = emptyList()
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (availableRetries.size > 1) TextButton(onClick = {
                     selecting = !selecting
                     selected = emptyList()
                 }, modifier = Modifier.testTag("ai-job-multi")) { Text(if (selecting) "Отмена" else "Повторить несколько") }
             }
-            if (selecting) Button(onClick = { onReview(availableRetries.filter { it.id in selected }) },
-                enabled = selected.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("ai-job-multi-review")) {
-                Text("Проверить выбранные · ${selected.size}")
+            if (selecting) {
+                val reviewItems = availableRetries.filter { it.id in selected }
+                Button(onClick = { onReview(reviewItems) }, enabled = reviewItems.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().testTag("ai-job-multi-review")) {
+                    Text("Проверить выбранные · ${reviewItems.size}")
+                }
             }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = HubDimensions.PagePadding)) {
-                if (visible.isEmpty()) item {
-                    Text("В этом контексте пока нет задач", Modifier.padding(vertical = 12.dp), style = HubType.Body, color = HubPalette.Muted)
+                if (filtered.isEmpty()) item {
+                    Text(if (visible.isEmpty()) "В этом контексте пока нет задач" else "В этом разделе пока нет задач",
+                        Modifier.padding(vertical = 12.dp), style = HubType.Body, color = HubPalette.Muted)
                 }
-                val groups = listOf(
-                    "В работе" to visible.filter { it.state.active },
-                    "Требуют внимания" to visible.filter { it.state.retryable },
-                    "Готово" to visible.filter { it.state == AiJobState.Done },
-                )
-                groups.filter { (_, rows) -> rows.isNotEmpty() }.forEach { (label, rows) ->
-                    item(label) { Text(label, Modifier.padding(top = 8.dp, bottom = 4.dp), style = HubType.Section) }
-                    items(rows, key = AiJobRecord::id) { job ->
-                        val title = job.referenceTitles.firstOrNull()?.let { "${aiJobTitle(job)} · $it" } ?: aiJobTitle(job)
-                        if (selecting && job.canRetry) {
-                            HubSelectionRow(title, job.id in selected, {
-                                selected = if (job.id in selected) selected - job.id else selected + job.id
-                            }, Modifier.testTag("ai-job-select-${job.id}"), multiple = true)
-                            Text(aiJobMetadata(job), Modifier.padding(start = 12.dp), style = HubType.Metadata, color = HubPalette.Muted)
-                        } else {
-                            Box(Modifier.testTag("ai-job-${job.id}")) {
-                                PostAction(if (job.state.active) "history" else "document", "$title\n${aiJobMetadata(job)}") {
-                                    opening = job.id
-                                }
+                items(filtered, key = AiJobRecord::id) { job ->
+                    val title = aiJobTitle(job)
+                    val summary = job.referenceTitles.firstOrNull()
+                    if (selecting && job.canRetry) {
+                        HubSelectionRow(title, job.id in selected, {
+                            selected = if (job.id in selected) selected - job.id else selected + job.id
+                        }, Modifier.testTag("ai-job-select-${job.id}"), multiple = true,
+                            supporting = listOfNotNull(summary, aiJobMetadata(job)).joinToString(" · "))
+                    } else {
+                        Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
+                            .testTag("ai-job-${job.id}").clickable(role = Role.Button) { opening = job.id }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                            Glyph(if (job.state.active) "history" else "document", HubPalette.Accent, 20.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(title, style = HubType.CardTitle)
+                                summary?.let { Text(it, style = HubType.Body, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                                Text(aiJobMetadata(job), style = HubType.Metadata, color = HubPalette.Muted)
                             }
+                            Glyph("next", HubPalette.Muted, 16.dp)
                         }
-                        HorizontalDivider(color = HubPalette.Border)
                     }
+                    HorizontalDivider(color = HubPalette.Border)
                 }
             }
         }
     }
 }
 
-private fun aiJobTitle(job: AiJobRecord): String =
-    if (job.input.kind.hasStoredRetry) job.input.task.label else job.input.kind.label
+private fun aiJobTitle(job: AiJobRecord): String = when (job.input.kind) {
+    AiJobKind.Cloud, AiJobKind.Research -> job.input.task.label
+    else -> job.input.kind.label
+}
 
-private fun aiJobMetadata(job: AiJobRecord): String = listOf(job.state.label, job.input.kind.label, job.input.destination)
-    .filter(String::isNotBlank).joinToString(" · ")
+private fun aiJobMetadata(job: AiJobRecord): String = buildList {
+    add(job.state.label)
+    if (job.input.destination.isNotBlank()) add(job.input.destination)
+    else if (job.input.kind in setOf(AiJobKind.PhotoOcr, AiJobKind.CarouselOcr, AiJobKind.VideoLocal, AiJobKind.Research)) {
+        add("На устройстве")
+    }
+}.joinToString(" · ")
 
 @Composable
 internal fun AiResearchMaterialRow(entry: LibraryEntry?, source: AiCenterSource, store: LibraryStore,

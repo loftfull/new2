@@ -29,6 +29,28 @@ class AiAndroidInputTest {
         assertNull(contract.parseResult(Activity.RESULT_CANCELED, response))
     }
 
+    @Test fun androidOcrExtractsTableAndPreservesSourceText() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val bitmap = Bitmap.createBitmap(800, 270, Bitmap.Config.ARGB_8888)
+        val photo = File.createTempFile("ai-ocr-table-", ".png", app.cacheDir)
+        try {
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 40f; color = Color.BLACK }
+            val rows = listOf("Код" to "Сумма", "101" to "15,50", "102" to "24,00")
+            rows.forEachIndexed { index, row ->
+                canvas.drawText(row.first, 48f, 65f + index * 76f, paint)
+                canvas.drawText(row.second, 520f, 65f + index * 76f, paint)
+            }
+            photo.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            val result = scanLocalText(app, photo, mode = OcrMode.Document, tesseractOnly = true)
+            Log.i("AiAndroidInput", "OCR grid ${result.grid} · ${result.text.replace('\n', ' ')}")
+            val grid = checkNotNull(result.grid) { result.text }
+            assertEquals(rows.map { listOf(it.first, it.second) }, grid)
+            assertTrue(result.text.contains("24,00"))
+        } finally { bitmap.recycle(); photo.delete() }
+    }
+
     @Test fun androidOcrRecognizesRussianPhotoText() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val bitmap = Bitmap.createBitmap(800, 180, Bitmap.Config.ARGB_8888)
