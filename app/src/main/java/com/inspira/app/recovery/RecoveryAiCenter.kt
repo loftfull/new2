@@ -160,13 +160,17 @@ internal fun RecoveryAiCenter(
         if (initialQuestion != null) session.draft = TextFieldValue(initialQuestion)
         chat = true
     }
+    fun closeChat() {
+        question = session.draft
+        chat = false
+    }
     val activeMode = mode
     fun closeMode() {
         if (initialMode != null && onBack != null) onBack() else mode = null
     }
     BackHandler(chat || activeMode != null || librarian || importActivity || related || jobHistory) {
         if (importActivity) importActivity = false else if (jobHistory) jobHistory = false else if (related) related = false
-        else if (librarian) librarian = false else if (chat) chat = false else closeMode()
+        else if (librarian) librarian = false else if (chat) closeChat() else closeMode()
     }
     when {
         importActivity -> AiImportActivity(scoped, { importActivity = false }, onOpenSaved)
@@ -181,7 +185,7 @@ internal fun RecoveryAiCenter(
             context = origin?.let { RecoveryAiContext(it.readerTitle, it.url, it.readerBody) },
             session = session,
             entries = scoped,
-            onBack = { chat = false },
+            onBack = ::closeChat,
             scopeLabel = contextLabel,
             resultStore = store, onOpenResultNote = onOpenSaved,
             onOpenResultSource = { source ->
