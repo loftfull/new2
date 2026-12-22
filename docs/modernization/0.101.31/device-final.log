@@ -1,0 +1,68 @@
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.MaterialWorkspaceDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.MaterialWorkspaceDeviceTest:
+INSTRUMENTATION_STATUS: test=neuralSimilarityWithPinnedModel
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.MaterialWorkspaceDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=neuralSimilarityWithPinnedModel
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 81.714
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/block/dm-0 1.4G  962M  422M  70% /data
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+    versionName=0.101.31-recovery
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.MaterialWorkspaceDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.MaterialWorkspaceDeviceTest:
+INSTRUMENTATION_STATUS: test=framesWithTimeAndTranscript
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.MaterialWorkspaceDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=framesWithTimeAndTranscript
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.VideoKnowledgeDeviceTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.VideoKnowledgeDeviceTest:
+INSTRUMENTATION_STATUS: test=decodeRecognizeIndexReopenAndFindRelatedDocument
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.VideoKnowledgeDeviceTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=decodeRecognizeIndexReopenAndFindRelatedDocument
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 273.149
+
+OK (2 tests)
+
+
+INSTRUMENTATION_CODE: -1
