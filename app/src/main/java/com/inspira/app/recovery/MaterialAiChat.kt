@@ -76,15 +76,25 @@ internal fun MaterialAiChat(
         resultStore = store, onOpenResultNote = onOpenNote, onOpenVideoMark = onOpenVideoMark,
         referencesFor = { attached ->
             if (attached == null || attached !== originalAttachment) emptyList() else {
-                val asset = entry.visualAttachments.firstOrNull { it.text("id") == current.attachmentId }
                 val text = (attached as? RecoveryChatAttachment.Source)?.context?.excerpt().orEmpty()
-                val marks = if (asset?.text("mimeType")?.startsWith("video/") == true) {
-                    entry.availableVideoTranscript(asset.text("id"))?.cues.orEmpty().mapNotNull { cue ->
-                        cue.startMs?.takeIf { "[${playbackTime(it)}]" in text }?.let { AiVideoMark(it, false) }
-                    }.take(AiVideoMarkLimit)
-                } else emptyList()
-                listOf(aiCenterSource(entry, if (attached is RecoveryChatAttachment.Photo) AiMaterialChatPhotoKind else AiMaterialChatTextKind,
-                    text, asset).copy(inputHash = aiCenterHash(text), videoMarks = marks))
+                val savedPage = current.savedPdfPage?.let { page ->
+                    current.attachmentId?.let(entry::aiPdfAttachment)?.let { entry.savedPdfPage(it, page) }
+                }
+                if (savedPage != null && attached is RecoveryChatAttachment.Source) {
+                    listOf(aiCenterSource(entry, AiPdfPageKind, savedPage.text, savedPage.asset, excerptStart = 0)
+                        .copy(documentPage = savedPage.number))
+                } else listOf(materialChatReference(entry, current.attachmentId, attached, text))
             }
         }, verifyMaterialSource = { verifyMaterialAiSource(store, entry.id, attachmentId, token, photo && current.photo != null) })
+}
+
+private fun materialChatReference(entry: LibraryEntry, attachmentId: String?, attached: RecoveryChatAttachment, text: String): AiCenterSource {
+    val asset = entry.visualAttachments.firstOrNull { it.text("id") == attachmentId }
+    val marks = if (asset?.text("mimeType")?.startsWith("video/") == true) {
+        entry.availableVideoTranscript(asset.text("id"))?.cues.orEmpty().mapNotNull { cue ->
+            cue.startMs?.takeIf { "[${playbackTime(it)}]" in text }?.let { AiVideoMark(it, false) }
+        }.take(AiVideoMarkLimit)
+    } else emptyList()
+    return aiCenterSource(entry, if (attached is RecoveryChatAttachment.Photo) AiMaterialChatPhotoKind else AiMaterialChatTextKind,
+        text, asset).copy(inputHash = aiCenterHash(text), videoMarks = marks)
 }

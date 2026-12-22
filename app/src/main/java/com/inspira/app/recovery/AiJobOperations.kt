@@ -93,6 +93,7 @@ internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, recor
 
 internal suspend fun recognizeMaterialPhoto(
     store: LibraryStore, materialId: String, attachmentId: String, digest: String, useEditedText: Boolean = true,
+    useActiveRegion: Boolean = false,
     recognize: suspend (java.io.File) -> MediaOcrResult,
 ): MediaOcrResult = withContext(Dispatchers.IO) {
     store.materialOcrLock.withLock {
@@ -111,7 +112,11 @@ internal suspend fun recognizeMaterialPhoto(
             return MediaOcrResult(edited ?: text("text"), text("model"), text("engine"),
                 grid = ocrGrid().takeIf { edited == null })
         }
-        val cached = entry.ocrVersions(asset).firstOrNull { !it.has("region") && it.mediaOcrText().isNotBlank() }
+        fun LibraryEntry.cachedScan(target: JSONObject): JSONObject? {
+            val active = activeMediaOcr(target)?.takeIf { useActiveRegion && it.mediaOcrText().isNotBlank() }
+            return active ?: ocrVersions(target).firstOrNull { !it.has("region") && it.mediaOcrText().isNotBlank() }
+        }
+        val cached = entry.cachedScan(asset)
         if (cached != null) {
             return@withLock cached.asScan()
         }
@@ -119,7 +124,8 @@ internal suspend fun recognizeMaterialPhoto(
         coroutineContext.ensureActive()
         synchronized(store) {
             val (latest, target) = current()
-            val saved = latest.ocrVersions(target).firstOrNull { !it.has("region") && it.mediaOcrText().isNotBlank() }
+            check(store.localFile(target)?.let { it == file && hash(it) == digest } == true) { "Изображение изменилось во время распознавания" }
+            val saved = latest.cachedScan(target)
             if (saved != null) return@synchronized saved.asScan()
             if (result.text.isNotBlank()) {
                 store.saveMediaOcr(materialId, target, result.text, model = result.model, engine = result.engine, grid = result.grid)
@@ -132,21 +138,19 @@ internal suspend fun recognizeMaterialPhoto(
 internal suspend fun runPhotoOcrJob(app: Context, store: LibraryStore, task: AiCenterTask, source: AiCenterSource,
     recognize: suspend (java.io.File) -> MediaOcrResult = { scanAiCenterPhoto(app, it) },
 ): AiJobOutcome {
-    val ocr = recognizeMaterialPhoto(store, source.id, source.attachmentId, source.sha256, recognize = recognize)
-    val view = ocr.grid?.let(::ocrGridMarkdown)?.let { table ->
-        val original = recoveryAiPrefix(ocr.text, AiCenterAnswerLimit - table.length - 80)
-        "## Распознанный фрагмент таблицы\n\n$table\n\n## Распознанный текст\n$original" +
-            if (original.length < ocr.text.length) "\n\n[Текст сокращён]" else ""
-    } ?: ocr.text
-    return AiJobOutcome(AiCenterResult(task, view.ifBlank { "Текст не найден" },
-        listOf(source), ocr.engine), partial = ocr.text.isBlank())
+    val ocr = recognizeMaterialPhoto(store, source.id, source.attachmentId, source.sha256,
+        useActiveRegion = true, recognize = recognize)
+    return AiJobOutcome(photoOcrResult(task, source, ocr), partial = ocr.text.isBlank())
 }
+
+internal fun photoOcrResult(task: AiCenterTask, source: AiCenterSource, ocr: MediaOcrResult): AiCenterResult =
+    AiCenterResult(task, ocr.asAiDocumentResult().ifBlank { "Текст не найден" }, listOf(source), ocr.engine)
 
 internal suspend fun runCarouselOcrJob(app: Context, store: LibraryStore, entry: LibraryEntry,
     slides: List<CarouselOcrSlide>, onProgress: (CarouselOcrProgress) -> Unit = {},
 ): AiJobOutcome {
     val result = scanAiCarousel(entry, slides, onProgress) { slide ->
-        recognizeMaterialPhoto(store, entry.id, slide.asset.text("id"), slide.asset.text("sha256")) {
+        recognizeMaterialPhoto(store, entry.id, slide.asset.text("id"), slide.asset.text("sha256"), useActiveRegion = true) {
             scanAiCenterPhoto(app, it)
         }.text
     }

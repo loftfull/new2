@@ -86,7 +86,9 @@ class MaterialAiContextTest {
                     runs++
                     MediaOcrResult(original, "fixture", "Local fixture")
                 }
-                assertEquals(original, outcome.result.text)
+                assertTrue(outcome.result.text.contains("## Железнодорожный билет"))
+                assertTrue(outcome.result.text.contains("- **Место** 019"))
+                assertTrue(outcome.result.text.endsWith(original))
             }
             assertEquals(1, runs)
             val updated = checkNotNull(store.find(id))
@@ -101,6 +103,7 @@ class MaterialAiContextTest {
             assertTrue(railTicketDetails("Поезд за 2 часа прошёл 300 км. Вагон и место уточняются.").isEmpty())
             assertTrue(after.source?.text?.contains("019") == true)
             assertFalse(after.options.any { it.action == MaterialAiAction.PhotoText || it.action == MaterialAiAction.Description })
+            assertTrue(after.options.any { it.action == MaterialAiAction.SavedPhotoText })
             val proposal = updated.librarianAssessment(setOf("Путешествия"), mapOf("Путешествия" to listOf("Билеты")))
             assertEquals("Путешествия", proposal.proposal?.topic)
             assertEquals("Билеты", proposal.proposal?.section)
@@ -118,6 +121,115 @@ class MaterialAiContextTest {
             assertNull(store.find(secondId)?.activeMediaOcr(secondAsset))
             val corrupted = runCatching { runPhotoOcrJob(app, store, AiCenterTask.Text, source) { error("unexpected scan") } }
             assertTrue(corrupted.isFailure)
+        }
+    }
+
+    @Test fun recognitionAndPanelUseTheActiveEditedScanWithAFullScanInHistory() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val input = java.io.File.createTempFile("active", ".png", app.cacheDir).apply { writeText("active scan fixture") }
+            val installed = installVerifiedMediaDownload(input, store.mediaRoot)
+            val asset = JSONObject().put("id", "receipt").put("sha256", installed.name)
+                .put("mimeType", "image/png").put("role", "CONTENT")
+            val id = store.saveSharedContent("", JSONArray().put(asset))
+            store.saveMediaOcr(id, asset, "Число 107 из старой версии")
+            store.saveMediaOcr(id, asset, "Число 107", region = ImageEdit(left = .1f), editedText = "Число 101")
+            val entry = checkNotNull(store.find(id))
+            assertEquals(2, entry.ocrVersions(asset).size)
+            val job = runPhotoOcrJob(app, store, AiCenterTask.Text, aiCenterSource(entry, "Изображение", "", asset)) {
+                error("Must reuse active OCR")
+            }
+            assertEquals("Число 101", job.result.text)
+            assertTrue(resolveMaterialAiContext(entry, store, "receipt").source?.text?.endsWith("Число 101") == true)
+        }
+    }
+
+    @Test fun selectsSavedPageForTheRequestedPdfEvenWhenTheMaterialAlsoHasAnImage() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            fun localAsset(id: String, mime: String): JSONObject {
+                val file = java.io.File.createTempFile("scope-", ".fixture", app.cacheDir).apply { writeText("test $id") }
+                val installed = installVerifiedMediaDownload(file, store.mediaRoot)
+                return JSONObject().put("id", id).put("sha256", installed.name).put("mimeType", mime).put("role", "CONTENT")
+            }
+            val photo = localAsset("photo", "image/png")
+            val pdf = localAsset("pdf", "application/pdf")
+            val id = store.saveSharedContent("Заметка к вложениям", JSONArray(listOf(photo, pdf)))
+            store.saveResearchPdfPage(id, pdf, 4, "Название на четвёртой странице")
+            store.saveResearchPdfPage(id, pdf, 2, "Название на второй странице")
+            val entry = checkNotNull(store.find(id))
+            val selected = resolveMaterialAiContext(entry, store, "pdf")
+            assertEquals("pdf", selected.attachmentId)
+            assertEquals(2, selected.savedPdfPage)
+            assertEquals(null, selected.photo)
+            assertTrue(selected.options.any { it.action == MaterialAiAction.SavedPdfText })
+            assertTrue(selected.source?.text?.endsWith("Название на второй странице") == true)
+            assertEquals(null, resolveMaterialAiContext(entry, store, "photo").savedPdfPage)
+            val token = materialConversationKey(store.projectId, id, selected)
+            verifyMaterialAiSource(store, id, "pdf", token, photo = false)
+            store.saveResearchPdfPage(id, pdf, 2, "Исправленное название")
+            assertThrows(RecoveryAiServiceException::class.java) {
+                verifyMaterialAiSource(store, id, "pdf", token, photo = false)
+            }
+        }
+    }
+
+    @Test fun materialPanelRevealsRealToolsInlineAndOpensTheActiveScanDirectly() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val input = java.io.File.createTempFile("panel-rail", ".png", app.cacheDir).apply { writeText("panel pixels") }
+            val installed = installVerifiedMediaDownload(input, store.mediaRoot)
+            val asset = JSONObject().put("id", "rail").put("sha256", installed.name)
+                .put("mimeType", "image/png").put("role", "CONTENT")
+            val id = store.saveSharedContent("", JSONArray().put(asset))
+            store.saveMediaOcr(id, asset, "ПОЕЗД\nВАГОН\nМЕСТО\n025\n10\n019")
+            var opened = ""
+            var requested: Pair<MaterialAiAction?, String?>? = null
+            compose.setContent {
+                RecoveryTheme {
+                    MaterialAiPanel(checkNotNull(store.find(id)), store, "rail", onAsk = { action, slide ->
+                        requested = action to slide
+                    }, onOriginal = {}, onScan = { error("Should open saved OCR") }, onSavedScan = { opened = it })
+                }
+            }
+            compose.waitUntil(7_000) {
+                compose.onAllNodesWithTag("material-ai-SavedPhotoText").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onRoot().captureRoboImage("material-ai-recognized.png")
+            compose.onNodeWithTag("material-ai-SavedPhotoText").performClick()
+            assertEquals("rail", opened)
+            compose.onNodeWithTag("material-ai-all-tools").performClick()
+            compose.onNode(isDialog()).assertDoesNotExist()
+            compose.onNodeWithTag("material-ai-Summary").assertIsDisplayed().performClick()
+            assertEquals(MaterialAiAction.Summary to "rail", requested)
+            compose.onRoot().captureRoboImage("material-ai-expanded.png")
+        }
+    }
+
+    @Test fun recognitionWorkspaceReadsSavedOcrWithoutQueuingAnAnalysis() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val file = java.io.File.createTempFile("workspace-ocr", ".png", app.cacheDir).apply { writeText("workspace pixels") }
+            val installed = installVerifiedMediaDownload(file, store.mediaRoot)
+            val asset = JSONObject().put("id", "ocr-photo").put("sha256", installed.name)
+                .put("mimeType", "image/png").put("role", "CONTENT")
+            val id = store.saveSharedContent("", JSONArray().put(asset))
+            store.saveMediaOcr(id, asset, "ПОЕЗД\nВАГОН\nМЕСТО\n025\n10\n019")
+            val entry = checkNotNull(store.find(id))
+            val oldJobs = store.aiJobs.records.value
+            compose.setContent {
+                RecoveryTheme {
+                    RecoveryAiCenter(listOf(entry), store, rememberRecoveryAiChatSession(store.projectId),
+                        origin = entry, onOpenSaved = {}, initialMode = AiCenterMode.Recognition)
+                }
+            }
+            compose.onNodeWithText("Открыть распознанный текст").performScrollTo().performClick()
+            compose.waitUntil(7_000) {
+                compose.onAllNodesWithText("Железнодорожный билет").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("ai-center-result").performScrollTo()
+            assertEquals(oldJobs, store.aiJobs.records.value)
+            compose.onRoot().captureRoboImage("recognition-structured-result.png")
         }
     }
 

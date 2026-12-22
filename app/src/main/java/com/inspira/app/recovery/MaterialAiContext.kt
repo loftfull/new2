@@ -11,6 +11,7 @@ internal enum class MaterialAiAction(val label: String, val icon: String, val pr
     Speech("Распознать речь", "play", 90),
     Frames("Текст из видео", "image", 80),
     PhotoText("Извлечь текст", "scan", 90),
+    SavedPhotoText("Открыть распознанный текст", "scan", 120),
     Slides("Распознать слайды", "scan", 95),
     Summary("Выделить главное", "list", 85, "Выдели главное в приложенном источнике."),
     Description("Описать изображение", "image", 70, "Опиши содержимое приложенного изображения."),
@@ -19,6 +20,7 @@ internal enum class MaterialAiAction(val label: String, val icon: String, val pr
     Translate("Перевести", "text", 60, "Переведи источник на русский. Если текст уже на русском, спроси, на какой язык перевести."),
     Improve("Улучшить текст", "edit", 80, "Предложи правки к этой заметке, сохрани её смысл и факты."),
     DocumentText("Извлечь текст документа", "document", 70),
+    SavedPdfText("Открыть распознанную страницу", "document", 120),
     DocumentFields("Выделить реквизиты", "document", 110, "Сгруппируй явно видимые реквизиты документа. Укажи, какие поля стоит сверить с оригиналом."),
     DocumentNote("Собрать в заметку", "edit", 105, "Подготовь короткую заметку с важными сведениями документа. Указывай только значения из источника."),
     MedicalClaims("Выделить утверждения", "list", 110, "Выдели медицинские утверждения публикации, отдели приведённые доказательства от мнений и укажи, что нужно проверить по надёжным источникам. Не давай персональных медицинских рекомендаций."),
@@ -96,6 +98,7 @@ internal data class MaterialAiCapabilities(
     val localVideo: Boolean = false,
     val localImageCount: Int = 0,
     val existingScan: Boolean = false,
+    val savedPdf: Boolean = false,
     val transcript: Boolean = false,
     val audio: MaterialAudio = MaterialAudio.Unknown,
     val text: Boolean = false,
@@ -120,6 +123,9 @@ internal data class MaterialAiContext(
     val localStatus: String? = null,
     val thumbnail: File? = null,
     val thumbnailVideo: File? = null,
+    val savedPdfPage: Int? = null,
+    val video: Boolean = false,
+    val videoAvailable: Boolean = false,
 ) {
     val canAsk get() = source != null || photo != null
     val suggestions get() = options.filter { it.unavailable == null && it.action.prompt != null }.map { it.action }.take(3)
@@ -134,9 +140,9 @@ internal fun contextualMaterialActions(c: MaterialAiCapabilities): List<Material
     if (c.localVideo && c.audio == MaterialAudio.Present && !c.transcript) action(MaterialAiAction.Speech)
     if (c.localVideo) action(MaterialAiAction.Frames)
     if (c.localImageCount > 1 && !c.video) action(MaterialAiAction.Slides)
-    if (c.localPhoto && !c.existingScan) action(MaterialAiAction.PhotoText)
+    if (c.localPhoto) action(if (c.existingScan) MaterialAiAction.SavedPhotoText else MaterialAiAction.PhotoText)
     if (c.localPhoto && c.subject != MaterialAiSubject.Document) action(MaterialAiAction.Description)
-    if (c.localPdf) action(MaterialAiAction.DocumentText)
+    if (c.localPdf) action(if (c.savedPdf) MaterialAiAction.SavedPdfText else MaterialAiAction.DocumentText)
     else if (c.document && !c.text && !c.localPhoto) {
         action(MaterialAiAction.DocumentText, "Приложите изображение страницы для локального распознавания.")
     }
@@ -188,26 +194,31 @@ internal fun resolveMaterialAiContext(
         it.text("id") == preferredAttachmentId && it.text("mimeType").startsWith("image/") &&
             it.text("role") !in setOf("COVER", "POSTER", "ICON")
     }
-    val isVideo = selectedVideo != null || selectedPicture == null && (videos.isNotEmpty() || entry.isReel() ||
+    val selectedPdf = preferredAttachmentId?.let(entry::aiPdfAttachment)
+    val isVideo = selectedVideo != null || selectedPdf == null && selectedPicture == null && (videos.isNotEmpty() || entry.isReel() ||
         youtubeVideoId(entry.url) != null || isDirectVideoUrl(entry.url) || entry.expectsInstagramVideo())
     val video = (selectedVideo ?: videos.firstOrNull()).takeIf { isVideo }
-    val image = if (isVideo) null else selectedPicture ?: pictures.firstOrNull()
+    val image = if (isVideo || selectedPdf != null) null else selectedPicture ?: pictures.firstOrNull()
     val videoFile = video?.let { store.usableVideoFile(it) }
     val transcript = if (isVideo) entry.availableVideoTranscript(video?.text("id")) else null
     val photoFile = image?.let(store::localFile)?.takeIf { it.isFile && it.length() > 0 }
     val localImages = pictures.count { store.localFile(it)?.length()?.let { bytes -> bytes > 0 } == true }
     val ocr = image?.let(entry::researchScanText)
     val body = aiCenterMaterialText(entry)
-    val pdf = if (!isVideo && image == null) entry.aiPdfAttachment(preferredAttachmentId) ?: entry.aiPdfAttachment() else null
+    val pdf = if (!isVideo && image == null) selectedPdf ?: entry.aiPdfAttachment() else null
+    val savedPage = pdf?.let { file ->
+        entry.researchPdfPages().filter { it.asset.text("id") == file.text("id") }.minByOrNull { it.number }
+    }
     val document = entry.format in setOf("Документ", "Скан") || entry.attachments.any {
         !entry.hidesMedia(it) && it.text("mimeType") in setOf("application/pdf", "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     }
-    val snippet = transcript?.let(::formatCenterTranscript) ?: ocr ?: body
+    val snippet = transcript?.let(::formatCenterTranscript) ?: ocr ?: savedPage?.text ?: body
     val subject = detectMaterialAiSubject(listOf(entry.title, body, snippet).joinToString("\n"), document)
     val kind = when {
         transcript != null -> "Транскрипция видео"
         !ocr.isNullOrBlank() -> "Распознанный текст изображения"
+        savedPage != null -> "Распознанная страница PDF · стр. ${savedPage.number}"
         body.isBlank() -> null
         isVideo && videoFile == null -> "Описание публикации · видео недоступно"
         isVideo -> "Описание публикации · видеоряд в запрос не входит"
@@ -221,8 +232,8 @@ internal fun resolveMaterialAiContext(
     val capabilities = MaterialAiCapabilities(video = isVideo, document = document, note = entry.authoredNote,
         localPdf = pdf?.let(store::localFile)?.let { it.length() > 0 } == true,
         localPhoto = photoFile != null, localVideo = videoFile != null, localImageCount = localImages,
-        existingScan = !ocr.isNullOrBlank(), transcript = transcript != null,
-        audio = videoFile?.let(audio) ?: MaterialAudio.Unknown, text = body.isNotBlank(),
+        existingScan = !ocr.isNullOrBlank(), savedPdf = savedPage != null, transcript = transcript != null,
+        audio = videoFile?.let(audio) ?: MaterialAudio.Unknown, text = body.isNotBlank() || savedPage != null,
         code = entry.readerBlocks.any { it.text("kind") == "CODE" }, link = entry.url.isNotBlank(),
         retry = canRetry, attach = canAttach, subject = subject, canOrganize = true)
     val asset = video ?: image ?: pdf
@@ -232,10 +243,12 @@ internal fun resolveMaterialAiContext(
         contextualMaterialActions(capabilities), subject, when {
             transcript != null -> "Транскрипция сохранена"
             !ocr.isNullOrBlank() -> "Текст распознан"
+            savedPage != null -> "Есть распознанные страницы"
             pdf != null || photoFile != null -> "Текст ещё не распознан"
             isVideo && videoFile == null -> "Исходное видео недоступно"
             else -> null
-        }, photoFile ?: entry.localCover(store)?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile), videoFile)
+        }, photoFile ?: entry.localCover(store)?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile), videoFile,
+        savedPdfPage = savedPage?.number, video = isVideo, videoAvailable = videoFile != null || transcript != null)
 }
 
 internal fun inspectMaterialAudio(file: File): MaterialAudio {
@@ -255,7 +268,7 @@ internal fun inspectMaterialAudio(file: File): MaterialAudio {
 
 internal fun materialConversationKey(projectId: String, materialId: String, context: MaterialAiContext): String {
     val values = listOf(projectId, materialId, context.attachmentId, context.source?.title,
-        context.source?.text, context.source?.sourceUrl, context.mediaRevision)
+        context.source?.text, context.source?.sourceUrl, context.mediaRevision, context.savedPdfPage)
     return "material-ai:" + UUID.nameUUIDFromBytes(org.json.JSONArray(values).toString().toByteArray(Charsets.UTF_8))
 }
 

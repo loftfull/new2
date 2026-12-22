@@ -725,12 +725,15 @@ internal fun displayText(raw: String): String =
                         onContextualAi(e.id, attachment, action)
                     }, onOriginal = { openSource() }, onScan = { id ->
                         e.visualAttachments.firstOrNull { it.text("id") == id }?.let { openImage(e, it, scan = true) }
-                    }, onCollection = { onCollection(e.id) }, onRelated = if (related.isEmpty()) null else {{
+                    }, onSavedScan = { id -> scanResult = MediaTarget(e.id, id) },
+                    onPdfPage = onOpenReferencePage?.let { open -> { attachment, page -> open(e.id, attachment, page) } },
+                    onCollection = { onCollection(e.id) }, onRelated = if (related.isEmpty()) null else {{
                         scope.launch {
                             val last = readerScroll.layoutInfo.totalItemsCount - 1
                             readerScroll.animateScrollToItem(last.coerceAtLeast(0))
                         }
-                    }}, onWorkspace = onAnalyze?.let { open -> { open(e.id, aiSlide) } }, sourceAlreadyOffered = contextualSourceOffered)
+                    }}, onWorkspace = onAnalyze?.let { open -> { attachment -> open(e.id, attachment) } },
+                    sourceAlreadyOffered = contextualSourceOffered)
                 }
                 if (derived.isNotEmpty()) item(key = "derived-${e.id}") {
                     Text("Кадры и копии · ${derived.size}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -838,9 +841,9 @@ internal fun displayText(raw: String): String =
                     }
                 }
                 val scanAssets = e.visualAttachments.filter { asset ->
-                    e.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))?.let {
-                        it.text("sha256") == asset.text("sha256") && it.text("text").isNotBlank() && store.localFile(asset) != null
-                    } == true
+                    (onContextualAi == null || asset.text("id") != aiSlide ||
+                        asset.text("role") in setOf("COVER", "POSTER", "ICON")) &&
+                        e.researchScanText(asset) != null && store.localFile(asset) != null
                 }
                 if (scanAssets.isNotEmpty()) item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

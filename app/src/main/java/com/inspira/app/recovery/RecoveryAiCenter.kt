@@ -329,17 +329,28 @@ internal fun RecoveryAiCenter(
             }
             val count = remember(scoped) { scoped.count(LibraryEntry::canApplyLibrarianSuggestion) }
             if (count > 0) DashboardResult("AI-библиотекарь", "${materialCount(count)} к распределению", null, store, "folder") { librarian = true }
+            val targetPdf = originContext?.takeIf { context ->
+                onOpenPage != null && context.options.any { it.unavailable == null &&
+                    it.action in setOf(MaterialAiAction.DocumentText, MaterialAiAction.SavedPdfText) }
+            }
             val tools = listOf(
-                DashboardTool("Распознать", "scan", "ai-mode-Recognition", "Текст и таблицы") { mode = AiCenterMode.Recognition },
-                DashboardTool("Видео", "play", "ai-mode-Video", "Речь, кадры, главы") { mode = AiCenterMode.Video },
+                DashboardTool("Распознать", "scan", "ai-mode-Recognition", "Текст и таблицы") {
+                    val pdfId = targetPdf?.attachmentId
+                    if (origin != null && pdfId != null && onOpenPage != null) {
+                        onOpenPage(origin.id, pdfId, targetPdf.savedPdfPage ?: 1)
+                    } else mode = AiCenterMode.Recognition
+                },
+                DashboardTool("Видео", "play", "ai-mode-Video",
+                    if (originContext?.videoAvailable == false) "Добавить транскрипцию" else "Речь, кадры, главы") { mode = AiCenterMode.Video },
                 DashboardTool("Создать", "edit", "ai-mode-Editor", "Заметка или план") { mode = AiCenterMode.Editor },
                 DashboardTool("Исследовать", "search", "ai-mode-Research", "Ответ с источниками") { mode = AiCenterMode.Research },
                 DashboardTool("Связи", "link", "ai-dashboard-connections", "Похожие материалы") { related = true },
             ).filter { tool ->
                 val current = scoped.singleOrNull().takeIf { origin != null } ?: return@filter origin == null
                 when (tool.tag) {
-                    "ai-mode-Recognition" -> current.visualAttachments.any { it.text("mimeType").startsWith("image/") }
-                    "ai-mode-Video" -> centerVideo(current) != null || videoLink(current)
+                    "ai-mode-Recognition" -> targetPdf != null || originContext?.photo != null ||
+                        originContext?.options?.any { it.action == MaterialAiAction.Slides && it.unavailable == null } == true
+                    "ai-mode-Video" -> originContext?.video == true
                     "ai-mode-Editor" -> current.hasAiEditorSource()
                     "ai-mode-Research" -> current.hasResearchEvidence()
                     else -> true
@@ -524,11 +535,12 @@ private fun AiCenterWorkspace(
     }
     var carouselProgress by remember { mutableStateOf<CarouselOcrProgress?>(null) }
     val photo = photos.find { it.asset.text("id") == photoId } ?: photos.firstOrNull()
+    val savedPhotoOcr = remember(photo) { photo?.let { it.entry.researchScanText(it.asset) } != null }
     val videos = remember(only) { only?.content.orEmpty().filter { it.text("mimeType").startsWith("video/") } }
     val video = videos.find { it.text("id") == videoId } ?: videos.firstOrNull()
     val answerAttachment = when (mode) {
-        AiCenterMode.Recognition -> photo?.asset?.text("sha256")
-        AiCenterMode.Video -> video?.text("sha256")
+        AiCenterMode.Recognition -> photo?.asset?.let { "${it.text("id")}:${it.text("sha256")}" }
+        AiCenterMode.Video -> video?.let { "${it.text("id")}:${it.text("sha256")}" }
         else -> null
     }
     val textSources = remember(mode, selection, scopedResearch, researchSelection) {
@@ -963,10 +975,18 @@ private fun AiCenterWorkspace(
         if (localOcr) Button(onClick = {
             val target = photo ?: return@Button
             val source = aiCenterSource(target.entry, "Изображение", "", target.asset)
-            performAi("Распознаём текст", AiJobInput(task, AiJobKind.PhotoOcr, listOf(source.reference()), recoverLocally = true)) {
+            if (savedPhotoOcr) perform("Открываем сохранённый текст") {
+                val ocr = recognizeMaterialPhoto(store, source.id, source.attachmentId, source.sha256, useActiveRegion = true) {
+                    error("Сохранённый текст больше недоступен. Выберите изображение заново.")
+                }
+                val output = photoOcrResult(task, source, ocr)
+                if (draft.result?.text != output.text) showResult(output)
+            } else performAi("Распознаём текст", AiJobInput(task, AiJobKind.PhotoOcr, listOf(source.reference()), recoverLocally = true)) {
                 runPhotoOcrJob(app, store, task, source)
             }
-        }, enabled = photo != null && !busy && !editedAnswer, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Распознать на устройстве") }
+        }, enabled = photo != null && !busy && !editedAnswer, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Text(if (savedPhotoOcr) "Открыть распознанный текст" else "Распознать на устройстве")
+        }
         val routeBlocker = session.routeBlocker(mode == AiCenterMode.Recognition)
         val needsSetup = routeBlocker != null || !canSend
         if (researchMode && showSources) {

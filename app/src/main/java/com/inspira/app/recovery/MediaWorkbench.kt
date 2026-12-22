@@ -547,12 +547,11 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     var checking by remember { mutableStateOf(false) }
     var feedback by rememberSaveable { mutableStateOf<String?>(null) }
     var beforeCheck by rememberSaveable { mutableStateOf<String?>(null) }
-    val ticket = remember(displayed) { railTicketDetails(displayed) }
     var showOriginal by rememberSaveable(displayed, original) { mutableStateOf(false) }
     val document = remember(displayed) { structureAiDocument(displayed) }
     val documentFields = document.fields.takeIf { it.size >= 2 }.orEmpty()
     val sourceGrid = grid.takeIf { saved.isBlank() || saved == original }
-    val structured = ticket.isNotEmpty() || documentFields.isNotEmpty() || sourceGrid != null
+    val structured = documentFields.isNotEmpty() || sourceGrid != null || document.table != null
     var showDocument by rememberSaveable(displayed, original, sourceGrid) { mutableStateOf(structured) }
     var compareWithPhoto by rememberSaveable { mutableStateOf(false) }
     var reviewRevision by rememberSaveable { mutableStateOf<String?>(null) }
@@ -606,7 +605,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                     compareWithPhoto = !compareWithPhoto
                 }
                 if (!editing && structured) {
-                    CompactChip(if (ticket.isNotEmpty() || documentFields.isNotEmpty()) "Документ" else "Таблица", selected = showDocument) { showDocument = true; showOriginal = false }
+                    CompactChip(if (documentFields.isNotEmpty()) "Документ" else "Таблица", selected = showDocument) { showDocument = true; showOriginal = false }
                     CompactChip("Текст", selected = !showDocument && !showOriginal) { showDocument = false; showOriginal = false }
                 }
                 if (hasTextVersions) {
@@ -647,25 +646,13 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             } else {
                 Column(Modifier.weight(1f, fill = false).heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                     androidx.compose.foundation.text.selection.SelectionContainer {
-                        if (showDocument && ticket.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Железнодорожный билет", style = HubType.Section)
-                            ticket.forEach { (field, value) ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(field, Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Muted)
-                                    Text(value, Modifier.weight(1f), style = HubType.Body)
-                                }
-                            }
-                        } else if (showDocument && (documentFields.isNotEmpty() || sourceGrid != null)) Column(
+                        if (showDocument && structured) Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (documentFields.isNotEmpty()) Text(document.type, style = HubType.Section)
-                            documentFields.forEach { field ->
-                                Text("${field.label} · ${field.value}", style = HubType.CardTitle)
-                                Text(field.evidence, style = HubType.Metadata, color = HubPalette.Muted)
-                            }
-                            if (sourceGrid != null) {
+                            AiDocumentFields(document, documentFields)
+                            (sourceGrid?.let(::ocrGridMarkdown) ?: document.table)?.let { table ->
                                 Text("Распознанный фрагмент таблицы", style = HubType.Metadata, color = HubPalette.Muted)
-                                AiResultDocument(ocrGridMarkdown(sourceGrid))
+                                AiResultDocument(table)
                             }
                         } else Text(current, fontSize = 16.sp, lineHeight = 24.sp, color = HubPalette.Ink)
                     }

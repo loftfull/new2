@@ -171,17 +171,12 @@ internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: L
                     CompactChip("Исходный текст", !dataTab) { dataTab = false }
                 }
                 if (dataTab) {
-                    Text(data.type, style = HubType.Section)
+                    if (data.fields.isEmpty()) Text(data.type, style = HubType.Section)
                     if (data.fields.isEmpty() && data.table == null && result.grid == null) Text("Структурированные поля не найдены. Проверьте исходный текст.",
                         style = HubType.Body, color = HubPalette.Muted)
                     else Text("Сверьте распознанные значения с оригиналом страницы.", style = HubType.Metadata, color = HubPalette.Muted)
                     SelectionContainer {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            data.fields.forEach { field ->
-                                Text("${field.label} · ${field.value}", style = HubType.CardTitle)
-                                Text(field.evidence, style = HubType.Metadata, color = HubPalette.Muted)
-                            }
-                        }
+                        AiDocumentFields(data)
                     }
                     (result.grid?.let(::ocrGridMarkdown) ?: data.table)?.let {
                         Text("Распознанный фрагмент таблицы", style = HubType.Metadata, color = HubPalette.Muted)

@@ -1,17 +1,18 @@
 package com.inspira.app.recovery
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,9 +26,11 @@ internal fun MaterialAiPanel(
     onAsk: (MaterialAiAction?, String?) -> Unit,
     onOriginal: () -> Unit,
     onScan: (String) -> Unit,
+    onSavedScan: (String) -> Unit,
+    onPdfPage: ((String, Int) -> Unit)? = null,
     onCollection: () -> Unit = {},
     onRelated: (() -> Unit)? = null,
-    onWorkspace: (() -> Unit)? = null,
+    onWorkspace: ((String?) -> Unit)? = null,
     sourceAlreadyOffered: Boolean = false,
 ) {
     val context by produceState<MaterialAiContext?>(null, entry, store, attachmentId) {
@@ -36,11 +39,15 @@ internal fun MaterialAiPanel(
     }
     val current = context ?: return
     if (!current.canAsk && current.options.isEmpty()) return
-    var more by remember(entry.id, attachmentId) { mutableStateOf(false) }
+    var more by rememberSaveable(entry.id, attachmentId) { mutableStateOf(false) }
     fun runAction(action: MaterialAiAction) {
         when (action) {
             MaterialAiAction.Original -> onOriginal()
             MaterialAiAction.PhotoText -> current.attachmentId?.let(onScan)
+            MaterialAiAction.SavedPhotoText -> current.attachmentId?.let(onSavedScan)
+            MaterialAiAction.SavedPdfText -> current.attachmentId?.let { id ->
+                current.savedPdfPage?.let { page -> onPdfPage?.invoke(id, page) }
+            }
             MaterialAiAction.Collection -> onCollection()
             MaterialAiAction.Related -> onRelated?.invoke()
             else -> onAsk(action, current.attachmentId)
@@ -48,60 +55,63 @@ internal fun MaterialAiPanel(
     }
     val actions = current.options.filter { option ->
         option.action !in setOf(MaterialAiAction.Attach, MaterialAiAction.Retry) &&
+            (option.action != MaterialAiAction.SavedPdfText || onPdfPage != null) &&
             (option.action != MaterialAiAction.Related || onRelated != null) &&
             (option.action != MaterialAiAction.Original || !sourceAlreadyOffered)
     }
     val primary = actions.filter { it.unavailable == null }.take(2)
     val extras = actions - primary.toSet()
+    val savedText = primary.firstOrNull()?.takeIf {
+        it.action in setOf(MaterialAiAction.SavedPhotoText, MaterialAiAction.SavedPdfText)
+    }
     if (!current.canAsk && primary.isEmpty() && extras.isEmpty()) return
     Surface(Modifier.fillMaxWidth().testTag("material-ai-panel"), shape = RoundedCornerShape(HubDimensions.CardRadius), color = HubPalette.Surface) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.captureHeightMotion().padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AiToolMark("star")
+                AiToolMark("star", size = 32.dp)
                 Column(Modifier.weight(1f)) {
                     Text("Действия с AI", style = HubType.CardTitle, color = HubPalette.Ink)
                     val detail = listOfNotNull(current.subject?.label, current.localStatus).joinToString(" · ")
                     if (detail.isNotBlank()) Text(detail, style = HubType.Metadata, color = HubPalette.Muted)
                 }
+                if (extras.isNotEmpty()) Row(
+                    Modifier.heightIn(min = HubDimensions.TouchTarget).toggleable(more, role = Role.Button) { more = it }
+                        .testTag("material-ai-all-tools").padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(if (more) "Свернуть" else "Все инструменты", color = HubPalette.Accent, style = HubType.Navigation,
+                        modifier = Modifier.widthIn(max = 108.dp))
+                    Glyph(if (more) "up" else "down", HubPalette.Accent, 16.dp)
+                }
             }
-            if (current.canAsk) AiActionTile(if (current.subject == MaterialAiSubject.Document) "Спросить об этом документе" else "Спросить об этом материале", "text", { onAsk(null, current.attachmentId) },
+            val askLabel = if (current.subject == MaterialAiSubject.Document) "Спросить об этом документе" else "Спросить об этом материале"
+            if (savedText != null) AiActionTile(savedText.action.label, savedText.action.icon, { runAction(savedText.action) },
+                Modifier.fillMaxWidth().testTag("material-ai-${savedText.action.name}"), selected = true)
+            else if (current.canAsk) AiActionTile(askLabel, "text", { onAsk(null, current.attachmentId) },
                 Modifier.fillMaxWidth().testTag("material-ai-ask"), selected = true)
             if (primary.isNotEmpty()) {
                 val wideText = LocalDensity.current.fontScale >= 1.4f
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                     maxItemsInEachRow = if (wideText) 1 else 2) {
-                    primary.forEach { option ->
+                    if (savedText != null && current.canAsk) AiActionTile("Спросить AI", "text", { onAsk(null, current.attachmentId) },
+                        Modifier.weight(1f).testTag("material-ai-ask"))
+                    primary.filterNot { it == savedText }.forEach { option ->
                         AiActionTile(option.action.label, option.action.icon, { runAction(option.action) },
                             Modifier.weight(1f).testTag("material-ai-${option.action.name}"))
                     }
-                    if (!wideText && primary.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
-            if (extras.isNotEmpty() || onWorkspace != null) TextButton(onClick = {
-                if (extras.isEmpty()) onWorkspace?.invoke() else more = true
-            },
-                modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
-                Text("Все инструменты", style = HubType.Navigation)
+            if (more && extras.isNotEmpty()) {
+                extras.forEach { option ->
+                    AiActionTile(option.action.label, option.action.icon, { runAction(option.action) },
+                        Modifier.fillMaxWidth().testTag("material-ai-${option.action.name}"),
+                        detail = option.unavailable, enabled = option.unavailable == null)
+                }
             }
+            if (onWorkspace != null && (more || extras.isEmpty())) TextButton(
+                onClick = { onWorkspace(current.attachmentId) }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget),
+            ) { Text("Рабочие инструменты AI", style = HubType.Navigation) }
         }
     }
-    if (more) RecoverySheet(onDismiss = { more = false }) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = HubDimensions.PagePadding)) {
-                RecoverySheetHeader("Действия с AI", "Закрыть действия", { more = false }, false)
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    extras.forEach { option ->
-                        val unavailable = option.unavailable
-                        if (unavailable == null) PostAction(option.action.icon, option.action.label) {
-                            more = false
-                            runAction(option.action)
-                        }
-                        else Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                            Text(option.action.label, style = HubType.CardTitle)
-                            Text(unavailable, style = HubType.Metadata, color = HubPalette.Muted)
-                        }
-                    }
-                    if (onWorkspace != null) PostAction("tune", "Рабочие инструменты AI") { more = false; onWorkspace() }
-                }
-            }
-        }
 }
