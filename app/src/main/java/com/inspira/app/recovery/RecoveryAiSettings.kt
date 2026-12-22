@@ -105,19 +105,20 @@ internal class RecoveryAiSettings(context: Context) {
             .putLong("latency_at_$usedModel", System.currentTimeMillis()).apply()
     }
 
-    fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?): AiModelRoute {
+    fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?, imageContext: Long? = null): AiModelRoute {
         val revision = connectionRevision()
         verifyConnection(config, revision)
         val policy = routePolicyRevision()
         val rules = rules()
         val pinned = modelPinned(config.provider)
-        val auto = config.provider == RecoveryAiProvider.OpenRouter && textPayload != null &&
+        val auto = config.provider == RecoveryAiProvider.OpenRouter && (imageContext != null || textPayload != null &&
             (autoOpenRouter() || rules.mode != AiExecutionMode.Automatic || rules.zeroCost) &&
-            (!pinned || config.model != RecoveryAiProvider.OpenRouter.model)
+            (!pinned || config.model != RecoveryAiProvider.OpenRouter.model))
         val snapshot = if (auto) catalog.read() else null
         val now = System.currentTimeMillis()
         return planAiModelRoute(config, revision, auto, snapshot, now, textPayload, policy, rules, pinned,
             observedLatency = if (rules.mode == AiExecutionMode.Fast) recentOpenRouterLatency(snapshot, now) else emptyMap(),
+            imageContext = imageContext,
         ).also(::verifyRoute)
     }
 

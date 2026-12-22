@@ -58,6 +58,7 @@ internal data class AiCenterSource(
     val mediaPosition: Int? = null,
     val videoMarks: List<AiVideoMark> = emptyList(),
     val excerptLength: Int = excerpt.length,
+    val documentPage: Int? = null,
 ) {
     val label: String get() = mediaPosition?.let { "$title · Слайд $it" } ?: title
 
@@ -67,6 +68,7 @@ internal data class AiCenterSource(
         .apply {
             excerptStart?.let { put("excerptStart", it).put("excerptLength", excerptLength) }
             mediaPosition?.let { put("mediaPosition", it) }
+            documentPage?.let { put("documentPage", it) }
             if (videoMarks.isNotEmpty()) put("videoMarks", JSONArray(videoMarks.take(AiVideoMarkLimit).map {
                 JSONObject().put("timeMs", it.timeMs).put("frame", it.frame)
             }))
@@ -80,7 +82,7 @@ internal data class AiCenterResult(
     val engine: String,
 )
 
-private fun aiCenterHash(text: String): String =
+internal fun aiCenterHash(text: String): String =
     MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
 
 internal fun aiCenterSource(entry: LibraryEntry, kind: String, text: String, asset: JSONObject? = null,
@@ -149,7 +151,7 @@ internal fun aiCenterTextPayload(
 }
 
 internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: String, existingId: String? = null,
-    expectedAiText: AiNoteText? = null): String = synchronized(this) {
+    expectedAiText: AiNoteText? = null, chatTurnId: String? = null): String = synchronized(this) {
     val body = recoveryAiPrefix(text.trim(), AiCenterAnswerLimit)
     require(body.isNotBlank() && result.sources.isNotEmpty()) { "Добавьте текст результата" }
     if (existingId != null) {
@@ -179,6 +181,7 @@ internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: Strin
         .put("recoveryTopicEdited", true).put("recoveryAiTask", result.task.name).put("recoveryAiEngine", result.engine)
         .put(AiCenterRefsKey, JSONArray(result.sources.map(AiCenterSource::reference)))
     entry.putNoteMaterials(result.sources.map(AiCenterSource::id).filter { find(it) != null })
+    chatTurnId?.let { entry.put("recoveryAiChatTurn", it) }
     upsert(LibraryEntry(entry))
     id
 }
@@ -191,7 +194,7 @@ internal fun LibraryEntry.aiCenterReferences(): List<JSONObject> {
         .filter { it.text("materialId").isNotBlank() && it.text("title").isNotBlank() }
 }
 
-internal data class AiCenterReferenceTarget(val materialId: String, val attachmentId: String? = null)
+internal data class AiCenterReferenceTarget(val materialId: String, val attachmentId: String? = null, val documentPage: Int? = null)
 
 internal fun aiSourceFromReference(reference: JSONObject, excerpt: String = ""): AiCenterSource = AiCenterSource(
     id = reference.text("materialId"), title = reference.text("title"), url = reference.text("url"),
@@ -202,6 +205,7 @@ internal fun aiSourceFromReference(reference: JSONObject, excerpt: String = ""):
     videoMarks = reference.optJSONArray("videoMarks")?.objects().orEmpty().take(AiVideoMarkLimit).mapNotNull { mark ->
         mark.optLong("timeMs", -1).takeIf { it >= 0 }?.let { AiVideoMark(it, mark.optBoolean("frame")) }
     }, excerptLength = reference.optInt("excerptLength", excerpt.length),
+    documentPage = reference.optInt("documentPage", -1).takeIf { it > 0 },
 )
 
 internal fun aiVideoReferenceMarks(reference: JSONObject, asset: JSONObject?): List<AiVideoMark> {
@@ -232,6 +236,13 @@ internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List
     val digest = reference.text("sha256")
     val asset = if (attachment.isBlank()) null else referencedAiAsset(entry, attachment, digest) ?: return null
     val kind = reference.text("kind")
+    if (kind == AiPdfPageKind && asset?.text("mimeType") == "application/pdf") {
+        val page = reference.optInt("documentPage", -1).takeIf { it > 0 } ?: return null
+        return AiCenterReferenceTarget(entry.id, asset.text("id"), page)
+    }
+    if (kind == AiMaterialChatTextKind || kind == AiMaterialChatPhotoKind) {
+        return AiCenterReferenceTarget(entry.id, asset?.text("id"))
+    }
     if (asset != null && kind !in setOf("Транскрипция", AiResearchScanKind)) {
         return AiCenterReferenceTarget(entry.id, asset.text("id").takeIf {
             it.isNotBlank() && (kind == AiCarouselSourceKind || aiVideoReferenceMarks(reference, asset).isNotEmpty())
@@ -242,7 +253,9 @@ internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List
 }
 
 internal fun referencedAiAsset(entry: LibraryEntry, attachment: String, digest: String): JSONObject? =
-    entry.visualAttachments.firstOrNull { it.text("id") == attachment && it.text("sha256") == digest }
+    entry.attachments.firstOrNull { !entry.hidesMedia(it) && it.text("mimeType") == "application/pdf" &&
+        it.text("id") == attachment && it.text("sha256") == digest }
+        ?: entry.visualAttachments.firstOrNull { it.text("id") == attachment && it.text("sha256") == digest }
         ?: entry.visualAttachments.singleOrNull { digest.isNotBlank() && it.text("sha256") == digest }
 
 internal fun currentAiReferenceExcerpt(reference: JSONObject, entry: LibraryEntry): String? {

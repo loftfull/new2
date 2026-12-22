@@ -96,8 +96,11 @@ class AiCenterRuntimeTest {
             compose.waitForIdle()
             compose.onRoot().captureRoboImage("recovery-ai-dashboard.png")
             compose.onNodeWithTag("ai-dashboard-context").performClick()
-            compose.onNodeWithText("Ремонт").performClick()
+            compose.onNodeWithText("Темы").performClick()
+            compose.onNodeWithTag("ai-context-search").performTextInput("Ремонт")
+            compose.onNodeWithText("Ремонт · 2").performClick()
             compose.waitUntil(5_000) { compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("Инструменты AI").performScrollTo().performClick()
             compose.onNodeWithTag("ai-dashboard-connections").performScrollTo().performClick()
             compose.onNodeWithText("Выбрать материал").performClick()
             compose.onNodeWithText(entries.first().readerTitle).performScrollTo().performClick()
@@ -178,6 +181,7 @@ class AiCenterRuntimeTest {
             compose.onNodeWithText("Автовыбор модели").assertExists()
             compose.onNodeWithTag("ai-chat-send").performClick()
             val dialog = hasAnyAncestor(isDialog())
+            compose.waitUntil(5_000) { compose.onAllNodes(hasText(primary.id + " · openrouter.ai") and dialog).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(primary.id + " · openrouter.ai") and dialog).assertExists()
             compose.onNode(hasText(reserve.id, substring = true) and dialog).assertExists()
             compose.onNode(hasText("Предел цены", substring = true) and dialog).assertExists()
@@ -276,7 +280,7 @@ class AiCenterRuntimeTest {
             }
             compose.onNodeWithTag("ai-mode-Video").performClick()
             compose.onNodeWithText("Список таймкодов").performScrollTo().performClick()
-            compose.onNodeWithText("Редактировать результат").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Редактировать результат").performScrollTo().performClick()
             compose.onNodeWithTag("ai-center-result").performScrollTo().performTextReplacement("Мои правки")
             compose.runOnIdle { active.value = false }
             compose.waitForIdle()
@@ -329,7 +333,7 @@ class AiCenterRuntimeTest {
                         origin = store.find(a), onOpenSaved = {})
                 }
             }
-            compose.onNodeWithTag("ai-mode-Research").performClick()
+            compose.onNodeWithTag("ai-mode-Research").performScrollTo().performClick()
             compose.onNodeWithTag("ai-center-run").assertIsNotEnabled()
             compose.onNodeWithTag("ai-center-select").performClick()
             compose.onNodeWithText("Второй источник").performClick()

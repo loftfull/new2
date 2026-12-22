@@ -89,6 +89,7 @@ internal fun displayText(raw: String): String =
     onOpenReference: ((String) -> Unit)? = null,
     onOpenReferenceAttachment: ((String, String) -> Unit)? = null,
     onOpenReferenceTime: ((String, String, Long) -> Unit)? = null,
+    onOpenReferencePage: ((String, String, Int) -> Unit)? = null,
     referenceLibrary: List<LibraryEntry> = entries,
     foreground: Boolean = true,
     playbackAllowed: Boolean = foreground,
@@ -976,13 +977,16 @@ internal fun displayText(raw: String): String =
                         Text(e.json.text("recoveryAiEngine"), color = HubPalette.Muted, fontSize = 13.sp)
                         references.forEachIndexed { index, reference ->
                             val position = reference.optInt("mediaPosition").takeIf { it > 0 }
+                            val page = reference.optInt("documentPage").takeIf { it > 0 }
                             val label = "[${index + 1}] ${reference.text("title")}" +
-                                (position?.let { " · Слайд $it" } ?: "")
+                                (position?.let { " · Слайд $it" } ?: page?.let { " · Страница $it" } ?: "")
                             val target = remember(reference, referenceLibrary) { resolveAiCenterReferenceTarget(reference, referenceLibrary) }
                             if (target != null && onOpenReference != null) {
                                 TextButton(onClick = {
                                     val attachment = target.attachmentId
-                                    if (attachment != null && onOpenReferenceAttachment != null) {
+                                    if (attachment != null && target.documentPage != null && onOpenReferencePage != null) {
+                                        onOpenReferencePage(target.materialId, attachment, target.documentPage)
+                                    } else if (attachment != null && onOpenReferenceAttachment != null) {
                                         onOpenReferenceAttachment(target.materialId, attachment)
                                     } else onOpenReference(target.materialId)
                                 }) { Text(label) }

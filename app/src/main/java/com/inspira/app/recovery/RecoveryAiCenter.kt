@@ -1,7 +1,5 @@
 package com.inspira.app.recovery
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +23,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,15 +103,19 @@ internal fun RecoveryAiCenter(
     var librarian by rememberSaveable { mutableStateOf(false) }
     var importActivity by rememberSaveable { mutableStateOf(false) }
     var jobHistory by rememberSaveable(store.projectId) { mutableStateOf(false) }
+    var chatHistory by rememberSaveable(store.projectId) { mutableStateOf(false) }
+    var historyItem by rememberSaveable(store.projectId) { mutableStateOf<String?>(null) }
+    var showTools by rememberSaveable { mutableStateOf(false) }
     var retryJobs by remember(store) { mutableStateOf<List<AiJobRecord>>(emptyList()) }
     var related by rememberSaveable { mutableStateOf(false) }
     var choosingContext by remember { mutableStateOf(false) }
-    var choosingMaterials by remember { mutableStateOf(false) }
     var contextFilter by rememberSaveable { mutableStateOf("library") }
     var selectedIds by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var question by rememberSaveable(store.projectId, origin?.id, collectionId, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue())
+    }
+    var chatBlocked by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var openingChat by remember { mutableStateOf(false) }
-    var scopeError by remember { mutableStateOf(false) }
     val collections by store.collections.collectAsState()
     val selectedCollection = collections.firstOrNull { contextFilter == "collection:${it.id}" }
     val collectionContext = selectedCollection?.visibleMembers.orEmpty()
@@ -142,40 +145,20 @@ internal fun RecoveryAiCenter(
         else -> "Вся медиатека"
     }
     fun openChat(initialQuestion: String? = null) {
-        if (openingChat) return
-        if (session.pending != null) { chat = true; return }
         val conversation = when {
             origin != null -> "material:${origin.id}"
             collectionId != null -> "collection:$collectionId"
             contextFilter == "selection" -> "selection:${selectedIds.sorted().joinToString(",")}"
             else -> contextFilter
         }
-        session.selectConversationScope(conversation)
-        if (initialQuestion != null && session.draft.text.isBlank()) {
-            session.draft = androidx.compose.ui.text.input.TextFieldValue(initialQuestion)
+        if (session.pending != null && !session.isConversationScope(conversation)) {
+            chatBlocked = true
+            return
         }
-        if (conversation == "library") { chat = true; return }
-        val ids = scoped.mapTo(hashSetOf(), LibraryEntry::id)
-        val question = session.draft.text
-        openingChat = true
-        scopeError = false
-        scope.launch {
-            try {
-                val sources = withContext(Dispatchers.IO) {
-                    store.selectResearchSources(question, ids).take(4)
-                }
-                val source = if (sources.isNotEmpty()) RecoveryAiContext(contextLabel, "", sources.joinToString("\n\n") {
-                    "${it.title}\n${it.excerpt}"
-                }) else scoped.singleOrNull()?.let { RecoveryAiContext(it.readerTitle, it.url, aiCenterMaterialText(it)) }
-                // The selected scope is visible in the composer, and its exact excerpts remain subject to send consent.
-                session.attachment = source?.takeIf(RecoveryAiContext::available)?.let(RecoveryChatAttachment::Source)
-                chat = true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                scopeError = true
-            } finally { openingChat = false }
-        }
+        chatBlocked = false
+        session.selectConversationScope(conversation, carryDraft = false)
+        if (initialQuestion != null) session.draft = TextFieldValue(initialQuestion)
+        chat = true
     }
     val activeMode = mode
     fun closeMode() {
@@ -200,6 +183,21 @@ internal fun RecoveryAiCenter(
             entries = scoped,
             onBack = { chat = false },
             scopeLabel = contextLabel,
+            resultStore = store, onOpenResultNote = onOpenSaved,
+            onOpenResultSource = { source ->
+                val target = resolveAiCenterReferenceTarget(source.reference(), scoped)
+                if (target != null && target.attachmentId != null && onOpenCitation != null) {
+                    onOpenCitation(target.materialId, target.attachmentId, null)
+                } else if (target != null) onOpenSaved(target.materialId)
+            },
+            onOpenVideoMark = onOpenVideoMark,
+            researchSources = if (scoped.isEmpty()) null else { question ->
+                withContext(Dispatchers.IO) {
+                    val co = coroutineContext
+                    store.chatResearchContext(question, contextLabel, scoped.mapTo(hashSetOf(), LibraryEntry::id),
+                        explicitSelection = origin != null || contextFilter == "selection", checkCancelled = { co.ensureActive() })
+                }
+            },
         )
         activeMode != null -> key(activeMode) {
             val draftScope = collectionId?.let { "collection:$it" } ?: origin?.let { "material:${it.id}" } ?: contextFilter
@@ -214,25 +212,10 @@ internal fun RecoveryAiCenter(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
               Box(Modifier.weight(1f)) {
-                OutlinedButton(onClick = { choosingContext = true }, enabled = origin == null && scopeName == null && !openingChat,
+                OutlinedButton(onClick = { choosingContext = true }, enabled = origin == null && scopeName == null && session.pending == null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-context")) {
                     Text(contextLabel, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Glyph("down", HubPalette.Muted, 16.dp)
-                }
-                HubMenu(choosingContext, { choosingContext = false }) {
-                    fun choose(filter: String) { contextFilter = filter; choosingContext = false }
-                    HubMenuAction("Вся медиатека") { choose("library") }
-                    HubMenuAction("Заметки") { choose("notes") }
-                    HubMenuAction("Выбрать материалы") { choosingContext = false; choosingMaterials = true }
-                    entries.map(LibraryEntry::topic).distinct().sorted().forEach { topic ->
-                        HubMenuAction(topic) { choose("topic:$topic") }
-                        entries.filter { it.topic == topic }.mapNotNull(LibraryEntry::topicSection).distinct().sorted().forEach { section ->
-                            HubMenuAction("$topic / $section") { choose("section:" + org.json.JSONArray(listOf(topic, section))) }
-                        }
-                    }
-                    collections.forEach { collection ->
-                        HubMenuAction(collection.name) { choose("collection:${collection.id}") }
-                    }
                 }
               }
               TextButton(onClick = { settingsRules = true; settings = true }, modifier = Modifier.weight(.85f)
@@ -240,11 +223,28 @@ internal fun RecoveryAiCenter(
                   Text(session.executionRules.mode.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
               }
             }
-            DashboardQuestion(session, onAttach = {
-                if (session.pending == null && origin == null && scopeName == null) choosingMaterials = true
+            DashboardQuestion(question, { question = it }, session.pending != null, onAttach = {
+                if (session.pending == null && origin == null && scopeName == null) choosingContext = true
                 else openChat()
-            }, onOpen = { openChat() })
-            if (scopeError) Text("Не удалось подобрать источники. Повторите попытку.", style = HubType.Metadata, color = HubPalette.Danger)
+            }, onOpen = {
+                openChat(question.text.takeIf(String::isNotBlank))
+                if (chat) question = TextFieldValue()
+            })
+            if (chatBlocked) Text("В другом диалоге выполняется запрос", style = HubType.Metadata, color = HubPalette.Muted)
+            val suggestions = when {
+                origin != null -> listOf("Выдели главное в материале", "Предложи практические шаги")
+                scoped.isNotEmpty() -> listOf(if (contextFilter.startsWith("topic:")) "Что сохранено по теме «$contextLabel»?"
+                    else "Какие материалы помогут начать исследование?", "Какие идеи стоит сохранить?")
+                else -> emptyList()
+            }
+            suggestions.forEach { question -> PostAction("star", question) { openChat(question) } }
+            if (session.history.isNotEmpty()) {
+                Text("Последние диалоги", style = HubType.Section)
+                session.history.take(2).forEach { item ->
+                    PostAction("text", item.title) { historyItem = item.scope; chatHistory = true }
+                }
+                TextButton(onClick = { historyItem = null; chatHistory = true }) { Text("История диалогов") }
+            }
             val count = remember(scoped) { scoped.count(LibraryEntry::canApplyLibrarianSuggestion) }
             if (count > 0) PostAction("folder", "AI-библиотекарь · ${materialCount(count)} без темы") { librarian = true }
             val tools = listOf(
@@ -254,7 +254,8 @@ internal fun RecoveryAiCenter(
                 DashboardTool("Исследовать", "search", "ai-mode-Research") { mode = AiCenterMode.Research },
                 DashboardTool("Связи", "link", "ai-dashboard-connections") { related = true },
             ) + listOfNotNull(onImportSettings?.let { DashboardTool("Сценарии", "tune", "ai-dashboard-scenarios", it) })
-            DashboardTools(tools)
+            if (origin == null) PostAction("down", "Инструменты AI") { showTools = !showTools }
+            if (showTools || origin != null) DashboardTools(tools)
             val activeImports = remember(scoped) { scoped.count { it.importAiState in activeImportAiStates } }
             PostAction("history", if (activeImports == 0) "AI-анализ при импорте" else "AI-анализ при импорте · активных $activeImports") {
                 importActivity = true
@@ -274,15 +275,16 @@ internal fun RecoveryAiCenter(
             onImportSettings?.let { PostAction("settings", "Автоматическая обработка", it) }
         }
     }
-    if (choosingMaterials) CenterSourcePicker(entries, selectedIds, entries.size.coerceAtLeast(1), { choosingMaterials = false }) { ids ->
+    if (choosingContext) AiContextPicker(entries, collections, store, selectedIds, { choosingContext = false }) { filter, ids ->
         selectedIds = ids
-        contextFilter = "selection"
-        choosingMaterials = false
+        contextFilter = filter
+        choosingContext = false
     }
     if (settings) RecoveryAiSettingsSheet(session, openRules = settingsRules) {
         settings = false
         settingsRules = false
     }
+    if (chatHistory) AiChatHistoryPanel(session.history, historyItem) { chatHistory = false }
     if (retryJobs.isNotEmpty()) CenterRetryReview(retryJobs, store, scoped, session) { retryJobs = emptyList() }
 }
 
@@ -436,7 +438,7 @@ private fun AiCenterWorkspace(
     val videoEvidenceKey = only?.id.orEmpty() to video?.let { "${it.text("id")}:${it.text("sha256")}" }
     val sampledFrames = workspace.videoScans[videoEvidenceKey]
     val videoEvidence = workspace.videoEvidence[videoEvidenceKey]
-    var editVideoResult by rememberSaveable(answerKey) { mutableStateOf(false) }
+    var editResult by rememberSaveable(answerKey) { mutableStateOf(false) }
     val minSources = if (mode == AiCenterMode.Research) 2 else 1
     val maxSources = if (mode in setOf(AiCenterMode.Recognition, AiCenterMode.Video)) 1 else AiCenterSourceLimit
 
@@ -462,7 +464,7 @@ private fun AiCenterWorkspace(
         draft.savedAnswer = null
         draft.savedAiText = null
         draft.jobId = jobId
-        if (mode == AiCenterMode.Video) editVideoResult = false
+        editResult = false
     }
     fun performAi(label: String, input: AiJobInput, onFinished: ((AiJobOutcome) -> Unit)? = null,
         block: suspend () -> AiJobOutcome) {
@@ -820,22 +822,19 @@ private fun AiCenterWorkspace(
         status?.let { Text(it, color = HubPalette.Accent) }
         result?.let { output ->
             HorizontalDivider(color = HubPalette.Border)
-            Text("Результат · ${output.engine}", fontWeight = FontWeight.SemiBold)
+            Text("Результат", style = HubType.Section)
             if (output.task == AiCenterTask.Video && output.sources.none { it.kind == AiVideoEvidenceKind } &&
                 output.sources.isNotEmpty()) Text(
                 if (output.sources.any(AiCenterSource::truncated)) "Источник · фрагмент транскрипции"
                 else "Источник · доступная транскрипция", style = HubType.Metadata, color = HubPalette.Muted)
-            if (mode == AiCenterMode.Video && !editVideoResult) {
-                AiVideoResultPreview(answer)
+            if (!editResult) {
+                AiResultDocument(answer, Modifier.testTag("ai-center-result"), onLink = { openAiResultLink(app, it) })
                 val source = output.sources.firstOrNull { it.kind == AiVideoEvidenceKind }
                 if (onOpenVideoMark != null && localVideo != null && source != null && source.videoMarks.isNotEmpty()) {
                     VideoReferenceMarks(source.videoMarks) { mark -> onOpenVideoMark(source.id, source.attachmentId, mark.timeMs) }
                 }
             } else OutlinedTextField(answer, { draft.answer = recoveryAiPrefix(it, AiCenterAnswerLimit) },
                 Modifier.fillMaxWidth().testTag("ai-center-result"), enabled = !busy, label = { Text("Текст результата") }, minLines = 5)
-            if (mode == AiCenterMode.Video) TextButton(enabled = !busy, onClick = { editVideoResult = !editVideoResult }) {
-                Text(if (editVideoResult) "Готово" else "Редактировать результат")
-            }
             if (editedAnswer) TextButton(onClick = { discardAnswer = true }, enabled = !busy) { Text("Сбросить правки результата") }
             if (output.task == AiCenterTask.Compare) AiResultCitations(output, answer, visibleEntries, onOpenSaved, onOpenCitation)
             else output.sources.forEachIndexed { index, source ->
@@ -843,11 +842,13 @@ private fun AiCenterWorkspace(
             }
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(enabled = answer.isNotBlank() && !busy, onClick = {
-                    app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Результат AI", answer))
-                }) { Text("Копировать") }
+                HubIcon("edit", if (editResult) "Завершить редактирование" else "Редактировать результат",
+                    { editResult = !editResult }, enabled = !busy)
+                HubIcon("copy", "Копировать результат", { copyAiResult(app, answer) }, enabled = answer.isNotBlank() && !busy)
+                HubIcon("share", "Поделиться результатом", { shareAiResult(app, answer) }, enabled = answer.isNotBlank() && !busy)
                 TextButton(enabled = answer.isNotBlank() && !busy, onClick = { exportFile.launch("ai-result.md") }) { Text("Скачать Markdown") }
             }
+            AiResultDetails(output.engine)
             Button(enabled = answer.isNotBlank() && output.sources.isNotEmpty() && !busy, onClick = {
                 val saved = draft.savedId
                 val latest = saved?.let { id -> store.entries.value.firstOrNull { it.id == id } }

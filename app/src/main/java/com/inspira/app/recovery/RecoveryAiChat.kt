@@ -21,6 +21,7 @@ internal class RecoveryAiChatSession(
     private val settings: RecoveryAiSettings,
     private val client: RecoveryAiClient,
     private val scope: CoroutineScope,
+    private val historyStore: AiChatHistoryStore? = null,
 ) {
     private val ai = RecoveryAiOrchestrator(settings, client)
     val workspaceDrafts = AiWorkspaceDrafts()
@@ -52,6 +53,39 @@ internal class RecoveryAiChatSession(
     )
     private val scopedConversations = linkedMapOf<String, ScopeConversation>()
     private var conversationScope = "library"
+    var history by mutableStateOf(emptyList<AiChatHistoryEntry>())
+        private set
+    var historyError by mutableStateOf(false)
+        private set
+    private var historyReady = historyStore == null
+    private var historyWrite: Job? = null
+
+    init {
+        if (historyStore != null) scope.launch {
+            val stored = withContext(Dispatchers.IO) { historyStore.read() }
+            history = (history + stored).distinctBy(AiChatHistoryEntry::scope).take(12)
+            historyReady = true
+            if (turns.isEmpty() && pending == null) turns = history.firstOrNull { it.scope == conversationScope }?.turns.orEmpty()
+            if (turns.isNotEmpty()) recordConversation(history.firstOrNull { it.scope == conversationScope }?.title)
+        }
+    }
+
+    fun recordConversation(title: String? = null) {
+        val entries = history.filterNot { it.scope == conversationScope }
+        val label = title?.trim()?.takeIf(String::isNotBlank) ?: turns.firstOrNull()?.question ?: "Диалог"
+        history = if (turns.isEmpty()) entries else (listOf(AiChatHistoryEntry(conversationScope,
+            recoveryAiPrefix(label, 160), turns.takeLast(20))) + entries).take(12)
+        if (historyReady && historyStore != null) {
+            val snapshot = history
+            val previous = historyWrite
+            historyWrite = scope.launch {
+                previous?.join()
+                withContext(Dispatchers.IO) {
+                    runCatching { historyStore.write(snapshot) }.isSuccess
+                }.also { written -> historyError = !written }
+            }
+        }
+    }
 
     fun isConversationScope(scope: String): Boolean = conversationScope == scope
 
@@ -61,7 +95,7 @@ internal class RecoveryAiChatSession(
         conversationScope = next
         val restored = scopedConversations.remove(next)
         if (scopedConversations.size > 12) scopedConversations.remove(scopedConversations.keys.first())
-        turns = restored?.turns.orEmpty()
+        turns = restored?.turns ?: history.firstOrNull { it.scope == next }?.turns.orEmpty()
         attachment = restored?.attachment
         draft = restored?.draft ?: if (carryDraft) draft else TextFieldValue()
         error = null
@@ -74,12 +108,18 @@ internal class RecoveryAiChatSession(
     fun modelPinned(provider: RecoveryAiProvider) = settings.modelPinned(provider)
 
     fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?,
-        retainAttachment: Boolean = false): RecoveryChatRequest {
+        retainAttachment: Boolean = false, references: List<AiCenterSource> = emptyList(), indexedSources: Boolean = false): RecoveryChatRequest {
         val history = aiChatHistory(turns)
         val text = if (attached is RecoveryChatAttachment.Photo) null else {
             aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context)
         }
-        return RecoveryChatRequest(settings.prepareRoute(chosen, text), question, attached, history, retainAttachment)
+        val imageContext = if (attached is RecoveryChatAttachment.Photo && chosen.provider == RecoveryAiProvider.OpenRouter) {
+            val conversationBytes = history.sumOf {
+                it.question.toByteArray(Charsets.UTF_8).size.toLong() + it.answer.toByteArray(Charsets.UTF_8).size
+            } + question.toByteArray(Charsets.UTF_8).size
+            conversationBytes + AiReplyTokenLimit + 8_192
+        } else null
+        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext), question, attached, history, retainAttachment, references, indexedSources)
     }
 
     fun reloadSettings() {
@@ -117,6 +157,17 @@ internal class RecoveryAiChatSession(
         stopped = false
     }
 
+    fun startNewConversation() {
+        if (pending != null) return
+        val current = history.firstOrNull { it.scope == conversationScope }
+        if (current != null) history = history.map { entry ->
+            if (entry.scope == conversationScope) entry.copy(scope = "archive:${java.util.UUID.randomUUID()}") else entry
+        }
+        clear()
+        draft = TextFieldValue()
+        recordConversation()
+    }
+
     fun prepareConnectionProbe(chosen: RecoveryAiConfig): AiModelRoute? {
         if (config != chosen || chosen.provider != RecoveryAiProvider.OpenRouter || !executionRules.allowsCloud) return null
         return AiModelRoute(chosen, settings.connectionRevision(), frozenText = aiConnectionProbe(chosen).toString(),
@@ -144,7 +195,7 @@ internal class RecoveryAiChatSession(
         val attached = request.attachment
         val source = (attached as? RecoveryChatAttachment.Source)?.context
         val photo = attached as? RecoveryChatAttachment.Photo
-        if (photo != null && !chosen.supportsAiCenterVision) return
+        if (photo != null && (!chosen.supportsChatVision || chosen.provider == RecoveryAiProvider.OpenRouter && !request.route.requiresImage)) return
         pending = request
         error = null
         stopped = false
@@ -154,8 +205,10 @@ internal class RecoveryAiChatSession(
                     ai.execute(request.route, { target -> aiChatPayload(target, question, request.history, source, photo?.jpeg) },
                         verifyOwner = verifySource)
                 }
-                turns = (turns + RecoveryAiTurn(question, answer.text, source?.copy(text = ""), photo?.title,
-                    answer.requestedModel.takeIf { request.route.automatic })).takeLast(50)
+                val verified = if (request.indexedSources) verifiedResearchAnswer(answer.text, request.references) else answer.text
+                turns = (turns + RecoveryAiTurn(question, verified, source?.copy(text = ""), photo?.title,
+                    answer.requestedModel, request.references.map { it.copy(excerpt = "") }, request.indexedSources)).takeLast(50)
+                recordConversation(request.attachment?.title)
                 draft = TextFieldValue()
                 if (!request.retainAttachment) attachment = null
             } catch (cancelled: CancellationException) {
@@ -177,9 +230,14 @@ internal class RecoveryAiChatSession(
     }
 }
 
+internal val RecoveryAiConfig.supportsChatVision: Boolean
+    get() = supportsAiCenterVision || error == null && provider == RecoveryAiProvider.OpenRouter
+
 internal data class RecoveryChatRequest(
     val route: AiModelRoute, val question: String, val attachment: RecoveryChatAttachment?,
     val history: List<RecoveryAiTurn>, val retainAttachment: Boolean = false,
+    val references: List<AiCenterSource> = emptyList(),
+    val indexedSources: Boolean = false,
 ) {
     val config: RecoveryAiConfig get() = route.base
 }
@@ -202,7 +260,7 @@ internal class RecoveryChatSessions : ViewModel() {
 
     fun get(context: android.content.Context, projectId: String): RecoveryAiChatSession =
         byProject.getOrPut(projectId) {
-            RecoveryAiChatSession(RecoveryAiSettings(context), RecoveryAiClient(context), viewModelScope)
+            RecoveryAiChatSession(RecoveryAiSettings(context), RecoveryAiClient(context), viewModelScope, AiChatHistoryStore(context, projectId))
         }
 }
 

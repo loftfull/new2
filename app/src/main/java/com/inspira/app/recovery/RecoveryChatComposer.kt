@@ -2,8 +2,6 @@
 
 package com.inspira.app.recovery
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,7 +46,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val ComposerEmojis = listOf("👍", "🎉", "🙏", "🔥", "✨", "👀", "🚀", "💡")
 
@@ -62,6 +62,12 @@ internal fun RecoveryAiChat(
     contextualSuggestions: List<MaterialAiAction> = emptyList(),
     materialContext: Boolean = false,
     materialSourceKind: String? = null,
+    resultStore: LibraryStore? = null,
+    onOpenResultNote: ((String) -> Unit)? = null,
+    onOpenResultSource: ((AiCenterSource) -> Unit)? = null,
+    onOpenVideoMark: ((String, String, Long) -> Unit)? = null,
+    referencesFor: (RecoveryChatAttachment?) -> List<AiCenterSource> = { emptyList() },
+    researchSources: (suspend (String) -> Pair<RecoveryChatAttachment.Source, List<AiCenterSource>>?)? = null,
     verifyMaterialSource: () -> Unit = {},
 ) {
     val app = LocalContext.current
@@ -72,6 +78,7 @@ internal fun RecoveryAiChat(
     val chatScroll = rememberLazyListState()
     var settings by rememberSaveable { mutableStateOf(false) }
     var clear by rememberSaveable { mutableStateOf(false) }
+    var historyOpen by rememberSaveable { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
     var emojiMenu by remember { mutableStateOf(false) }
     var sourcePicker by rememberSaveable { mutableStateOf(false) }
@@ -131,15 +138,34 @@ internal fun RecoveryAiChat(
         keyboard?.hide()
         if (needsSetup) { settings = true; return }
         val attached = session.attachment
-        if (attached is RecoveryChatAttachment.Photo && !config.supportsAiCenterVision) {
-            feedback = "Для отправки фото выберите OpenAI или свой сервер с моделью для изображений."
+        if (attached is RecoveryChatAttachment.Photo && !config.supportsChatVision) {
+            feedback = "Выберите подключение с поддержкой изображений."
             return
         }
         feedback = null
-        try {
-            consent = session.prepareRequest(config, session.draft.text.trim(), attached, retainAttachment = materialContext)
-        } catch (problem: RecoveryAiServiceException) {
-            feedback = problem.message
+        val question = session.draft.text.trim()
+        val prepare: (RecoveryChatAttachment?, List<AiCenterSource>, Boolean) -> Unit = { source, refs, researched ->
+            try {
+                consent = session.prepareRequest(config, question, source, retainAttachment = materialContext,
+                    references = refs, indexedSources = researched)
+            } catch (problem: RecoveryAiServiceException) {
+                feedback = problem.message
+            }
+        }
+        if (attached == null && researchSources != null) {
+            reading = true
+            scope.launch {
+                try {
+                    val pack = researchSources(question)
+                    if (session.config == config && session.draft.text.trim() == question && session.attachment == null) {
+                        prepare(pack?.first, pack?.second.orEmpty(), pack != null)
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { feedback = "Не удалось подобрать источники. Повторите попытку." }
+                finally { reading = false }
+            }
+        } else {
+            prepare(attached, referencesFor(attached), false)
         }
     }
 
@@ -167,6 +193,7 @@ internal fun RecoveryAiChat(
                 else -> scopeLabel ?: "Модель настроена"
             }, announceSupporting = true) {
             if (turns.isNotEmpty()) HubIcon("add", "Новый диалог", { clear = true }, enabled = !busy)
+            if (session.history.isNotEmpty()) HubIcon("history", "История диалогов", { historyOpen = true }, enabled = !busy)
             HubIcon("settings", "Настройки AI", { settings = true }, enabled = !busy)
         }
         if (materialSourceKind != null) Text(materialSourceKind, style = HubType.Metadata, color = HubPalette.Muted,
@@ -192,23 +219,9 @@ internal fun RecoveryAiChat(
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         ChatQuestion(turn.question, turn.source?.displayTitle ?: turn.photoTitle,
                             turn.photoTitle != null, Modifier.align(Alignment.End))
-                        Surface(color = HubPalette.Surface,
-                            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 5.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, HubPalette.Border.copy(alpha = .55f)),
-                            modifier = Modifier.fillMaxWidth(.96f)) {
-                            Column(Modifier.padding(start = 12.dp, end = 6.dp, bottom = 10.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Ответ AI", Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Accent)
-                                    HubIcon("copy", "Копировать ответ", {
-                                        app.getSystemService(ClipboardManager::class.java)
-                                            ?.setPrimaryClip(ClipData.newPlainText("Ответ AI", turn.answer))
-                                    }, glyphSize = 17.dp)
-                                }
-                                turn.requestedModel?.let {
-                                    Text("Модель запроса · $it", style = HubType.Metadata, color = HubPalette.Muted)
-                                }
-                                SelectionContainer { Text(turn.answer, style = HubType.Body, color = HubPalette.Ink) }
-                            }
+                        AiChatAnswer(turn, resultStore, onOpenResultNote, onOpenResultSource, onOpenVideoMark,
+                            canRepeat = !busy && turn == turns.lastOrNull()) {
+                            changeDraft(TextFieldValue(turn.question, TextRange(turn.question.length)))
                         }
                     }
                 }
@@ -236,6 +249,7 @@ internal fun RecoveryAiChat(
         if (reading || error != null) Text(if (reading) "Читаем файл…" else error.orEmpty(),
             Modifier.padding(start = 4.dp, bottom = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
             style = HubType.Metadata, color = if (reading) HubPalette.Muted else HubPalette.Danger)
+        if (session.historyError) Text("Не удалось записать историю на устройство", style = HubType.Metadata, color = HubPalette.Danger)
 
         Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(20.dp),
             color = HubPalette.Surface, shadowElevation = 1.dp,
@@ -311,8 +325,8 @@ internal fun RecoveryAiChat(
                             })
                             DropdownMenuItem(text = { Text("Изображение") }, onClick = {
                                 attachMenu = false
-                                if (config.supportsAiCenterVision) pickFile.launch(arrayOf("image/*"))
-                                else feedback = "Выберите OpenAI или свой сервер с моделью для изображений."
+                                if (config.supportsChatVision) pickFile.launch(arrayOf("image/*"))
+                                else feedback = "Выберите подключение с поддержкой изображений."
                             })
                         }
                     }
@@ -377,9 +391,10 @@ internal fun RecoveryAiChat(
         sourcePicker = false
     }
     if (settings) RecoveryAiSettingsSheet(session) { settings = false }
+    if (historyOpen) AiChatHistoryPanel(session.history, null) { historyOpen = false }
     if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Начать новый диалог?") },
-        text = { Text("Текущая переписка будет очищена.") }, confirmButton = {
-            TextButton(onClick = { session.clear(); clear = false }) { Text("Начать") }
+        text = { Text("Текущая переписка останется в истории.") }, confirmButton = {
+            TextButton(onClick = { session.startNewConversation(); clear = false }) { Text("Начать") }
         }, dismissButton = { TextButton(onClick = { clear = false }) { Text("Отмена") } })
     consent?.let { request ->
         AlertDialog(onDismissRequest = { consent = null }, title = { Text("Отправить в ${request.config.provider.label}?") },
@@ -422,11 +437,72 @@ internal fun RecoveryAiChat(
                 }
             }, confirmButton = { TextButton(onClick = {
                 consent = null
-                if (request.config == session.config) session.send(request, verifySource = verifyMaterialSource)
+                if (request.config == session.config) session.send(request, verifySource = {
+                    verifyMaterialSource()
+                    if (request.indexedSources) requireNotNull(resultStore).verifyChatResearchSources(request.references)
+                })
                 else feedback = "Настройки модели изменились. Подтвердите отправку заново."
             }, enabled = !materialContext || request.config.provider == RecoveryAiProvider.OpenRouter,
                 modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
             dismissButton = { TextButton(onClick = { consent = null }) { Text("Отмена") } })
+    }
+}
+
+@Composable
+private fun AiChatAnswer(turn: RecoveryAiTurn, store: LibraryStore?, onOpenNote: ((String) -> Unit)?,
+    onOpenSource: ((AiCenterSource) -> Unit)?, onOpenVideoMark: ((String, String, Long) -> Unit)?,
+    canRepeat: Boolean, onRepeat: () -> Unit,
+) {
+    val app = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saved by rememberSaveable(store?.projectId, turn.id) { mutableStateOf<String?>(null) }
+    var saving by remember(turn) { mutableStateOf(false) }
+    var error by remember(turn) { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        AiResultDocument(turn.answer, onLink = { if (!openAiResultLink(app, it)) error = "Не удалось открыть ссылку" })
+        if (turn.indexedSources && onOpenSource != null) {
+            usedResearchCitations(turn.answer, turn.references.size).sorted().forEach { index ->
+                val source = turn.references[index - 1]
+                TextButton(onClick = { onOpenSource(source) }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                    Text("[$index] ${source.title}", style = HubType.Metadata)
+                }
+            }
+        }
+        if (onOpenVideoMark != null) turn.references.filter { it.attachmentId.isNotBlank() }.forEach { source ->
+            val marks = source.videoMarks.filter { "[${playbackTime(it.timeMs)}]" in turn.answer }
+            if (marks.isNotEmpty()) VideoReferenceMarks(marks) { mark -> onOpenVideoMark(source.id, source.attachmentId, mark.timeMs) }
+        }
+        Row(Modifier.fillMaxWidth().testTag("ai-result-actions"), verticalAlignment = Alignment.CenterVertically) {
+            HubIcon("copy", "Копировать ответ", { copyAiResult(app, turn.answer) }, glyphSize = 17.dp)
+            if (store != null && turn.references.isNotEmpty()) {
+                HubIcon(if (saved == null) "bookmark" else "document",
+                    if (saved == null || onOpenNote == null) "Сохранить ответ в заметку" else "Открыть сохранённый ответ",
+                    enabled = !saving && (saved == null || onOpenNote != null), glyphSize = 17.dp, onClick = {
+                        val note = saved
+                        if (note != null) {
+                            if (store.entries.value.any { it.id == note && it.json.text("recoveryAiChatTurn") == turn.id }) {
+                                onOpenNote?.invoke(note)
+                            } else saved = null
+                        }
+                        else {
+                            saving = true
+                            error = null
+                            scope.launch {
+                                try { saved = withContext(Dispatchers.IO) { store.saveContextualAiTurn(turn) } }
+                                catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { error = "Не удалось сохранить ответ. Проверьте доступность источников." }
+                                finally { saving = false }
+                            }
+                        }
+                    })
+            }
+            HubIcon("share", "Поделиться ответом", { if (!shareAiResult(app, turn.answer)) error = "Не удалось открыть отправку" },
+                glyphSize = 17.dp)
+            if (canRepeat) HubIcon("edit", "Повторить или изменить вопрос", onRepeat, glyphSize = 17.dp)
+        }
+        if (saved != null) Text("Ответ сохранён в заметки", style = HubType.Metadata, color = HubPalette.Accent)
+        error?.let { Text(it, style = HubType.Metadata, color = HubPalette.Danger) }
+        AiResultDetails(turn.requestedModel)
     }
 }
 

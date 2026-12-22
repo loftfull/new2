@@ -21,6 +21,19 @@ class AiModelRoutingTest {
     private val cache = OpenRouterCatalog(listOf(second, first), now)
     private val payload = aiConnectionProbe(config)
 
+    @Test fun imageRouteOnlyAllowsFreeModelsWithVerifiedVisionAndRechecksModality() {
+        val vision = second.copy(supportsImages = true)
+        val listing = cache.copy(models = listOf(first, vision))
+        val route = planAiModelRoute(config, "rev", true, listing, now, null, imageContext = 4096)
+        assertEquals(vision.id, route.primary.model)
+        assertNull(route.reserve)
+        assertTrue(route.requiresImage && route.enforceZeroPrice && route.matchesCatalog(listing, now))
+        assertFalse(route.matchesCatalog(cache, now))
+        assertThrows(RecoveryAiServiceException::class.java) {
+            planAiModelRoute(config, "rev", true, cache, now, null, imageContext = 4096)
+        }
+    }
+
     @Test fun `automatically selects smallest eligible context and freezes distinct reserve`() {
         val route = planAiModelRoute(config, "rev", true, cache, now, payload)
         assertEquals(first.id, route.primary.model)

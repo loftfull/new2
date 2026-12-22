@@ -14,6 +14,7 @@ internal data class AiModelRoute(
     val frozenText: String? = null,
     val policyRevision: String? = null,
     val enforceZeroPrice: Boolean = false,
+    val requiresImage: Boolean = false,
 ) {
     val automatic: Boolean get() = minimumContext != null
 
@@ -21,12 +22,12 @@ internal data class AiModelRoute(
         val required = minimumContext ?: return true
         if (catalog?.isFresh(now) != true) return false
         return listOfNotNull(primary.model, reserve?.model).all { id ->
-            catalog.models.any { it.id == id && it.fits(required) }
+            catalog.models.any { it.id == id && it.fits(required, requiresImage) }
         }
     }
 }
 
-private fun OpenRouterModel.fits(context: Long) = supportsOutputLimit && id.endsWith(":free") &&
+private fun OpenRouterModel.fits(context: Long, image: Boolean) = supportsOutputLimit && (!image || supportsImages) && id.endsWith(":free") &&
     RecoveryAiConfig(RecoveryAiProvider.OpenRouter, id).error == null && (contextLength ?: 0) >= context
 
 internal fun planAiModelRoute(
@@ -34,20 +35,22 @@ internal fun planAiModelRoute(
     catalog: OpenRouterCatalog?, now: Long, textPayload: JSONObject?, policyRevision: String? = null,
     rules: AiExecutionRules = AiExecutionRules(), pinned: Boolean = false,
     observedLatency: Map<String, Long> = emptyMap(),
+    imageContext: Long? = null,
 ): AiModelRoute {
     rules.verifyCloud(base.provider)
     val frozenText = textPayload?.toString()
-    if (!autoOpenRouter || base.provider != RecoveryAiProvider.OpenRouter || textPayload == null) {
+    if (!autoOpenRouter || base.provider != RecoveryAiProvider.OpenRouter || textPayload == null && imageContext == null) {
         return AiModelRoute(base, revision, frozenText = frozenText, policyRevision = policyRevision,
             enforceZeroPrice = rules.requiresFree)
     }
     if (catalog?.isFresh(now) != true) {
         throw RecoveryAiServiceException("Обновите каталог бесплатных моделей в настройках AI.")
     }
-    val output = textPayload.getInt("max_tokens")
-    require(output > 0)
-    val context = requireNotNull(frozenText).toByteArray(Charsets.UTF_8).size + output.toLong() + 1024
-    val eligible = catalog.models.filter { it.fits(context) && (!pinned || it.id == base.model) }.distinctBy { it.id }
+    val context = imageContext ?: checkNotNull(textPayload).getInt("max_tokens").let { output ->
+        require(output > 0)
+        checkNotNull(frozenText).toByteArray(Charsets.UTF_8).size + output.toLong() + 1024
+    }
+    val eligible = catalog.models.filter { it.fits(context, imageContext != null) && (!pinned || it.id == base.model) }.distinctBy { it.id }
     val models = when (rules.mode) {
         AiExecutionMode.Quality -> eligible.sortedWith(compareByDescending<OpenRouterModel> { it.contextLength }.thenBy { it.id })
         AiExecutionMode.Fast -> eligible.sortedWith(compareBy<OpenRouterModel> {
@@ -56,10 +59,11 @@ internal fun planAiModelRoute(
         else -> eligible.sortedWith(compareBy({ it.contextLength }, { it.id }))
     }
     val primary = models.firstOrNull()
-        ?: throw RecoveryAiServiceException("В каталоге нет подходящей бесплатной модели. Обновите каталог или сократите запрос.")
+        ?: throw RecoveryAiServiceException(if (imageContext != null) "В каталоге нет подходящей бесплатной модели для изображения. Проверьте закрепление модели или обновите каталог."
+            else "В каталоге нет подходящей бесплатной модели. Обновите каталог или сократите запрос.")
     val reserve = models.getOrNull(1).takeIf { rules.reserveAllowed && !pinned }
     return AiModelRoute(base, revision, base.copy(model = primary.id), reserve?.let { base.copy(model = it.id) },
-        context, frozenText, policyRevision, enforceZeroPrice = true)
+        context, frozenText, policyRevision, enforceZeroPrice = true, requiresImage = imageContext != null)
 }
 
 internal data class AiRoutedAnswer(val text: String, val requestedModel: String)

@@ -29,6 +29,7 @@ internal data class MaterialAiOption(val action: MaterialAiAction, val unavailab
 internal data class MaterialAiCapabilities(
     val video: Boolean = false,
     val document: Boolean = false,
+    val localPdf: Boolean = false,
     val note: Boolean = false,
     val localPhoto: Boolean = false,
     val localVideo: Boolean = false,
@@ -68,7 +69,8 @@ internal fun contextualMaterialActions(c: MaterialAiCapabilities): List<Material
     if (c.localImageCount > 1 && !c.video) action(MaterialAiAction.Slides)
     if (c.localPhoto && !c.existingScan) action(MaterialAiAction.PhotoText)
     if (c.localPhoto) action(MaterialAiAction.Description)
-    if (c.document && !c.text) {
+    if (c.localPdf) action(MaterialAiAction.DocumentText)
+    else if (c.document && !c.text && !c.localPhoto) {
         action(MaterialAiAction.DocumentText, "Приложите изображение страницы для локального распознавания.")
     }
     if (c.text || c.transcript || c.existingScan) {
@@ -108,6 +110,7 @@ internal fun resolveMaterialAiContext(
     val localImages = pictures.count { store.localFile(it)?.length()?.let { bytes -> bytes > 0 } == true }
     val ocr = image?.let(entry::researchScanText)
     val body = aiCenterMaterialText(entry)
+    val pdf = if (!isVideo && image == null) entry.aiPdfAttachment(preferredAttachmentId) ?: entry.aiPdfAttachment() else null
     val document = entry.format in setOf("Документ", "Скан") || entry.attachments.any {
         !entry.hidesMedia(it) && it.text("mimeType") in setOf("application/pdf", "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
@@ -127,14 +130,16 @@ internal fun resolveMaterialAiContext(
         .ifBlank { if (isVideo) "Видео" else if (image != null) "Изображение" else if (document) "Документ" else "Материал" }
     val title = recoveryAiPrefix(displayedTitle, 160)
     val capabilities = MaterialAiCapabilities(video = isVideo, document = document, note = entry.authoredNote,
+        localPdf = pdf?.let(store::localFile)?.let { it.length() > 0 } == true,
         localPhoto = photoFile != null, localVideo = videoFile != null, localImageCount = localImages,
         existingScan = !ocr.isNullOrBlank(), transcript = transcript != null,
         audio = videoFile?.let(audio) ?: MaterialAudio.Unknown, text = body.isNotBlank(),
         code = entry.readerBlocks.any { it.text("kind") == "CODE" }, link = entry.url.isNotBlank(),
         retry = canRetry, attach = canAttach)
-    return MaterialAiContext((video ?: image)?.text("id"), title,
+    val asset = video ?: image ?: pdf
+    return MaterialAiContext(asset?.text("id"), title,
         kind?.let { RecoveryAiContext(title, entry.url, recoveryAiPrefix(it + "\n\n" + snippet, AiSourceLimit)) },
-        kind, photoFile, image?.text("sha256"), (video ?: image)?.text("sha256").orEmpty(),
+        kind, photoFile, image?.text("sha256"), asset?.text("sha256").orEmpty(),
         contextualMaterialActions(capabilities))
 }
 

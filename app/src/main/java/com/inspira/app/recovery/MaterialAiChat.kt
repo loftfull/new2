@@ -9,6 +9,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal const val AiMaterialChatTextKind = "Текст контекстного диалога"
+internal const val AiMaterialChatPhotoKind = "Изображение контекстного диалога"
+
 @Composable
 internal fun MaterialAiChat(
     entry: LibraryEntry,
@@ -17,6 +20,8 @@ internal fun MaterialAiChat(
     store: LibraryStore,
     session: RecoveryAiChatSession,
     entries: List<LibraryEntry>,
+    onOpenNote: ((String) -> Unit)? = null,
+    onOpenVideoMark: ((String, String, Long) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val context by produceState<MaterialAiContext?>(null, entry, attachmentId, store) {
@@ -26,10 +31,10 @@ internal fun MaterialAiChat(
     val current = context
     val token = current?.let { materialConversationKey(store.projectId, entry.id, it) }
     var prepared by remember(token, action) { mutableStateOf(false) }
+    var originalAttachment by remember(token, action) { mutableStateOf<RecoveryChatAttachment?>(null) }
     var error by remember(token, action) { mutableStateOf<String?>(null) }
     LaunchedEffect(token, session.pending, action) {
-        if (token == null) return@LaunchedEffect
-        if (prepared || current == null || session.pending != null && !session.isConversationScope(token)) return@LaunchedEffect
+        if (token == null || prepared || session.pending != null && !session.isConversationScope(token)) return@LaunchedEffect
         session.selectConversationScope(token, carryDraft = false)
         val wantsPhoto = action == MaterialAiAction.Description || current.source == null
         if (session.pending == null) {
@@ -49,6 +54,7 @@ internal fun MaterialAiChat(
                 }
             } else current.source?.let(RecoveryChatAttachment::Source)
         }
+        originalAttachment = session.attachment
         action?.prompt?.let {
             if (session.pending == null && session.attachment != null && current.options.any { it.action == action }) {
                 session.draft = androidx.compose.ui.text.input.TextFieldValue(it)
@@ -71,5 +77,18 @@ internal fun MaterialAiChat(
     RecoveryAiChat(session = session, entries = entries, onBack = onBack, scopeLabel = current.title,
         contextualSuggestions = suggestions, materialContext = true,
         materialSourceKind = if (photo) "Изображение" else current.sourceKind,
-        verifyMaterialSource = { verifyMaterialAiSource(store, entry.id, attachmentId, token, photo && current.photo != null) })
+        resultStore = store, onOpenResultNote = onOpenNote, onOpenVideoMark = onOpenVideoMark,
+        referencesFor = { attached ->
+            if (attached == null || attached !== originalAttachment) emptyList() else {
+                val asset = entry.visualAttachments.firstOrNull { it.text("id") == current.attachmentId }
+                val text = (attached as? RecoveryChatAttachment.Source)?.context?.excerpt().orEmpty()
+                val marks = if (asset?.text("mimeType")?.startsWith("video/") == true) {
+                    entry.availableVideoTranscript(asset.text("id"))?.cues.orEmpty().mapNotNull { cue ->
+                        cue.startMs?.takeIf { "[${playbackTime(it)}]" in text }?.let { AiVideoMark(it, false) }
+                    }.take(AiVideoMarkLimit)
+                } else emptyList()
+                listOf(aiCenterSource(entry, if (attached is RecoveryChatAttachment.Photo) AiMaterialChatPhotoKind else AiMaterialChatTextKind,
+                    text, asset).copy(inputHash = aiCenterHash(text), videoMarks = marks))
+            }
+        }, verifyMaterialSource = { verifyMaterialAiSource(store, entry.id, attachmentId, token, photo && current.photo != null) })
 }

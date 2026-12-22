@@ -121,6 +121,7 @@ private fun RecoveryLibrary(
     var initialCollectionAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialAttachment by rememberSaveable { mutableStateOf<String?>(null) }
+    var aiMaterialPage by rememberSaveable { mutableIntStateOf(0) }
     var aiMaterialAction by rememberSaveable { mutableStateOf<MaterialAiAction?>(null) }
     var contextualAi by rememberSaveable { mutableStateOf(false) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
@@ -454,6 +455,7 @@ private fun RecoveryLibrary(
     fun returnFromAi() {
         aiMaterialId = null
         aiMaterialAttachment = null
+        aiMaterialPage = 0
         aiMaterialAction = null
         contextualAi = false
     }
@@ -775,6 +777,7 @@ private fun RecoveryLibrary(
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
                 onAnalyze = { id -> returnFromAi(); aiMaterialId = id },
                 onContextualAi = { id, attachment, action ->
+                    aiMaterialPage = 0
                     aiMaterialAttachment = attachment
                     aiMaterialAction = action
                     contextualAi = true
@@ -783,6 +786,13 @@ private fun RecoveryLibrary(
                 onOpenReference = ::openReferencedMaterial,
                 onOpenReferenceAttachment = { material, attachment -> openReferencedMaterial(material, attachment) },
                 onOpenReferenceTime = { material, attachment, time -> openReferencedMaterial(material, attachment, time) },
+                onOpenReferencePage = { material, attachment, page ->
+                    aiMaterialPage = page - 1
+                    aiMaterialAttachment = attachment
+                    aiMaterialAction = MaterialAiAction.DocumentText
+                    contextualAi = true
+                    aiMaterialId = material
+                },
                 referenceLibrary = all,
                 relatedIndex = relatedIndex,
                 topicDisplayLabels = topicLabels,
@@ -1140,8 +1150,14 @@ private fun RecoveryLibrary(
                                     HubPageHeader("AI", back = ::returnFromAi)
                                     HubScreenState("info", "Материал недоступен")
                                 }
+                                else if (contextualAi && action == MaterialAiAction.DocumentText) {
+                                    AiPdfWorkspace(material, aiMaterialAttachment, store, ::returnFromAi,
+                                        onOpenNote = { id -> openReferencedMaterial(id) }, initialPage = aiMaterialPage)
+                                }
                                 else if (contextualAi && mode == null) {
-                                    MaterialAiChat(material, aiMaterialAttachment, action, store, aiChatSession, all, ::returnFromAi)
+                                    MaterialAiChat(material, aiMaterialAttachment, action, store, aiChatSession, all,
+                                        onOpenNote = { id -> openReferencedMaterial(id) }, onOpenVideoMark = ::openReferencedMaterial,
+                                        onBack = ::returnFromAi)
                                 } else key(aiMaterialAttachment, action) {
                                     RecoveryAiCenter(all, store, aiChatSession, material, ::returnFromAi,
                                         ::openReferencedMaterial, initialMode = mode, onOpenVideoMark = ::openReferencedMaterial,

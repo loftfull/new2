@@ -22,23 +22,24 @@ import androidx.compose.ui.unit.dp
 internal data class DashboardTool(val label: String, val glyph: String, val tag: String, val open: () -> Unit)
 
 @Composable
-internal fun DashboardQuestion(session: RecoveryAiChatSession, onAttach: () -> Unit, onOpen: () -> Unit) {
+internal fun DashboardQuestion(question: androidx.compose.ui.text.input.TextFieldValue,
+    onQuestion: (androidx.compose.ui.text.input.TextFieldValue) -> Unit, busy: Boolean, onAttach: () -> Unit, onOpen: () -> Unit,
+) {
     OutlinedTextField(
-        session.draft, { input ->
+        question, { input ->
             val bounded = recoveryAiPrefix(input.text, AiQuestionLimit)
-            if (input.text == bounded) session.draft = input
-            else session.draft = androidx.compose.ui.text.input.TextFieldValue(bounded, androidx.compose.ui.text.TextRange(bounded.length))
+            onQuestion(if (input.text == bounded) input
+                else androidx.compose.ui.text.input.TextFieldValue(bounded, androidx.compose.ui.text.TextRange(bounded.length)))
         },
         modifier = Modifier.fillMaxWidth().testTag("ai-center-question"),
-        label = { Text("Вопрос к AI") }, maxLines = 3, enabled = session.pending == null,
+        label = { Text("Вопрос к AI") }, maxLines = 3, enabled = !busy,
         shape = RoundedCornerShape(HubDimensions.CardRadius),
         leadingIcon = {
             HubIcon("link", "Прикрепить материалы", onAttach, color = HubPalette.Accent,
                 modifier = Modifier.testTag("ai-dashboard-attach"))
         },
         trailingIcon = {
-            HubIcon(if (session.pending != null) "next" else "send-up",
-                if (session.pending != null) "Открыть текущий запрос" else "Открыть диалог", onOpen,
+            HubIcon(if (busy) "next" else "send-up", "Открыть диалог", onOpen,
                 color = HubPalette.Accent, modifier = Modifier.testTag("ai-center-chat"))
         },
     )
