@@ -8,6 +8,7 @@ import java.util.UUID
 internal enum class MaterialAudio { Present, Absent, Unknown }
 
 internal enum class MaterialAiAction(val label: String, val icon: String, val priority: Int, val prompt: String? = null) {
+    SavedVideo("Открыть разбор", "list", 125),
     AnalyzeVideo("Анализировать видео", "play", 116),
     Speech("Распознать речь", "play", 90),
     Frames("Текст из видео", "image", 80),
@@ -110,6 +111,8 @@ internal data class MaterialAiCapabilities(
     val subject: MaterialAiSubject? = null,
     val canOrganize: Boolean = false,
     val offerVideoAnalysis: Boolean = false,
+    val indexedVideo: Boolean = false,
+    val indexedSpeech: Boolean = false,
 )
 
 internal data class MaterialAiContext(
@@ -140,9 +143,10 @@ internal fun contextualMaterialActions(c: MaterialAiCapabilities): List<Material
 
     if (c.retry) action(MaterialAiAction.Retry)
     if (c.attach) action(MaterialAiAction.Attach)
+    if (c.indexedVideo) action(MaterialAiAction.SavedVideo)
     if (c.localVideo && c.offerVideoAnalysis) action(MaterialAiAction.AnalyzeVideo)
     if (c.link && !c.localVideo && !c.localPhoto && !c.transcript && !c.text) action(MaterialAiAction.Original)
-    if (c.localVideo && c.audio == MaterialAudio.Present && !c.transcript) action(MaterialAiAction.Speech)
+    if (c.localVideo && c.audio == MaterialAudio.Present && !c.transcript && !c.indexedSpeech) action(MaterialAiAction.Speech)
     if (c.localVideo) action(MaterialAiAction.Frames)
     if (c.localImageCount > 1 && !c.video) action(MaterialAiAction.Slides)
     if (c.localPhoto) action(if (c.existingScan) MaterialAiAction.SavedPhotoText else MaterialAiAction.PhotoText)
@@ -205,6 +209,7 @@ internal fun resolveMaterialAiContext(
     val image = if (isVideo || selectedPdf != null) null else selectedPicture ?: profile.preferredPicture(preferredAttachmentId)
     val videoFile = video?.let { store.usableVideoFile(it) }
     val transcript = if (isVideo) entry.availableVideoTranscript(video?.text("id")) else null
+    val indexed = video?.takeIf { useVideoAnalysis }?.let(entry::videoKnowledge)
     val prepared = video?.takeIf { transcript == null && useVideoAnalysis }?.let { store.preparedVideoSource(entry, it) }
     val photoFile = image?.let(store::localFile)?.takeIf { it.isFile && it.length() > 0 }
     val localImages = pictures.count { store.localFile(it)?.length()?.let { bytes -> bytes > 0 } == true }
@@ -242,6 +247,8 @@ internal fun resolveMaterialAiContext(
         audio = videoFile?.let(audio) ?: MaterialAudio.Unknown, text = body.isNotBlank() || savedPage != null || prepared != null,
         code = entry.readerBlocks.any { it.text("kind") == "CODE" }, link = entry.url.isNotBlank(),
         retry = canRetry, attach = canAttach, subject = subject, canOrganize = true,
+        indexedVideo = indexed != null || transcript != null,
+        indexedSpeech = indexed?.fragments?.any { !it.frame } == true,
         offerVideoAnalysis = isVideo && videoFile != null && transcript == null && prepared == null)
     val asset = video ?: image ?: pdf
     val coverage = pictures.takeIf { image != null && it.size > 1 }?.let { slides ->
@@ -252,7 +259,9 @@ internal fun resolveMaterialAiContext(
         kind, photoFile, image?.text("sha256"), asset?.text("sha256").orEmpty(),
         contextualMaterialActions(capabilities), subject, when {
             transcript != null -> "Транскрипция сохранена"
-            prepared != null -> "Видео обработано на устройстве"
+            indexed != null -> listOfNotNull("Речь".takeIf { indexed.fragments.any { !it.frame } },
+                "Надписи".takeIf { indexed.fragments.any { it.frame } }).joinToString(" и ").ifBlank { "Есть текст видео" }
+            prepared != null -> "Есть результат видеоанализа"
             !ocr.isNullOrBlank() -> "Текст распознан"
             savedPage != null -> "Есть распознанные страницы"
             pdf != null || photoFile != null -> "Текст ещё не распознан"

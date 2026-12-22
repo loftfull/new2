@@ -214,7 +214,7 @@ internal class LibraryStore(
     private val cancelImport: (String, Long) -> Unit = { _, _ -> },
     internal val projectId: String = "",
     private val enqueueImport: (String, Long) -> Unit = { _, _ -> },
-) : SQLiteOpenHelper(context.applicationContext, libraryDatabaseName(projectId), null, 7) {
+) : SQLiteOpenHelper(context.applicationContext, libraryDatabaseName(projectId), null, 7), java.io.Closeable {
     private val app = context.applicationContext
     private val mutableTagAliases = MutableStateFlow(TagAliases())
     val tagAliases = mutableTagAliases.asStateFlow()
@@ -298,6 +298,18 @@ internal class LibraryStore(
             )
         """.trimIndent())
         if (!db.isReadOnly) createAiJobsTable(db)
+        if (!db.isReadOnly) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS local_index_versions(name TEXT PRIMARY KEY)")
+            db.beginTransaction()
+            try {
+                if (db.compileStatement("INSERT OR IGNORE INTO local_index_versions VALUES('video-1')").executeInsert() != -1L) {
+                    db.rawQuery("SELECT payload FROM materials WHERE deleted=0 AND (payload LIKE '%recoveryVideoTranscripts%' OR payload LIKE '%video/%')", null).use { rows ->
+                        while (rows.moveToNext()) index(db, LibraryEntry(JSONObject(rows.getString(0))))
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
         mutableTagAliases.value = readTagPolicy(db) ?: TagAliases()
     }
 
@@ -568,13 +580,23 @@ internal class LibraryStore(
         if (!nested) refreshMaterials(listOf(entry.id))
         return true
     }
+    // Called inside the job transaction. A derived index must not change user edit timestamps.
+    internal fun updateKnowledge(entry: LibraryEntry, projection: JSONObject) {
+        val db = writableDatabase
+        check(db.inTransaction())
+        entry.json.put(VideoKnowledgeKey, projection)
+        check(db.update("materials", ContentValues().apply { put("payload", entry.json.toString()) },
+            "id=? AND deleted=0", arrayOf(entry.id)) == 1)
+        index(db, entry)
+    }
+
     private fun index(db: SQLiteDatabase, e: LibraryEntry) {
         db.delete("material_fts", "id=?", arrayOf(e.id))
         val author = e.web?.text("author").orEmpty()
         db.insertOrThrow("material_fts", null, ContentValues().apply {
             put("id", e.id)
             put("title", if (e.hasReaderBodyOverride) e.readerTitle else e.title)
-            put("body", (listOf(e.note, e.source, e.url, author) + e.indexedReaderSearchText() + e.activeSearchScans() + e.researchPdfPages().map { it.text }.toList()).joinToString("\n"))
+            put("body", (listOf(e.note, e.source, e.url, author) + e.indexedReaderSearchText() + e.activeSearchScans() + e.researchPdfPages().map { it.text }.toList() + e.searchableVideoText()).joinToString("\n"))
             put("topic", listOfNotNull(e.topic, e.topicSection).joinToString(" "))
             put("tags", e.tags.joinToString(" "))
         })
@@ -1986,7 +2008,7 @@ internal class LibraryStore(
             val visibleRecords=strictObjects(root.opt("entries"),"entries").map(::LibraryEntry)
             val deletedRecords=if(root.has("recoveryDeletedEntries"))strictObjects(root.opt("recoveryDeletedEntries"),"recoveryDeletedEntries")else emptyList()
             val records=visibleRecords+deletedRecords.map { LibraryEntry(it.getJSONObject("payload")) }
-            records.forEach { sanitizeDownloadHistory(it.json); stripImportAiApproval(it.json) }
+            records.forEach { sanitizeDownloadHistory(it.json); stripImportAiApproval(it.json); it.json.remove(VideoKnowledgeKey) }
             val newCollections=if(root.has("recoveryCollections"))strictObjects(root.opt("recoveryCollections"),"recoveryCollections")else emptyList()
             val members=if(root.has("recoveryMembers"))strictObjects(root.opt("recoveryMembers"),"recoveryMembers")else emptyList()
             require(newCollections.size<=10000 && newCollections.all { it.text("id").isNotBlank() && it.text("name").isNotBlank() && it.text("name").length<=120 })
@@ -2379,6 +2401,7 @@ internal class LibraryStore(
                     val entry = LibraryEntry(JSONObject(payload))
                     sanitizeDownloadHistory(entry.json)
                     stripImportAiApproval(entry.json)
+                    entry.json.remove(VideoKnowledgeKey)
                     require(entry.id.isNotBlank() && entry.id == cursor.getString(0) && ids.add(entry.id)) { "Неверный идентификатор материала" }
                     strictObjects(entry.json.opt("attachments"),"attachments")
                     for (key in listOf("id","title","sourceUrl","note","topic","originalText")) {

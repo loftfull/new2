@@ -143,6 +143,27 @@ class AiCenterRuntimeTest {
         }
     }
 
+    @Test fun semanticGraphShowsSharedTermsAndCanRecenter() {
+        LibraryStore(ApplicationProvider.getApplicationContext<Context>()).use { store ->
+            val ids = listOf("Устройство телескопа и оптика", "Оптика телескопа для наблюдения звёзд")
+                .map { store.saveSharedContent(it, JSONArray()) }
+            val rows = ids.map { checkNotNull(store.find(it)) }
+            compose.setContent { RecoveryTheme { DashboardConnections(rows, store, {}, {}, {}) } }
+            compose.onNodeWithText("Выбрать материал").performClick()
+            compose.onNodeWithText(rows.first().readerTitle).performScrollTo().performClick()
+            compose.onNodeWithText("Готово").performClick()
+            compose.onNodeWithText("По содержанию").performClick()
+            compose.waitUntil(10000) { compose.onAllNodesWithText("Похожее содержание", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.onRoot().captureRoboImage("knowledge-semantic-graph.png")
+            compose.onNodeWithText("Почему связаны").performScrollTo().performClick()
+            compose.onNodeWithText("Свернуть сравнение").assertExists()
+            compose.waitForIdle()
+            compose.onRoot().captureRoboImage("knowledge-graph-evidence.png")
+            compose.onNodeWithTag("ai-graph-node-" + ids.last()).performScrollTo().performClick()
+            compose.waitUntil(10000) { compose.onAllNodesWithTag("ai-graph-node-" + ids.first()).fetchSemanticsNodes().isNotEmpty() }
+        }
+    }
+
     @Test fun compactDashboardOpensConnectionsAndUsesOnlyTheChosenTopic() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(app).use { store ->
@@ -306,6 +327,7 @@ class AiCenterRuntimeTest {
         compose.onNodeWithTag("ai-center").assertIsDisplayed().captureRoboImage("recovery-ai-center.png")
         compose.onNodeWithTag("ai-mode-Video").performClick()
         compose.onNodeWithText("Транскрипция доступна").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("video-analysis-available.png")
         compose.onNodeWithText("Список таймкодов").performClick()
         val save = compose.onNodeWithText("Сохранить заметку")
         save.performScrollTo().performClick()

@@ -25,6 +25,10 @@ internal class RecoveryAiOrchestrator(
             val key = settings.credentialForRoute(route, target)
             verify()
             // Checked again in the transport after OAuth/body preparation and immediately before enqueue.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                settings.checkBudget(target.provider, reserve = true)
+            }
+            verify()
             val started = android.os.SystemClock.elapsedRealtime()
             val reply = if (send != null) send(target, key, body) else client.send(target, key, body, ::verify)
             elapsedMs = android.os.SystemClock.elapsedRealtime() - started

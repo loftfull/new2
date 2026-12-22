@@ -94,9 +94,12 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
     var zeroCost by rememberSaveable { mutableStateOf(session.executionRules.zeroCost) }
     var reserveAllowed by rememberSaveable { mutableStateOf(session.executionRules.reserveAllowed) }
     var acrossConnections by rememberSaveable { mutableStateOf(session.executionRules.chooseAcrossConnections) }
+    var daily by rememberSaveable { mutableStateOf(session.executionRules.paidDaily.toString()) }
+    var monthly by rememberSaveable { mutableStateOf(session.executionRules.paidMonthly.toString()) }
     var pinned by rememberSaveable { mutableStateOf(session.modelPinned(selected)) }
     var makeActive by rememberSaveable { mutableStateOf(selected == session.config.provider) }
-    val executionRules = AiExecutionRules(executionMode, cloudAllowed, zeroCost, reserveAllowed, acrossConnections)
+    val executionRules = AiExecutionRules(executionMode, cloudAllowed, zeroCost, reserveAllowed, acrossConnections,
+        daily.toIntOrNull() ?: 0, monthly.toIntOrNull() ?: 0)
     var model by rememberSaveable { mutableStateOf(session.config.model) }
     var endpoint by rememberSaveable { mutableStateOf(session.config.customUrl) }
     var key by remember { mutableStateOf("") }
@@ -377,6 +380,20 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                             enabled = !busy, multiple = true)
                         HubSelectionRow("Только запросы с пределом цены 0", zeroCost, { zeroCost = !zeroCost },
                             enabled = !busy, multiple = true)
+                        Text("Платные запросы", style = HubType.CardTitle)
+                        Text("OpenAI и DeepSeek вместе. Ноль в любом поле отключает отправку. Учитываются попытки, включая ошибки. Периоды по UTC. Стоимость зависит от тарифа, сумма не ограничена.",
+                            color = HubPalette.Muted, style = HubType.Metadata)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("В сутки" to daily, "В месяц" to monthly).forEachIndexed { index, (label, value) ->
+                                OutlinedTextField(value, { input ->
+                                    if (input.length <= 5 && input.all { it in '0'..'9' }) {
+                                        if (index == 0) daily = input else monthly = input
+                                    }
+                                }, Modifier.weight(1f), enabled = !busy && executionRules.allowsCloud && !executionRules.requiresFree,
+                                    singleLine = true, label = { Text(label) }, shape = fieldShape, colors = fieldColors,
+                                    keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                            }
+                        }
                         HubSelectionRow("Разрешить согласованную резервную модель", reserveAllowed, { reserveAllowed = !reserveAllowed },
                             enabled = !busy, multiple = true)
                         HubSelectionRow("Автовыбор между подключениями", acrossConnections, { acrossConnections = !acrossConnections },

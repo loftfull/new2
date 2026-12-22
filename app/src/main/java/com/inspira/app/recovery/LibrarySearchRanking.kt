@@ -9,6 +9,7 @@ internal enum class LibrarySearchField(val label: String) {
     Note("В заметке"),
     Tag("В тегах"),
     Topic("В теме"),
+    Video("Речь и кадры"),
     Ocr("В распознанном тексте"),
     Text("В тексте"),
     Source("Источник"),
@@ -114,6 +115,7 @@ private fun rankLibraryHit(entry: LibraryEntry, terms: List<String>, tags: List<
     tags.forEach { consider(LibrarySearchField.Tag, it) }
     val topic = listOfNotNull(entry.topic, entry.topicSection).joinToString(" › ")
     consider(LibrarySearchField.Topic, topic)
+    entry.searchableVideoText().forEach { consider(LibrarySearchField.Video, it) }
     entry.activeSearchScans().forEach { consider(LibrarySearchField.Ocr, it) }
     val readerField = if (entry.json.text("recoveryPartKind") == "Скан") LibrarySearchField.Ocr else LibrarySearchField.Text
     entry.indexedReaderSearchText().forEach { consider(readerField, it) }
@@ -132,6 +134,7 @@ private val LibrarySearchField.priority: Int
         LibrarySearchField.Note -> 56
         LibrarySearchField.Tag -> 48
         LibrarySearchField.Topic -> 42
+        LibrarySearchField.Video -> 35
         LibrarySearchField.Ocr -> 36
         LibrarySearchField.Text -> 28
         LibrarySearchField.Source -> 20

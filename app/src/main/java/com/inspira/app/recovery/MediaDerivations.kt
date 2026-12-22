@@ -519,7 +519,11 @@ internal fun formatDocumentOcr(text: String): String = text.split(Regex("\\n\\s*
     .map(String::trim).filter(String::isNotEmpty).joinToString("\n\n") { block ->
         val lines = block.lines().map(String::trim).filter(String::isNotEmpty)
         val measurements = lines.count(measuredOcrLine::matches)
-        if (lines.any { it.startsWith("•") || it.startsWith("- ") || physicalListMarker.matches(it) } ||
+        val structured = block.take(400).lowercase().let { header ->
+            ("поезд" in header && "вагон" in header) || "кассовый чек" in header ||
+                "посадочный талон" in header || "фискальный" in header
+        }
+        if (structured || lines.any { it.startsWith("•") || it.startsWith("- ") || physicalListMarker.matches(it) } ||
             (measurements >= 2 && measurements >= lines.size - 2)) {
             lines.joinToString("\n")
         } else lines.joinToString(" ")

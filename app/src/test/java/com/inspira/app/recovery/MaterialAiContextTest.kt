@@ -27,6 +27,9 @@ class MaterialAiContextTest {
     @Test fun actionsDistinguishSilentUnavailableAndAlreadyTranscribedVideo() {
         val video = MaterialAiCapabilities(video = true, localVideo = true, audio = MaterialAudio.Present)
         fun actions(c: MaterialAiCapabilities) = contextualMaterialActions(c).map(MaterialAiOption::action)
+        val processed = actions(video.copy(indexedVideo = true, indexedSpeech = true, text = true))
+        assertEquals(MaterialAiAction.SavedVideo, processed.first())
+        assertFalse(MaterialAiAction.Speech in processed)
         assertTrue(MaterialAiAction.Speech in actions(video))
         assertEquals(listOf(MaterialAiAction.Frames), actions(video.copy(audio = MaterialAudio.Absent)))
         assertEquals(listOf(MaterialAiAction.Frames), actions(video.copy(audio = MaterialAudio.Unknown)))
@@ -184,18 +187,23 @@ class MaterialAiContextTest {
             val id = store.saveSharedContent("", JSONArray().put(asset))
             store.saveMediaOcr(id, asset, "ПОЕЗД\nВАГОН\nМЕСТО\n025\n10\n019")
             var opened = ""
+            var question = ""
             var requested: Pair<MaterialAiAction?, String?>? = null
             compose.setContent {
                 RecoveryTheme {
                     MaterialAiPanel(checkNotNull(store.find(id)), store, "rail", onAsk = { action, slide ->
                         requested = action to slide
-                    }, onOriginal = {}, onScan = { error("Should open saved OCR") }, onSavedScan = { opened = it })
+                    }, onQuestion = { text, slide -> assertEquals("rail", slide); question = text },
+                        onOriginal = {}, onScan = { error("Should open saved OCR") }, onSavedScan = { opened = it })
                 }
             }
             compose.waitUntil(7_000) {
                 compose.onAllNodesWithTag("material-ai-SavedPhotoText").fetchSemanticsNodes().isNotEmpty()
             }
             compose.onRoot().captureRoboImage("material-ai-recognized.png")
+            compose.onNodeWithTag("material-ai-question").performTextInput("Когда отправление?")
+            compose.onNodeWithTag("material-ai-ask").performClick()
+            assertEquals("Когда отправление?", question)
             compose.onNodeWithTag("material-ai-SavedPhotoText").performClick()
             assertEquals("rail", opened)
             compose.onNodeWithTag("material-ai-all-tools").performClick()
@@ -253,6 +261,7 @@ class MaterialAiContextTest {
                     if (opened) MaterialAiChat(entry, null, MaterialAiAction.Summary, store, session, listOf(entry)) { opened = false }
                     else RecoveryDetail(listOf(entry), id, store, onBack = {}, onEdit = {}, onCollection = {},
                         onDelete = {}, onRetry = {}, onSave = {}, onSend = {},
+                        onMaterialQuestion = { _, _, _ -> fail("No question expected") },
                         onContextualAi = { current, slide, action ->
                             assertEquals(id, current)
                             assertNull(slide)

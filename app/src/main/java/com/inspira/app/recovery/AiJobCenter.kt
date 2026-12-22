@@ -98,7 +98,8 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                     Text(detail.diagnostic, Modifier.testTag("ai-job-diagnostic"), style = HubType.Body, color = HubPalette.Danger)
                 }
                 detail.result?.takeIf { it.text.isNotBlank() }?.let { output ->
-                    item { AiResultDocument(output.text, Modifier.testTag("ai-job-result")) { openAiResultLink(context, it) } }
+                    item { AiResultView(output, output.text, entries, onOpen, onCitation, onOpenPage,
+                        Modifier.testTag("ai-job-result")) { openAiResultLink(context, it) } }
                     val currentEntry = output.sources.singleOrNull()?.let { source -> profileEntries.find { it.id == source.id } }
                     if (detail.recoverableScan(currentEntry) != null) item {
                         TextButton(enabled = !savingNote, onClick = {
@@ -116,7 +117,7 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                             }
                         }) { Text("Использовать как распознанный текст") }
                     }
-                    if (output.sources.isNotEmpty()) item {
+                    if (!output.task.usesResearchCitations && output.sources.isNotEmpty() && !output.hasOriginalView()) item {
                         AiResultCitations(output, output.text, entries, onOpen, onCitation, onOpenPage)
                     }
                     item {

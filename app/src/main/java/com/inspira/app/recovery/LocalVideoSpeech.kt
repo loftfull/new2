@@ -119,9 +119,11 @@ internal suspend fun transcribeLocalVideo(
     context: Context, file: File, language: LocalSpeechLanguage, maxDurationMs: Long = LocalSpeechPreviewMs,
     startMs: Long = 0, onAudioRead: (Long, Long) -> Unit = { _, _ -> },
     splitForReview: Boolean = false,
-): ParsedTranscript = withTimeout(120_000L) {
-    withContext(Dispatchers.IO) {
-        speechLock.withLock {
+): ParsedTranscript = withContext(Dispatchers.IO) {
+    speechLock.withLock {
+        // Queue time belongs to the preceding job. Cold startup and a full 3-minute
+        // section can each take longer than two minutes on a slow device.
+        withTimeout(180_000L + 3 * maxDurationMs.coerceIn(1L, LocalSpeechPreviewMs)) {
             val directory = speechModel(context, language)
             recoverSpeechModelInstallation(directory, language)
             require(speechModelReady(directory, language)) { "Сначала скачайте модель речи" }

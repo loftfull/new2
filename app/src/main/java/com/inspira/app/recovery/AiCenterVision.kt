@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val AiCenterMaxPhotoSide = 1920
 internal const val AiCenterMaxPhotoBytes = 2 * 1024 * 1024
-private const val AiCenterReplyTokens = 2400
+internal const val AiCenterReplyTokens = 2400
 internal const val AiCenterVisionContext = AiCenterReplyTokens + 8_192L
 
 internal val RecoveryAiConfig.supportsAiCenterVision: Boolean

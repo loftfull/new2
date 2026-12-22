@@ -159,4 +159,31 @@ class AiVideoEvidenceTest {
             assertTrue(edited.source?.text?.contains("Проверенная речь") == true)
         }
     }
+    @Test fun alignsSubtitlesWithSpeechWithoutRepeatingThemOrLosingFrameCommands() {
+        val scan = AiFrameScan(3, 0, listOf(
+            AiFrameText(7500, "Речь автора\nКоманда: git status"),
+            AiFrameText(8000, "Команда: git status\n!!!"),
+            AiFrameText(13000, "git push")))
+        val evidence = AiVideoEvidence(12000, speech, scan, null, null, level = AiVideoLevel.Deep)
+        val result = aiVideoEvidenceResult(entry, video, evidence)
+        assertEquals(listOf(AiVideoChapter(7500, "Команда: git status", true)), evidence.commands())
+        assertTrue(result.text.contains("На экране · около 0:07"))
+        assertFalse(result.text.contains("около 0:07\nРечь автора"))
+        assertFalse(result.text.contains("git push"))
+        assertEquals(listOf(AiVideoMark(7000, false), AiVideoMark(7500, true)), result.sources.single().videoMarks)
+        assertTrue(evidence.copy(startMs = 12000).isPartial())
+    }
+
+    @Test fun navigatesByTopicAndExplicitTransitionsRatherThanClockBuckets() {
+        val transcript = ParsedTranscript(TranscriptFormat.PLAIN, listOf(
+            TranscriptCue(16000, 19000, "Подготовка фотографии редактором"),
+            TranscriptCue(19000, 21000, "Коррекция фотографии редактором"),
+            TranscriptCue(22000, 24000, "Шаг 2. Экспорт фотографии"),
+            TranscriptCue(31000, 34000, "Настройка звуковой дорожки проекта"),
+            TranscriptCue(35000, 37000, "Промпт: создай план монтажа")))
+        val evidence = AiVideoEvidence(40000, transcript, null, null, "Нет кадров", level = AiVideoLevel.Deep)
+        assertEquals(listOf(16000L, 22000L, 31000L), evidence.chapters().map { it.timeMs })
+        assertEquals(transcriptVideoChapters(transcript), evidence.chapters())
+        assertEquals("Промпт: создай план монтажа", evidence.commands().single().text)
+    }
 }

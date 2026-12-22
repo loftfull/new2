@@ -124,6 +124,7 @@ private fun RecoveryLibrary(
     var aiMaterialAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialPage by rememberSaveable { mutableIntStateOf(0) }
     var aiPdfOpenRequest by rememberSaveable { mutableIntStateOf(0) }
+    var materialQuestion by remember { mutableStateOf("") }
     var aiMaterialAction by rememberSaveable { mutableStateOf<MaterialAiAction?>(null) }
     var contextualAi by rememberSaveable { mutableStateOf(false) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
@@ -458,6 +459,7 @@ private fun RecoveryLibrary(
         aiMaterialId = null
         aiMaterialAttachment = null
         aiMaterialPage = 0
+        materialQuestion = ""
         aiMaterialAction = null
         contextualAi = false
     }
@@ -786,7 +788,15 @@ private fun RecoveryLibrary(
                 entries, id, store, onBack = ::closeDetail,
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
                 onAnalyze = { id, attachment -> returnFromAi(); aiMaterialId = id; aiMaterialAttachment = attachment },
+                onMaterialQuestion = { id, attachment, question ->
+                    returnFromAi()
+                    materialQuestion = question
+                    aiMaterialAttachment = attachment
+                    contextualAi = true
+                    aiMaterialId = id
+                },
                 onContextualAi = { id, attachment, action ->
+                    materialQuestion = ""
                     if (action == MaterialAiAction.DocumentText) aiPdfOpenRequest++
                     aiMaterialPage = 0
                     aiMaterialAttachment = attachment
@@ -1170,6 +1180,7 @@ private fun RecoveryLibrary(
                                 }
                                 else if (contextualAi && mode == null) {
                                     MaterialAiChat(material, aiMaterialAttachment, action, store, aiChatSession, all,
+                                        initialQuestion = materialQuestion, onQuestionConsumed = { materialQuestion = "" },
                                         onOpenNote = { id -> openReferencedMaterial(id) }, onOpenVideoMark = ::openReferencedMaterial,
                                         onBack = ::returnFromAi)
                                 } else key(aiMaterialAttachment, action) {

@@ -22,6 +22,8 @@ internal fun MaterialAiChat(
     entries: List<LibraryEntry>,
     onOpenNote: ((String) -> Unit)? = null,
     onOpenVideoMark: ((String, String, Long) -> Unit)? = null,
+    initialQuestion: String = "",
+    onQuestionConsumed: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val jobs by store.aiJobs.records.collectAsState()
@@ -55,6 +57,13 @@ internal fun MaterialAiChat(
                     null
                 }
             } else current.source?.let(RecoveryChatAttachment::Source)
+        }
+        if (initialQuestion.isNotBlank() && session.pending == null) {
+            val previous = session.draft.text
+            val text = if (previous.isBlank() || previous == initialQuestion) initialQuestion
+                else recoveryAiPrefix(previous + "\n" + initialQuestion, AiQuestionLimit)
+            session.draft = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
+            onQuestionConsumed()
         }
         originalAttachment = session.attachment
         prepared = true

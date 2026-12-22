@@ -236,12 +236,24 @@ internal fun recoveryAiPrefix(value: String, limit: Int): String {
 
 internal fun parseAiChatReply(raw: JSONObject): String {
     if (!raw.isNull("error")) throw RecoveryAiServiceException("Сервис вернул ошибку. Проверьте модель и настройки.")
-    val content = raw.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.opt("content")
+    val choice = raw.optJSONArray("choices")?.optJSONObject(0)
+    when (choice?.optString("finish_reason")) {
+        "length", "max_tokens" -> throw RecoveryAiServiceException("Ответ оборвался по лимиту модели. Сократите запрос.")
+        "content_filter", "tool_calls", "function_call", "error" ->
+            throw RecoveryAiServiceException("Сервис не завершил текстовый ответ. Проверьте модель или измените запрос.")
+    }
+    val message = choice?.optJSONObject("message")
+    if (!((message?.opt("refusal") as? String).isNullOrBlank()) ||
+        message?.optJSONArray("tool_calls")?.length()?.let { it > 0 } == true) {
+        throw RecoveryAiServiceException("Модель отклонила запрос или запросила недоступный инструмент.")
+    }
+    val content = message?.opt("content")
     val text = when (content) {
         is String -> content
         is JSONArray -> (0 until content.length()).mapNotNull { index ->
             val part = content.optJSONObject(index)
-            (part?.opt("text") as? String)?.takeIf { it.isNotBlank() }
+            if (part == null || part.optString("type") !in setOf("", "text", "output_text")) null
+            else (part.opt("text") as? String)?.takeIf { it.isNotBlank() }
         }.joinToString("\n")
         else -> ""
     }.trim()

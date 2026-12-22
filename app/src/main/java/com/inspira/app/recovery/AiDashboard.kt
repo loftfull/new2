@@ -131,6 +131,7 @@ internal fun DashboardResult(label: String, supporting: String?, entry: LibraryE
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibraryStore, onBack: () -> Unit,
     onOpen: (String) -> Unit, onPlan: (List<String>) -> Unit,
@@ -144,6 +145,7 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
     val aliases by store.tagAliases.collectAsState()
     val hidden by store.hiddenLegacyTagKeys.collectAsState()
     val graph by produceState<AiConnectionGraph?>(null, entries, aliases, hidden) {
+        value = null
         value = withContext(Dispatchers.Default) { AiConnectionGraph(entries, aliases, hidden) }
     }
     val matches by produceState<List<AiGraphEdge>?>(null, source, graph, filter) {
@@ -167,22 +169,33 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
                 else DashboardResult(source.readerTitle, "В центре графа", source, store, "document") { onOpen(source.id) }
             }
             if (source != null) item {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (LocalDensity.current.fontScale >= 1.6f) 1 else 2,
+                    horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     AiGraphFilter.entries.forEach { option ->
-                        CompactChip(option.label, option == filter) { filter = option }
+                        val active = filter == option
+                        Surface(onClick = { filter = option }, shape = RoundedCornerShape(HubDimensions.FieldRadius),
+                            color = if (active) HubPalette.Accent else HubPalette.Surface,
+                            modifier = Modifier.weight(1f).fillMaxRowHeight().heightIn(min = HubDimensions.TouchTarget)) {
+                            Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+                                Text(option.label, style = HubType.Navigation,
+                                    color = if (active) androidx.compose.ui.graphics.Color.White else HubPalette.Ink)
+                            }
+                        }
                     }
                 }
             }
+            if (source != null && matches == null) item { Text("Ищем связи…", style = HubType.Body) }
             if (source != null && matches?.isEmpty() == true) item {
                 HubScreenState("link", "Связей в этой области пока нет")
             }
             if (source != null && matches.orEmpty().isNotEmpty()) item {
-                AiGraphOverview(matches.orEmpty(), store, onOpen) { sourceId = it }
+                AiGraphOverview(matches.orEmpty(), store, onOpen) { destinationId = null; sourceId = it }
             }
             if (source?.hasResearchEvidence() == true && matches.orEmpty().any { it.entry.hasResearchEvidence() }) item {
                 PostAction("star", "План по связанным материалам") {
                     onPlan(listOf(source.id) + matches.orEmpty().asSequence().map(AiGraphEdge::entry)
-                        .filter(LibraryEntry::hasResearchEvidence).take(3).map(LibraryEntry::id).toList())
+                        .filter(LibraryEntry::hasResearchEvidence).map(LibraryEntry::id).toList())
                 }
             }
             if (source != null && entries.size > 1) item { PostAction("search", "Найти путь по ссылкам") { choosingPath = true } }
@@ -195,6 +208,7 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
         }
     }
     if (selecting) CenterSourcePicker(entries, listOfNotNull(sourceId), 1, { selecting = false }) { selected ->
+        destinationId = null
         sourceId = selected.singleOrNull()
         selecting = false
     }

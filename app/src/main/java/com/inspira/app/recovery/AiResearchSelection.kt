@@ -11,7 +11,7 @@ private val researchFiller = setOf("какие", "какой", "какая", "к
     "would", "what", "with", "from", "find", "compare", "please")
 
 // Small, curated bilingual concept vocabulary. It widens recall without a network request or an embedding model.
-private val researchConcepts = listOf(
+internal val researchConcepts = listOf(
     listOf("ocr", "распознавание текста", "извлечение текста", "optical character recognition", "tesseract"),
     listOf("транскрипция", "расшифровка речи", "субтитры", "транскрипт", "transcript", "subtitles", "captions"),
     listOf("резервная копия", "бэкап", "backup", "сохранение архива"),
@@ -23,7 +23,7 @@ private val researchConcepts = listOf(
     listOf("локально", "автономно", "офлайн", "без интернета", "offline", "on-device"),
 )
 
-private fun researchWords(value: String): List<String> = researchWord.findAll(value)
+internal fun researchWords(value: String): List<String> = researchWord.findAll(value)
     .map { it.value.lowercase(Locale.ROOT).replace('ё', 'е') }.toList()
 
 internal fun researchTerms(question: String): List<String> = researchWords(question.take(400))
@@ -52,18 +52,38 @@ internal fun LibraryStore.selectResearchSources(
     val expandedTerms = (terms + concepts.flatten().flatten().filter { it.length >= 3 }).distinct().take(32)
     val queryRoots = terms.map(::researchTermRoot).filter(String::isNotBlank).distinct()
     val vocabulary = expandedTerms.plus(queryRoots).distinct().take(40)
+    val direct = rankedResearchSources(vocabulary, terms, concepts, allowedIds, checkCancelled, feedback = false)
+    if (direct.size !in 2 until AiResearchSourceLimit) return direct
+    val supports = direct.mapNotNull { source ->
+        val window = hitWindow(source.excerpt, terms, concepts, checkCancelled)
+        if (window.score == 0) null else source.excerpt.substring(
+            (window.offset - 160).coerceAtLeast(0), (window.offset + 240).coerceAtMost(source.excerpt.length))
+    }
+    val hints = contextTerms(supports, vocabulary)
+    if (hints.size < 2) return direct
+    val remainingIds = allowedIds - direct.map { it.id }.toSet()
+    if (remainingIds.isEmpty()) return direct
+    val indirect = rankedResearchSources(hints, hints, emptyList(), remainingIds, checkCancelled, feedback = true)
+    return direct + indirect.take(AiResearchSourceLimit - direct.size)
+}
+
+private fun LibraryStore.rankedResearchSources(
+    vocabulary: List<String>, terms: List<String>, concepts: List<List<List<String>>>,
+    allowedIds: Set<String>, checkCancelled: () -> Unit, feedback: Boolean,
+): List<AiCenterSource> {
     val best = PriorityQueue(researchOrder.reversed())
     for (entry in researchCandidates(vocabulary, allowedIds, checkCancelled)) {
         checkCancelled()
-        val title = hitWindow(entry.readerTitle, terms, concepts, checkCancelled).score
-        val catalog = hitWindow((entry.tags + entry.topic + listOfNotNull(entry.topicSection)).joinToString(" "), terms, concepts,
+        val title = if (feedback) 0 else hitWindow(entry.readerTitle, terms, concepts, checkCancelled).score
+        val catalog = if (feedback) 0 else hitWindow((entry.tags + entry.topic + listOfNotNull(entry.topicSection)).joinToString(" "), terms, concepts,
             checkCancelled).score
         var candidate: ResearchCandidate? = null
         for (evidence in entry.researchEvidence()) {
             checkCancelled()
             val body = evidence.body.trim()
             if (body.isBlank()) continue
-            val window = hitWindow(body, terms, concepts, checkCancelled)
+            val window = hitWindow(body, terms, concepts, checkCancelled, feedback)
+            if (feedback && window.exact < 2) continue
             if (title == 0 && catalog == 0 && window.score == 0) continue
             val start = (window.offset - 160).coerceIn(0, (body.length - AiResearchExcerptLimit).coerceAtLeast(0))
             val safeStart = if (start > 0 && body[start].isLowSurrogate()) start - 1 else start
@@ -93,7 +113,7 @@ private fun containsResearchPhrase(words: List<String>, phrase: List<String>): B
 
 private val russianResearchEnding = Regex("(?:иями|ями|ами|ыми|ими|ого|ему|ому|ией|иям|иях|ость|ться|ать|ять|ить|еть|ов|ев|ей|ам|ям|ах|ях|ое|ая|ую|ий|ый|ие|ии|ия|ию|ом|ем|ою|ею|а|я|ы|и|у|ю|е|о)$")
 
-private fun researchTermRoot(term: String): String =
+internal fun researchTermRoot(term: String): String =
     if (term.length >= 6 && term.all { it in 'а'..'я' }) {
         term.replace(russianResearchEnding, "").takeIf { it.length >= 5 }.orEmpty()
     } else ""
@@ -102,7 +122,8 @@ private fun startsWithResearchTerm(word: String, term: String): Boolean =
     if (term.length <= 3) word == term else word.startsWith(term)
 
 private fun hitWindow(value: String, terms: List<String>, concepts: List<List<List<String>>>,
-    checkCancelled: () -> Unit): ResearchWindow {
+    checkCancelled: () -> Unit, feedback: Boolean = false): ResearchWindow {
+    val span = if (feedback) 280 else AiResearchExcerptLimit - 240
     if (value.isBlank()) return ResearchWindow(0, 0, 0)
     val positions = researchWord.findAll(value).map { it.range.first to it.value.lowercase(Locale.ROOT).replace('ё', 'е') }.toList()
     val exactTerms = terms.map { it to researchTermRoot(it) }
@@ -111,7 +132,9 @@ private fun hitWindow(value: String, terms: List<String>, concepts: List<List<Li
         if (index % 256 == 0) checkCancelled()
         val wordRoot = researchTermRoot(word)
         exactTerms.forEachIndexed { i, (term, root) ->
-            if (startsWithResearchTerm(word, term) || root.isNotEmpty() && (word == root || wordRoot == root)) events += offset to i
+            val matches = if (feedback) wordRoot.ifBlank { word } == term
+                else startsWithResearchTerm(word, term) || root.isNotEmpty() && (word == root || wordRoot == root)
+            if (matches) events += offset to i
         }
         concepts.forEachIndexed { i, phrases ->
             if (phrases.any { phrase -> index + phrase.size <= positions.size &&
@@ -128,7 +151,7 @@ private fun hitWindow(value: String, terms: List<String>, concepts: List<List<Li
     events.forEachIndexed { right, (offset, term) ->
         if (right % 256 == 0) checkCancelled()
         if (frequencies[term]++ == 0) { if (term < terms.size) exact++ else related++ }
-        while (offset - events[left].first >= AiResearchExcerptLimit - 240) {
+        while (offset - events[left].first >= span) {
             val removed = events[left++].second
             if (--frequencies[removed] == 0) { if (removed < terms.size) exact-- else related-- }
         }
@@ -147,15 +170,20 @@ private fun LibraryEntry.researchEvidence(): Sequence<ResearchText> = sequence {
     if (videoPost) {
         val targets: List<JSONObject?> = if (videos.isEmpty()) listOf(null) else videos
         for (asset in targets) {
-            val transcript = availableVideoTranscript(asset?.text("id")) ?: continue
-            var offset = 0
-            val marks = transcript.cues.mapNotNull { cue ->
-                val time = cue.startMs
-                val mark = time?.let { offset to AiVideoMark(it, false) }
-                offset += cue.text.length + (time?.let { playbackTime(it).length + 3 } ?: 0) + 1
-                mark
+            val transcript = availableVideoTranscript(asset?.text("id"))
+            if (transcript != null) {
+                var offset = 0
+                val marks = transcript.cues.mapNotNull { cue ->
+                    val time = cue.startMs
+                    val mark = time?.let { offset to AiVideoMark(it, false) }
+                    offset += cue.text.length + (time?.let { playbackTime(it).length + 3 } ?: 0) + 1
+                    mark
+                }
+                yield(ResearchText("Транскрипция", formatCenterTranscript(transcript), asset, marks))
             }
-            yield(ResearchText("Транскрипция", formatCenterTranscript(transcript), asset, marks))
+            if (asset != null) videoKnowledge(asset)?.let {
+                yield(ResearchText(AiIndexedVideoKind, it.body, asset, it.marks))
+            }
         }
     } else {
         yield(ResearchText(if (authoredNote) "Заметка" else "Фрагмент текста", aiCenterMaterialText(this@researchEvidence)))
@@ -164,6 +192,40 @@ private fun LibraryEntry.researchEvidence(): Sequence<ResearchText> = sequence {
     for (page in profile.pages) yield(ResearchText(AiPdfPageKind, page.text, page.asset, documentPage = page.number))
     for (scan in profile.scans) yield(ResearchText(AiResearchScanKind, scan.text, scan.asset))
 }
+
+internal data class GraphExcerpt(val location: String, val text: String)
+
+// Resolve both sides inside this graph's snapshot. Never display the entire private payload.
+internal fun LibraryEntry.graphExcerpt(terms: List<String>): GraphExcerpt? {
+    val roots = terms.map { researchTermRoot(it).ifBlank { it } }.toSet()
+    var best = 0
+    var result: GraphExcerpt? = null
+    for (evidence in researchEvidence().take(48)) {
+        val text = evidence.body.take(1500)
+        val words = researchWord.findAll(text).filter {
+            val word = it.value.lowercase(Locale.ROOT).replace('ё', 'е')
+            researchTermRoot(word).ifBlank { word } in roots
+        }.toList()
+        for (hit in words) {
+            val offset = hit.range.first
+            val count = words.filter { it.range.first in offset..offset + 120 }.map { it.value.lowercase(Locale.ROOT) }.distinct().size
+            if (count <= best) continue
+            best = count
+            val mark = evidence.marks.lastOrNull { it.first <= offset }
+            val location = evidence.documentPage?.let { "Страница $it" } ?: mark?.second?.label ?: evidence.kind
+            val start = maxOf(mark?.first ?: 0, offset - 42)
+            val end = minOf(text.length, offset + 158)
+            val from = if (start > 0 && text[start].isLowSurrogate()) start - 1 else start
+            val to = if (end < text.length && text[end].isLowSurrogate()) end - 1 else end
+            result = GraphExcerpt(location, (if (from > 0) "…" else "") +
+                text.substring(from, to).trim() + if (to < evidence.body.length) "…" else "")
+        }
+    }
+    return result
+}
+
+internal fun LibraryEntry.semanticPassages(): Sequence<String> =
+    researchEvidence().map { it.body }.filter(String::isNotBlank)
 
 internal fun LibraryEntry.hasResearchEvidence(): Boolean = researchEvidence().any { it.body.isNotBlank() }
 

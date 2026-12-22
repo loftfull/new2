@@ -64,12 +64,17 @@ internal fun AiVideoEvidence.hasRecognizedContent(): Boolean =
 internal const val AiVideoAnalysisTextKind = "Распознанная речь и надписи"
 
 internal fun LibraryStore.preparedVideoSource(entry: LibraryEntry, attachment: JSONObject): AiCenterSource? =
-    aiJobs.completedVideoAnalyses(entry, attachment).filter(AiJobRecord::hasPreparedVideoText).let { jobs ->
+    entry.videoKnowledge(attachment)?.let { index ->
+        val source = aiCenterSource(entry, AiIndexedVideoKind, index.body, attachment)
+        source.copy(videoMarks = index.marks.takeWhile { it.first < source.excerpt.length }
+            .take(AiVideoMarkLimit).map { it.second })
+    } ?: aiJobs.completedVideoAnalyses(entry, attachment).filter(AiJobRecord::hasPreparedVideoText).let { jobs ->
         (jobs.firstOrNull { it.result?.videoEvidence?.any { part -> part.transcript != null } == true }
             ?: jobs.firstOrNull())?.preparedVideoSource(entry, attachment)
     }
 
 internal fun LibraryStore.verifiedPreparedVideoExcerpt(entry: LibraryEntry, reference: JSONObject): String? {
+    if (reference.text("kind") == AiIndexedVideoKind) return currentAiReferenceExcerpt(reference, entry)
     val attachment = referencedAiAsset(entry, reference.text("attachmentId"), reference.text("sha256")) ?: return null
     if (attachment.text("id") != reference.text("attachmentId") || attachment.text("sha256") != reference.text("sha256")) return null
     return aiJobs.completedVideoAnalyses(entry, attachment).filter(AiJobRecord::hasPreparedVideoText)

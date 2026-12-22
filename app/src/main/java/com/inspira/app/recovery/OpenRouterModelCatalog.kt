@@ -24,6 +24,8 @@ import org.json.JSONObject
 internal data class OpenRouterModel(
     val id: String, val name: String, val contextLength: Int?, val supportsOutputLimit: Boolean = false,
     val supportsImages: Boolean = false,
+    val maxCompletionTokens: Int? = null,
+    val structuredOutput: Boolean? = null,
 )
 
 internal data class OpenRouterCatalog(val models: List<OpenRouterModel>, val updatedAt: Long) {
@@ -39,7 +41,7 @@ internal fun parseOpenRouterFreeModels(response: JSONObject): List<OpenRouterMod
     val entries = response.optJSONArray("data") ?: error("Каталог моделей недоступен")
     val models = entries.objects().mapNotNull { item ->
         val id = item.optString("id")
-        if (!id.endsWith(":free") || RecoveryAiConfig(RecoveryAiProvider.OpenRouter, id).error != null) return@mapNotNull null
+        if (item.withdrawnModel() || !id.endsWith(":free") || RecoveryAiConfig(RecoveryAiProvider.OpenRouter, id).error != null) return@mapNotNull null
         val price = item.optJSONObject("pricing") ?: return@mapNotNull null
         if (!price.has("prompt") || !price.has("completion") ||
             price.keys().asSequence().any { price.optString(it).toBigDecimalOrNull()?.compareTo(BigDecimal.ZERO) != 0 }) {
@@ -50,8 +52,11 @@ internal fun parseOpenRouterFreeModels(response: JSONObject): List<OpenRouterMod
             return@mapNotNull null
         }
         OpenRouterModel(id, item.optString("name").trim().take(100).ifBlank { id },
-            item.optInt("context_length").takeIf { it > 0 }, item.hasOption("supported_parameters", "max_tokens"),
-            architecture.hasOption("input_modalities", "image"))
+            listOfNotNull(item.positiveLimit("context_length"),
+                item.optJSONObject("top_provider")?.positiveLimit("context_length")).minOrNull(), item.hasOption("supported_parameters", "max_tokens"),
+            architecture.hasOption("input_modalities", "image"),
+            item.optJSONObject("top_provider")?.positiveLimit("max_completion_tokens"),
+            item.optJSONArray("supported_parameters")?.let { item.hasOption("supported_parameters", "structured_outputs") })
     }
     return models.distinctBy(OpenRouterModel::id).sortedBy(OpenRouterModel::id).take(100)
 }
@@ -117,7 +122,8 @@ internal class OpenRouterCatalogCache(context: Context) {
         val snapshot = JSONObject(raw)
         val models = snapshot.getJSONArray("models").objects().map {
             OpenRouterModel(it.getString("id"), it.getString("name"), it.optInt("context").takeIf { size -> size > 0 },
-                it.optBoolean("supportsOutputLimit"), it.optBoolean("supportsImages"))
+                it.optBoolean("supportsOutputLimit"), it.optBoolean("supportsImages"),
+                it.positiveLimit("completionLimit"), it.opt("structuredOutput") as? Boolean)
         }
         OpenRouterCatalog(models, snapshot.getLong("updatedAt")).also { lastParsed = raw to it }
     }.getOrNull()
@@ -126,6 +132,7 @@ internal class OpenRouterCatalogCache(context: Context) {
         val rows = JSONArray(catalog.models.map { model ->
             JSONObject().put("id", model.id).put("name", model.name).put("context", model.contextLength)
                 .put("supportsOutputLimit", model.supportsOutputLimit).put("supportsImages", model.supportsImages)
+                .put("completionLimit", model.maxCompletionTokens).put("structuredOutput", model.structuredOutput)
         })
         val snapshot = JSONObject().put("updatedAt", catalog.updatedAt).put("models", rows)
         check(prefs.edit().putString("catalog", snapshot.toString()).commit()) { "Не удалось сохранить каталог моделей" }

@@ -596,6 +596,7 @@ private fun AiCenterWorkspace(
     val storedVideo = remember(jobs, only, video) {
         if (only != null && video != null) store.aiJobs.completedVideoAnalyses(only, video).firstOrNull()?.result else null
     }
+    val index = remember(only, video) { video?.let { only?.videoKnowledge(it) } }
     val parts = storedVideo?.videoEvidence.orEmpty()
     val storedFrames = parts.mapNotNull(AiVideoEvidence::frames)
     val sampledFrames = workspace.videoScans[videoEvidenceKey]?.let(::listOf) ?: storedFrames
@@ -905,7 +906,9 @@ private fun AiCenterWorkspace(
                 "Текст" -> {
                     val recognizedSpeech = parts.flatMap { it.transcript?.cues.orEmpty() }
                         .takeIf { it.isNotEmpty() }?.let { ParsedTranscript(TranscriptFormat.PLAIN, it) }
-                    val textTranscript = transcript ?: recognizedSpeech
+                    val textTranscript = transcript ?: index?.fragments?.filterNot { it.frame }?.takeIf { it.isNotEmpty() }
+                        ?.let { speech -> ParsedTranscript(TranscriptFormat.PLAIN, speech.map { TranscriptCue(it.time, null, it.text) }) }
+                        ?: recognizedSpeech
                     if (textTranscript == null) Text("Транскрипции пока нет", style = HubType.Body)
                     else {
                         if (transcript == null) Text("Автоматическая расшифровка. Сверьте имена и команды со звуком.",
@@ -918,7 +921,11 @@ private fun AiCenterWorkspace(
                     }
                 }
                 "Главы" -> {
-                    val chapters = transcript?.let(::transcriptChapters)?.map { AiVideoChapter(it.startMs, it.title) }
+                    val chapters = transcript?.let(::transcriptVideoChapters)
+                        ?: index?.fragments?.map { part ->
+                            if (part.frame && part.time != null) VideoMoment(null, listOf(AiVideoChapter(part.time, part.text, true)))
+                            else VideoMoment(TranscriptCue(part.time, null, part.text), emptyList())
+                        }?.topicChapters()
                         ?: parts.flatMap(AiVideoEvidence::chapters)
                     if (chapters.isNotEmpty()) Text("Фрагменты для перехода по видео", style = HubType.Metadata, color = HubPalette.Muted)
                     if (chapters.isEmpty()) Text("Для глав нужна транскрипция с таймкодами или анализ кадров", style = HubType.Body)
@@ -928,17 +935,25 @@ private fun AiCenterWorkspace(
                     if (localVideo == null || duration == null) Text("Для кадров нужен сохранённый видеофайл с известной продолжительностью",
                         style = HubType.Metadata, color = HubPalette.Muted)
                     else OutlinedButton(enabled = !busy && !editedAnswer, onClick = {
-                        perform("Распознаём текст выбранных кадров") {
-                            val window = aiVideoWindow(duration, analysisIndex)
-                            val attachment = checkNotNull(video)
-                            val file = withContext(Dispatchers.IO) { store.usableVideoFile(attachment, verifySha256 = true) }
-                                ?: error("Файл видео недоступен или повреждён")
-                            val scan = scanAiVideoFrames(app, file, window.durationMs, window.startMs, videoLevel)
-                            workspace.videoScans[videoEvidenceKey] = scan
-                            showResult(aiVideoEvidenceResult(only, attachment, AiVideoEvidence(window.durationMs,
-                                null, scan, null, null, startMs = window.startMs, level = videoLevel, framesOnly = true)))
+                        val source = aiCenterSource(only, AiVideoEvidenceKind, "", checkNotNull(video))
+                        val variant = JSONObject().put("framesOnly", true).put("duration", duration)
+                            .put("window", analysisIndex).put("level", videoLevel.name).toString()
+                        val input = AiJobInput(AiCenterTask.Video, AiJobKind.VideoLocal, listOf(source.reference()),
+                            resumeData = variant, recoverLocally = true)
+                        performAi("Распознаём текст выбранных кадров", input) {
+                            val outcome = analyzeFrameWindow(app, store, source, duration, analysisIndex, videoLevel)
+                            outcome.result.videoEvidence.single().frames?.let { workspace.videoScans[videoEvidenceKey] = it }
+                            outcome
                         }
                     }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) { Text("Проверить кадры выбранного участка") }
+                    val cached = index?.fragments.orEmpty().filter { it.frame }
+                    if (cached.isNotEmpty() && sampledFrames.isEmpty()) {
+                        Text("Сохранённые надписи · выборочные кадры", style = HubType.Metadata, color = HubPalette.Muted)
+                        cached.forEach { part ->
+                            part.time?.let { AiVideoTimestamp(it, true, openMark) }
+                            Text(part.text, style = HubType.Body)
+                        }
+                    }
                     if (sampledFrames.size > 1) {
                         var section by rememberSaveable(only.id, video?.text("id"), sampledFrames.size) { mutableIntStateOf(0) }
                         val active = section.coerceIn(sampledFrames.indices)
@@ -952,8 +967,9 @@ private fun AiCenterWorkspace(
                     } else sampledFrames.firstOrNull()?.let { AiVideoFramesSection(it, openMark) }
                 }
             }
+            if (index?.truncated == true) Text("В локальном индексе сохранена часть фрагментов.", style = HubType.Metadata, color = HubPalette.Muted)
             if (videoTab == "Главное") {
-                if (preparedVideo != null) Text("Речь и надписи сохранены для этого видео", style = HubType.Metadata, color = HubPalette.Muted)
+                if (preparedVideo != null) Text("Сохранены фрагменты видеоанализа", style = HubType.Metadata, color = HubPalette.Muted)
                 else if (transcript != null) Text("Транскрипция доступна", style = HubType.Metadata, color = HubPalette.Muted)
                 else if (localVideo == null) Text("Можно добавить транскрипцию или субтитры", style = HubType.Metadata, color = HubPalette.Muted)
             }
@@ -1102,7 +1118,7 @@ private fun AiCenterWorkspace(
                 if (output.sources.any(AiCenterSource::truncated)) "Источник · фрагмент транскрипции"
                 else "Источник · доступная транскрипция", style = HubType.Metadata, color = HubPalette.Muted)
             if (!editResult) {
-                AiResultDocument(answer, Modifier.testTag("ai-center-result"), onLink = { openAiResultLink(app, it) })
+                AiResultView(output, answer, visibleEntries, onOpenSaved, onOpenCitation, onOpenPage, Modifier.testTag("ai-center-result"), onLink = { openAiResultLink(app, it) })
                 val source = output.sources.firstOrNull { it.kind == AiVideoEvidenceKind }
                 if (onOpenVideoMark != null && localVideo != null && source != null && source.videoMarks.isNotEmpty()) {
                     VideoReferenceMarks(source.videoMarks) { mark -> onOpenVideoMark(source.id, source.attachmentId, mark.timeMs) }
@@ -1110,8 +1126,8 @@ private fun AiCenterWorkspace(
             } else OutlinedTextField(answer, { draft.answer = recoveryAiPrefix(it, AiCenterAnswerLimit) },
                 Modifier.fillMaxWidth().testTag("ai-center-result"), enabled = !busy, label = { Text("Текст результата") }, minLines = 5)
             if (editedAnswer) TextButton(onClick = { discardAnswer = true }, enabled = !busy) { Text("Сбросить правки результата") }
-            if (output.task.usesResearchCitations) AiResultCitations(output, answer, visibleEntries, onOpenSaved, onOpenCitation, onOpenPage)
-            else output.sources.forEachIndexed { index, source ->
+            if (editResult && output.task.usesResearchCitations) AiResultCitations(output, answer, visibleEntries, onOpenSaved, onOpenCitation, onOpenPage)
+            else if (!output.task.usesResearchCitations) output.sources.forEachIndexed { index, source ->
                 Text("[${index + 1}] ${source.label}", color = HubPalette.Muted, fontSize = 13.sp)
             }
             @OptIn(ExperimentalLayoutApi::class)

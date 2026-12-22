@@ -18,7 +18,7 @@ internal class MaterialIntelligence(private val entry: LibraryEntry) {
         }
     }
     val pages by lazy { entry.researchPdfPages().toList() }
-    val speech by lazy { entry.boundTopicSpeech() }
+    val speech by lazy { entry.searchableVideoText() }
     val pictures by lazy { galleryAssets(entry, null).filter {
         it.text("mimeType").startsWith("image/") && it.text("role") !in setOf("COVER", "POSTER", "ICON")
     } }

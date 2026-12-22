@@ -340,7 +340,7 @@ private class AiPhotoCredential(
 
     fun use(onReady: (String) -> Unit) {
         if (!available || loading) return
-        val denied = runCatching { settings.rules().verifyCloud(RecoveryAiProvider.OpenAi) }.exceptionOrNull()
+        val denied = runCatching { settings.checkBudget(RecoveryAiProvider.OpenAi) }.exceptionOrNull()
         if (denied != null) {
             error = denied.message
             return

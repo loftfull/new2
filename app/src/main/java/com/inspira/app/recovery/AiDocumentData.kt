@@ -15,7 +15,7 @@ internal data class AiDocumentData(val type: String, val fields: List<AiDocument
 private data class AiDocumentSchema(val name: String, val signature: Regex, val labels: Map<String, String>)
 
 private val documentSchemas = listOf(
-    AiDocumentSchema("Билет", Regex("билет|поезд|вагон|посадка", RegexOption.IGNORE_CASE), linkedMapOf(
+    AiDocumentSchema("Билет", Regex("""(?<![\p{L}\p{N}])(?:билет|поезд|вагон|посадка)(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE), linkedMapOf(
         "Маршрут" to "маршрут|направление", "Откуда" to "откуда|станция отправления", "Куда" to "куда|станция прибытия",
         "Отправление" to "отправление|дата отправления|время отправления", "Прибытие" to "прибытие|дата прибытия|время прибытия",
         "Поезд" to "поезд", "Вагон" to "вагон", "Место" to "место", "В пути" to "в пути|продолжительность",
@@ -31,6 +31,23 @@ private val documentSchemas = listOf(
 )
 private val tableRule = Regex("""^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$""")
 
+private val ticketClock = Regex("""(?:[0-3]?\d[./-][01]?\d[./-]\d{2,4}\s+)?(?:[01]?\d|2[0-3]):[0-5]\d""")
+private val ticketDuration = Regex("""\d{1,3}\s*ч(?:ас(?:а|ов)?)?\.?(?:\s*[0-5]?\d\s*мин\.?)?""", RegexOption.IGNORE_CASE)
+private val itemPrice = Regex("""^(.+?\p{L}.*?)\s+(?:=\s*)?\d{1,8}[.,]\d{2}(?:\s*(?:₽|руб\.?|RUB))?$""", RegexOption.IGNORE_CASE)
+private val receiptService = Regex("""^(?:итог|к оплате|наличн|безнал|оплата|сумма|скидка|сдача|ндс|налог|продавец|кассир|дата|адрес|всего|карта|банк)""", RegexOption.IGNORE_CASE)
+
+private fun splitTicketTime(lines: List<String>, label: String, aliases: String): List<AiDocumentField> {
+    val valuePattern = when (label) {
+        "Отправление", "Прибытие" -> ticketClock
+        "В пути" -> ticketDuration
+        else -> return emptyList()
+    }
+    val heading = Regex("""(?:$aliases)\s*:?""", RegexOption.IGNORE_CASE)
+    return lines.zipWithNext().mapNotNull { (name, value) ->
+        if (heading.matches(name) && valuePattern.matches(value)) AiDocumentField(label, value, "$name\n$value") else null
+    }
+}
+
 internal fun structureAiDocument(source: String): AiDocumentData {
     val lines = source.lineSequence().map(String::trim).filter(String::isNotBlank).take(2_000).toList()
     val schema = documentSchemas.firstOrNull { it.signature.containsMatchIn(source) }
@@ -42,13 +59,20 @@ internal fun structureAiDocument(source: String): AiDocumentData {
     val ticketFields = ticket.map { (label, value) -> AiDocumentField(label, value, "") }
     val fields = schema?.labels.orEmpty().flatMap { (label, aliases) ->
         val pattern = Regex("""^(?:$aliases)\s*(?:[:№=–—]|\s+-\s+|\s{2,})\s*(\S.*)$""", RegexOption.IGNORE_CASE)
-        lines.mapNotNull { line -> pattern.matchEntire(line)?.groupValues?.get(1)?.trim()?.let { value ->
+        val inline = lines.mapNotNull { line -> pattern.matchEntire(line)?.groupValues?.get(1)?.trim()?.let { value ->
             AiDocumentField(label, value, line)
-        } }.distinctBy(AiDocumentField::value).take(4)
+        } }
+        val split = if (schema?.name == "Билет") splitTicketTime(lines, label, aliases) else emptyList()
+        (inline + split).distinctBy(AiDocumentField::value).take(4)
     }
+    val items = if (schema?.name == "Чек") lines.asSequence().filter { line ->
+        line.length <= 180 && !receiptService.containsMatchIn(line) && itemPrice.matches(line) &&
+            fields.none { it.evidence == line }
+    }.take(100).map { AiDocumentField("Позиция", it, it) }.toList() else emptyList()
+
     return AiDocumentData(if (ticket.isNotEmpty()) "Железнодорожный билет"
         else schema?.name ?: if (table != null) "Таблица" else "Документ",
-        ticketFields + fields.filter { field -> ticketFields.none { it.label == field.label } }, table)
+        ((ticketFields + fields).distinctBy { it.label to it.value } + items), table)
 }
 
 internal fun MediaOcrResult.asAiDocumentResult(): String {
@@ -59,6 +83,9 @@ internal fun MediaOcrResult.asAiDocumentResult(): String {
     val structured = buildList {
         if (fields.isNotEmpty()) {
             add("## ${document.type}")
+            val disputed = fields.filterNot { it.label == "Позиция" }.groupBy { it.label }
+                .filterValues { it.size > 1 }.keys
+            if (disputed.isNotEmpty()) add("Сверьте с оригиналом несколько значений поля «" + disputed.joinToString("», «") + "».")
             add(fields.take(24).joinToString("\n") { "- **${it.label}** ${it.value}" })
         }
         if (table != null) add("## Распознанный фрагмент таблицы\n\n$table")

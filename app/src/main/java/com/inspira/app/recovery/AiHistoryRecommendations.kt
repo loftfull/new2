@@ -35,6 +35,8 @@ internal fun historyRecommendation(entries: List<LibraryEntry>, history: List<Ai
         }
     }
     val matches = RelatedMaterials(entries, aliases, hiddenTags)
+    val semantic by lazy { SemanticEvidence(entries.filterNot { it.collectionOnly }) }
+    var resume: LibraryEntry? = null
     for ((id, _) in explored.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key })) {
         val focus = byId.getValue(id)
         val related = matches.forEntry(focus, 12)
@@ -43,9 +45,10 @@ internal fun historyRecommendation(entries: List<LibraryEntry>, history: List<Ai
             val reason = related.commonTag?.let { "Из ваших диалогов · тег «$it»" } ?: "Из ваших диалогов · тема «${focus.topic}»"
             return AiHistoryRecommendation(related.entry, reason)
         }
-        if (id !in dismissed && focus.hasResearchEvidence()) {
-            return AiHistoryRecommendation(focus, "Продолжить работу с материалом из истории")
-        }
+        val similar = semantic.neighbors(id).firstOrNull { it.id !in explored && it.id !in dismissed }
+        if (similar != null) return AiHistoryRecommendation(byId.getValue(similar.id),
+            "По содержанию диалога · " + similar.explanation())
+        if (resume == null && id !in dismissed && focus.hasResearchEvidence()) resume = focus
     }
-    return null
+    return resume?.let { AiHistoryRecommendation(it, "Продолжить работу с материалом из истории") }
 }

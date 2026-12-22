@@ -86,6 +86,7 @@ internal fun displayText(raw: String): String =
     onReturnFullscreenPlayback: ((LibraryEntry, JSONObject, VideoPlayback) -> Unit)? = null,
     onAnalyze: ((String, String?) -> Unit)? = null,
     onContextualAi: ((String, String?, MaterialAiAction?) -> Unit)? = null,
+    onMaterialQuestion: ((String, String?, String) -> Unit)? = null,
     initialMediaAttachment: String? = null,
     onOpenReference: ((String) -> Unit)? = null,
     onOpenReferenceAttachment: ((String, String) -> Unit)? = null,
@@ -723,7 +724,8 @@ internal fun displayText(raw: String): String =
                 if (onContextualAi != null) item(key = "material-ai-${e.id}") {
                     MaterialAiPanel(e, store, aiSlide, onAsk = { action, attachment ->
                         onContextualAi(e.id, attachment, action)
-                    }, onOriginal = { openSource() }, onScan = { id ->
+                    }, onQuestion = onMaterialQuestion?.let { ask -> { question, attachment -> ask(e.id, attachment, question) } },
+                    onTime = onOpenReferenceTime, onOriginal = { openSource() }, onScan = { id ->
                         e.visualAttachments.firstOrNull { it.text("id") == id }?.let { openImage(e, it, scan = true) }
                     }, onSavedScan = { id -> scanResult = MediaTarget(e.id, id) },
                     onPdfPage = onOpenReferencePage?.let { open -> { attachment, page -> open(e.id, attachment, page) } },
@@ -1178,6 +1180,9 @@ internal fun displayText(raw: String): String =
             onCancel = { aiJob?.cancel() }, onApply = { key, prompt, size ->
             runImageAi(entry, asset, "ИИ-редактирование", AiImageEdit.model,
                 generate = {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        RecoveryAiSettings(context).checkBudget(RecoveryAiProvider.OpenAi, reserve = true)
+                    }
                     AiImageEdit.edit(context.cacheDir, file, key, prompt, aiDraft, size) {
                         RecoveryAiSettings(context).rules().verifyCloud(RecoveryAiProvider.OpenAi)
                     }
@@ -1188,6 +1193,9 @@ internal fun displayText(raw: String): String =
         AiEraseSheet(file, operation != null, onDismiss = { eraseImage = null }, draft = aiDraft, onCancel = { aiJob?.cancel() }) { key, prompt, mask ->
             runImageAi(entry, asset, "Удаление объектов с ИИ", AiImageEdit.eraseModel,
                 generate = {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        RecoveryAiSettings(context).checkBudget(RecoveryAiProvider.OpenAi, reserve = true)
+                    }
                     AiImageEdit.erase(context.cacheDir, file, key, prompt, mask, aiDraft) {
                         RecoveryAiSettings(context).rules().verifyCloud(RecoveryAiProvider.OpenAi)
                     }

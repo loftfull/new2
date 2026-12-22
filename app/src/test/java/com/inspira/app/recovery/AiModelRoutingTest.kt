@@ -21,6 +21,14 @@ class AiModelRoutingTest {
     private val cache = OpenRouterCatalog(listOf(second, first), now)
     private val payload = aiConnectionProbe(config)
 
+    @Test fun automaticRankingUsesMeasuredSignalsOnlyAfterEligibility() {
+        fun select(quality: Map<String, Int>, latency: Map<String, Long>) =
+            planAiModelRoute(config, "rev", true, cache, now, payload, benchmarkQuality = quality, observedLatency = latency)
+        assertEquals(second.id, select(mapOf(first.id to 10, second.id to 90), mapOf(first.id to 100)).primary.model)
+        assertEquals(second.id, select(emptyMap(), mapOf(first.id to 6500, second.id to 280)).primary.model)
+        assertEquals(first.id, select(emptyMap(), emptyMap()).primary.model)
+    }
+
     @Test fun automaticAliasCannotBePinnedAndRecognitionRoutesAreDistinct() {
         val settings = RecoveryAiSettings(ApplicationProvider.getApplicationContext<Context>())
         settings.save(config, "", false, pinned = true)
@@ -29,6 +37,26 @@ class AiModelRoutingTest {
         assertNotEquals(route.ocrFingerprint(), route.copy(primary = config.copy(model = second.id)).ocrFingerprint())
         assertNotEquals(route.ocrFingerprint(), route.copy(revision = "second").ocrFingerprint())
         assertNotEquals(route.ocrFingerprint(), route.copy(enforceZeroPrice = true).ocrFingerprint())
+    }
+
+    @Test fun paidQuotaIsSharedPersistentAndCannotBeResetBySwitchingConnectionOrRollingBackClock() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val paid = RecoveryAiConfig(RecoveryAiProvider.OpenAi)
+        val day = java.time.LocalDate.of(2026, 5, 1)
+        settings.save(paid, "", false)
+        assertTrue(settings.routeBlocker(paid, false, false).orEmpty().contains("лимита"))
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(paid, aiConnectionProbe(paid)) }
+        settings.save(paid, "", false, executionRules = AiExecutionRules(paidDaily = 1, paidMonthly = 2))
+        repeat(2) { settings.checkBudget(paid.provider, today = day) }
+        settings.checkBudget(paid.provider, true, day)
+        val again = RecoveryAiSettings(app)
+        assertThrows(RecoveryAiServiceException::class.java) { again.checkBudget(RecoveryAiProvider.DeepSeek, true, day) }
+        assertThrows(RecoveryAiServiceException::class.java) { again.checkBudget(paid.provider, true, day.minusDays(1)) }
+        again.checkBudget(RecoveryAiProvider.DeepSeek, true, day.plusDays(1))
+        assertThrows(RecoveryAiServiceException::class.java) { again.checkBudget(paid.provider, true, day.plusDays(2)) }
+        again.checkBudget(RecoveryAiProvider.OpenRouter, true, day.plusDays(2))
+        again.checkBudget(paid.provider, true, day.plusMonths(1))
     }
 
     @Test fun materialBudgetIsCheckedBeforeConsentAgainstTheActualRecipient() {
@@ -98,7 +126,7 @@ class AiModelRoutingTest {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val settings = RecoveryAiSettings(app)
         val active = RecoveryAiConfig(RecoveryAiProvider.OpenAi)
-        settings.save(active, "", false, executionRules = AiExecutionRules(chooseAcrossConnections = true))
+        settings.save(active, "", false, executionRules = AiExecutionRules(chooseAcrossConnections = true, paidDaily = 1, paidMonthly = 1))
         settings.save(config, "", false, makeActive = false)
         val prefs = app.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE)
         check(prefs.edit().putString("binding_OpenRouter", config.credentialBinding())
@@ -217,7 +245,7 @@ class AiModelRoutingTest {
 
     @Test fun `free reserve honors bounded retry hints for throttled or unavailable model`() = runBlocking {
         val route = planAiModelRoute(config, "rev", true, cache, now, payload)
-        for (status in listOf(429, 503)) {
+        for (status in listOf(429, 500, 502, 503)) {
             val tries = mutableListOf<String>()
             val waits = mutableListOf<Long>()
             val reply = executeAiModelRoute(route, {}, ::aiConnectionProbe, pause = { waits += it }) { target, _ ->
@@ -388,5 +416,52 @@ class AiModelRoutingTest {
         }.exceptionOrNull()
         assertTrue(error is RecoveryAiServiceException)
         assertNull(models.read(provider))
+    }
+
+    @Test fun accountMetadataPersistsAndLimitsAreAppliedBeforeConsent() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "m1", "https://example.org/v1/chat/completions")
+        settings.save(custom, "", false)
+        val parsed = parseAccountModels(JSONObject("""{"data":[
+            {"id":"m1","input_modalities":["text"],"output_modalities":["text"],
+             "context_window":4096,"max_completion_tokens":32,"supports_streaming":false,"supports_structured_outputs":true},
+            {"id":"m2","status":"retired"},{"id":"m3","available":false}]}"""))
+        assertEquals("m1", parsed.single().id)
+        val snapshot = ProviderModelCatalog(app).refresh(custom.provider, true) { _, _, _ -> parsed }
+        assertEquals(snapshot, ProviderModelCatalog(app).read(custom.provider))
+        assertNotNull(settings.routeBlocker(custom, true, false))
+        assertNull(settings.routeBlocker(custom, false, false))
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(custom, null) }
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(custom, aiConnectionProbe(custom)) }
+        val body = aiConnectionProbe(custom).put("max_tokens", 32)
+        settings.prepareRoute(custom, body)
+        body.put("extra", "я".repeat(4_096))
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(custom, body) }
+        Unit
+    }
+
+    @Test fun outputCapacityRevokesBothPrimaryAndReserve() {
+        val approved = planAiModelRoute(config, "rev", true, cache, now, payload)
+        for (id in listOf(first.id, second.id)) {
+            val changed = cache.copy(models = cache.models.map { if (it.id == id) it.copy(maxCompletionTokens = 63) else it })
+            assertFalse(approved.matchesCatalog(changed, now))
+            val replacement = planAiModelRoute(config, "rev", true, changed, now, payload)
+            assertNotEquals(id, replacement.primary.model)
+            assertNull(replacement.reserve)
+        }
+    }
+
+    @Test fun freeRouteRejectsUnexpectedRecipientOrGatewayExtensionBeforeAnyAttempt() = runBlocking {
+        val approved = planAiModelRoute(config, "rev", true, cache, now, payload)
+        val other = RecoveryAiConfig(RecoveryAiProvider.OpenAi)
+        val changes = listOf(approved.copy(primary = other), approved.copy(reserve = other),
+            approved.copy(frozenText = payload.put("plugins", org.json.JSONArray()).toString()))
+        var sent = 0
+        for (route in changes) {
+            val failure = runCatching { executeAiModelRoute(route, {}, ::aiConnectionProbe) { _, _ -> sent++; "OK" } }
+            assertTrue(failure.exceptionOrNull() is RecoveryAiServiceException)
+        }
+        assertEquals(0, sent)
     }
 }

@@ -19,15 +19,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class TopicProposal(val topic: String, val confidence: Int, val evidence: String = "", val section: String? = null)
-internal data class LibrarianAssessment(val proposal: TopicProposal?, val summary: String, val reason: String?)
+internal data class LibrarianAssessment(
+    val proposal: TopicProposal?, val summary: String, val reason: String?,
+    val suggestedTitle: String, val destination: CaptureDestination?, val suggestedTags: List<String>,
+    val relatedIds: List<String>,
+)
 internal data class LibrarianBatchProposal(val id: String, val topic: String, val expectedPayload: String, val section: String? = null)
 internal data class LibrarianBatchReceipt(val appliedPayloads: Map<String, String>)
 internal val LibraryEntry.canApplyLibrarianSuggestion: Boolean get() =
     !collectionOnly && !savedInNotes && topic == "Без темы" && !json.optBoolean("recoveryTopicEdited")
 
 internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = emptySet()): TopicProposal? {
-    if (collectionOnly || topic != "Без темы") return null
-    val scans = activeSearchScans().take(4)
+    if (collectionOnly || savedInNotes || topic != "Без темы") return null
+    val scans = activeSearchScans().take(6) + researchPdfPages().take(6).map { it.text }.toList()
     if (scans.any(::railTicketFields)) {
         val travel = availableTopics.singleOrNull {
             it.equals("Путешествия", ignoreCase = true) || it.equals("Путешествия и отдых", ignoreCase = true)
@@ -35,14 +39,12 @@ internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = empty
         if (travel != null) return TopicProposal(travel, 8)
     }
     if (source == "Instagram") {
-        return InstagramTopicEvidence.match(listOf(description, sharedCaption), scans, availableTopics,
-            boundTopicSpeech())
+        return InstagramTopicEvidence.match(listOf(description, sharedCaption, manualTags.filter(::isImportSemanticTag).joinToString(" ")), scans + librarianFrames(), availableTopics,
+            librarianSpeech())
             ?.let { TopicProposal(it.topic, it.score) }
     }
-    val pages = researchPdfPages().take(4).map { it.text }.toList()
-    val speech = boundTopicSpeech().take(4)
-    val content = (scans + pages + speech).map { it.take(480) }.plus(readerBody).joinToString("\n")
-    val result = organizeLink(url, readerTitle, description, sourceTags = tags,
+    val content = (scans + librarianFrames() + librarianSpeech()).map { it.take(480) }.plus(readerBody).joinToString("\n")
+    val result = organizeLink(url, readerTitle, description, sourceTags = manualTags.filter(::isImportSemanticTag),
         articleText = content, sharedCaption = sharedCaption)
     return result.topic?.takeIf { result.confidence >= 6 }?.let { TopicProposal(it, result.confidence) }
 }
@@ -57,13 +59,26 @@ internal fun updateLibrarianExample(record: org.json.JSONObject, topic: String, 
     }
 }
 
+private fun LibraryEntry.librarianFrames(): List<String> = localVideoLines(true)
+private fun LibraryEntry.librarianSpeech(): List<String> = localVideoLines(false) +
+    content.filter { it.text("mimeType").startsWith("video/") }
+        .mapNotNull { availableVideoTranscript(it.text("id"))?.evidenceExcerpt() }.ifEmpty {
+            listOfNotNull(availableVideoTranscript(null)?.evidenceExcerpt())
+        }
+
+private fun LibraryEntry.localVideoLines(frame: Boolean): List<String> = content.mapNotNull { asset ->
+    if (!asset.text("mimeType").startsWith("video/")) return@mapNotNull null
+    videoKnowledge(asset)?.fragments?.asSequence()?.filter { it.frame == frame }?.map { it.text }
+        ?.distinct()?.joinToString(" ")?.take(4000)?.takeIf(String::isNotBlank)
+}
+
 private val librarianWord = Regex("""[\p{L}][\p{L}\p{M}-]{3,}""")
 private val librarianFiller = setOf("который", "которые", "можно", "материал", "смотреть", "публикация", "ссылка",
     "instagram", "youtube", "telegram", "полезно", "подробнее", "сегодня", "узнайте")
 
 private fun LibraryEntry.librarianContentTerms(): Set<String> {
-    val fields = listOf(title, description, sharedCaption, aiCenterMaterialText(this)) +
-        activeSearchScans().take(3) + researchPdfPages().take(3).map { it.text }.toList() + boundTopicSpeech().take(3)
+    val fields = listOf(title, description, sharedCaption, aiCenterMaterialText(this)) + manualTags.filter(::isImportSemanticTag) +
+        activeSearchScans().take(3) + researchPdfPages().take(3).map { it.text }.toList() + searchableVideoText().take(3)
     return fields.asSequence().flatMap { librarianWord.findAll(it.take(1400)) }
         .map { it.value.lowercase(java.util.Locale.ROOT).replace('ё', 'е') }
         .filterNot(librarianFiller::contains).distinct().take(120).toSet()
@@ -103,20 +118,22 @@ private fun LibraryEntry.learnedLibrarianTopic(examples: List<LibrarianExample>)
 }
 
 internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sections: Map<String, List<String>>,
-    examples: List<LibrarianExample> = emptyList(),
+    examples: List<LibrarianExample> = emptyList(), catalogTags: List<String> = emptyList(),
+    related: RelatedMaterials? = null, collections: List<LibraryCollection> = emptyList(),
 ): LibrarianAssessment {
     val profile = MaterialIntelligence(this)
-    val scans = profile.scans.take(4).map { it.text }
-    val speech = profile.speech.filter(String::isNotBlank)
+    val scans = profile.scans.take(6).map { it.text } + profile.pages.take(6).map { it.text }
+    val speech = librarianSpeech()
     val body = readerBody.ifBlank { description }.ifBlank { sharedCaption }
-    val pages = profile.pages.take(4).joinToString(" ") { it.text }
-    val excerpts = listOf(body to "Текст публикации", scans.joinToString(" ") to "Распознанный текст",
-        pages to "Страницы документа", speech.joinToString(" ") to "Транскрипция")
+    val pages = profile.pages.take(6).joinToString(" ") { it.text }
+    val excerpts = listOf(body to "Текст публикации", profile.scans.take(6).joinToString(" ") { it.text } to "Распознанный текст",
+        pages to "Страницы документа", speech.joinToString(" ") to "Транскрипция",
+        librarianFrames().joinToString(" ") to "Кадры видео", manualTags.filter(::isImportSemanticTag).joinToString(" ") to "Теги")
     val (text, channel) = scans.firstOrNull(::railTicketFields)?.let { it to "Распознанный текст" }
         ?: excerpts.firstOrNull { it.first.isNotBlank() } ?: ("" to "Заголовок")
     val compact = text.replace(Regex("\\s+"), " ").trim().take(180)
     val learned = learnedLibrarianTopic(examples)
-    val inferred = (learned ?: librarianProposal(availableTopics))?.let { proposal ->
+    val inferred = (if (canApplyLibrarianSuggestion) learned ?: librarianProposal(availableTopics) else null)?.let { proposal ->
         availableTopics.singleOrNull { it.equals(proposal.topic, ignoreCase = true) }?.let { proposal.copy(topic = it) }
     }
     val evidence = excerpts.filter { it.first.isNotBlank() }.joinToString(" · ") { it.second }.ifBlank { channel }
@@ -138,7 +155,19 @@ internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sect
         else -> "Нет уверенного совпадения с темами"
     }
     val learnedSection = learned?.section?.takeIf { it in sections[learned.topic].orEmpty() }
-    return LibrarianAssessment(inferred?.copy(evidence = learned?.evidence ?: evidence, section = learnedSection ?: section), compact, reason)
+    val source = (listOf(readerTitle) + excerpts.map { it.first.take(1500) }).joinToString("\n")
+    val normalized = source.lowercase().replace(Regex("""https?://\S+|[@#][\p{L}\p{N}_.-]+"""), " ")
+        .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+    val existing = manualTags.mapTo(hashSetOf(), ::tagKey)
+    val proposedTags = catalogTags.asSequence().filter(::isImportSemanticTag).distinctBy(::tagKey)
+        .filter { tagKey(it) !in existing && (" " + it.lowercase() + " ") in " $normalized " }.take(5).toList()
+    val destination = if (scans.any(::railTicketFields)) CaptureDestination.Notes else
+        suggestCaptureDestination(source, emptyList(), topic = inferred?.topic, collections = collections)?.destination
+    val titleSuggestion = materialAiTitle(title.takeUnless { it == sourceName(url) }.orEmpty(),
+        content.map { it.text("displayName").ifBlank { it.text("fileName") } }, text, format)
+    val proposal = inferred?.copy(evidence = learned?.evidence ?: evidence, section = learnedSection ?: section)
+    val links = related?.forEntry(this).orEmpty().map { it.entry.id }
+    return LibrarianAssessment(proposal, compact, reason, titleSuggestion, destination, proposedTags, links)
 }
 
 @Composable
@@ -157,14 +186,22 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
     val unclassified = remember(entries) { entries.filter(LibraryEntry::canApplyLibrarianSuggestion) }
     val page = remember(unclassified, limit) { unclassified.take(limit) }
     val profileEntries by store.entries.collectAsState()
-    val suggestions by produceState<Map<String, LibrarianAssessment>?>(null, page, profileEntries) {
+    val aliases by store.tagAliases.collectAsState()
+    val hiddenTags by store.hiddenLegacyTagKeys.collectAsState()
+    val collections by store.collections.collectAsState()
+    val suggestions by produceState<Map<String, LibrarianAssessment>?>(null, page, profileEntries, aliases, hiddenTags, collections) {
         value = null
         value = withContext(Dispatchers.Default) {
             val topics = store.instagramTopics()
             val sections = profileEntries.asSequence().filter { it.topicSection != null }
                 .groupBy(LibraryEntry::topic).mapValues { (_, materials) -> materials.mapNotNull(LibraryEntry::topicSection).distinct() }
             val examples = librarianExamples(profileEntries, topics)
-            page.associate { entry -> ensureActive(); entry.id to entry.librarianAssessment(topics, sections, examples) }
+            val tags = aliases.display(profileEntries.flatMap { it.manualTags }.filterNot { tagKey(it) in hiddenTags }.distinctBy(::tagKey))
+            val related = RelatedMaterials(profileEntries, aliases, hiddenTags)
+            page.associate { entry ->
+                ensureActive()
+                entry.id to entry.librarianAssessment(topics, sections, examples, tags, related, collections)
+            }
         }
     }
     val group = remember(page, suggestions) {
@@ -316,6 +353,12 @@ private fun LibrarianMaterialCard(
                     Text(assessment.summary, style = HubType.Body, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Text(source, style = HubType.Metadata, color = HubPalette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (assessment != null) {
+                    val hints = listOfNotNull(assessment.destination?.label,
+                        assessment.suggestedTags.takeIf { it.isNotEmpty() }?.joinToString(" ") { "#$it" })
+                    if (hints.isNotEmpty()) Text("Предложение · " + hints.joinToString(" · "), style = HubType.Metadata,
+                        color = HubPalette.Ink)
+                }
                 val proposal = assessment?.proposal
                 if (proposal != null) {
                     Text(listOfNotNull(proposal.topic, proposal.section).joinToString(" / "), style = HubType.Metadata,

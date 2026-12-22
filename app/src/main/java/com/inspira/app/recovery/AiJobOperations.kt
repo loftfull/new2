@@ -201,6 +201,10 @@ internal suspend fun runLocalRetry(app: Context, store: LibraryStore, job: AiJob
         AiJobKind.VideoLocal -> {
             val parameters = JSONObject(input.resumeData)
             val level = AiVideoLevel.valueOf(parameters.getString("level"))
+            if (parameters.optBoolean("framesOnly")) {
+                return analyzeFrameWindow(app, store, aiSourceFromReference(input.references.single()),
+                    parameters.getLong("duration"), parameters.getLong("window"), level)
+            }
             val language = LocalSpeechLanguage.valueOf(parameters.getString("language"))
             val duration = parameters.getLong("duration")
             val window = parameters.getLong("window")
@@ -218,10 +222,21 @@ internal suspend fun runLocalRetry(app: Context, store: LibraryStore, job: AiJob
     }
 }
 
+internal suspend fun analyzeFrameWindow(app: Context, store: LibraryStore, source: AiCenterSource,
+    duration: Long, index: Long, level: AiVideoLevel): AiJobOutcome {
+    val (entry, asset, file) = currentAiJobVideo(store, source)
+    val window = aiVideoWindow(duration, index)
+    val scan = scanAiVideoFrames(app, file, window.durationMs, window.startMs, level)
+    return aiJobVideoOutcome(entry, asset, AiVideoEvidence(window.durationMs, null, scan, null, null,
+        startMs = window.startMs, level = level, framesOnly = true))
+}
+
 internal suspend fun currentAiJobVideo(store: LibraryStore, source: AiCenterSource): Triple<LibraryEntry, JSONObject, java.io.File> =
     withContext(Dispatchers.IO) {
         val entry = store.find(source.id) ?: error("Материал недоступен")
-        val asset = referencedAiAsset(entry, source.attachmentId, source.sha256) ?: error("Видео изменилось")
+        val asset = referencedAiAsset(entry, source.attachmentId, source.sha256)?.takeIf {
+            source.sha256.isNotBlank() && it.text("id") == source.attachmentId && it.text("sha256") == source.sha256
+        } ?: error("Видео изменилось")
         val file = store.usableVideoFile(asset, verifySha256 = true) ?: error("Файл видео недоступен или повреждён")
         Triple(entry, asset, file)
     }

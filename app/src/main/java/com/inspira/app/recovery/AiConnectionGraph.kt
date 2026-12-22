@@ -9,12 +9,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
-internal enum class AiGraphFilter(val label: String) { All("Все связи"), References("Исходники"), Catalog("Темы и теги") }
+internal enum class AiGraphFilter(val label: String) { All("Все связи"), References("Исходники"), Catalog("Темы и теги"), Semantic("По содержанию") }
 
-internal data class AiGraphEdge(val entry: LibraryEntry, val reasons: List<String>)
+internal data class GraphComparison(val source: LibraryEntry, val left: GraphExcerpt, val right: GraphExcerpt)
+internal data class AiGraphEdge(val entry: LibraryEntry, val reasons: List<String>, val comparison: GraphComparison? = null)
 
 internal class AiConnectionGraph(entries: List<LibraryEntry>, aliases: TagAliases, hidden: Set<String>) {
     private val byId = entries.associateBy(LibraryEntry::id)
+    private val semantic by lazy { SemanticEvidence(byId.values) }
     private val related = RelatedMaterials(entries, aliases, hidden)
     private val targets = entries.associate { entry -> entry.id to buildMap<String, MutableSet<String>> {
         entry.noteMaterialIds.forEach { getOrPut(it, ::linkedSetOf).add("Ссылка из заметки") }
@@ -30,21 +32,34 @@ internal class AiConnectionGraph(entries: List<LibraryEntry>, aliases: TagAliase
         .groupBy(Pair<String, String>::first, Pair<String, String>::second)
 
     fun neighbors(source: LibraryEntry, filter: AiGraphFilter = AiGraphFilter.All): List<AiGraphEdge> {
+        if (source.id !in byId) return emptyList()
+        val comparisons = mutableMapOf<String, GraphComparison>()
         val reasons = linkedMapOf<String, MutableSet<String>>()
         fun add(id: String, reason: String) {
             if (id != source.id && id in byId) reasons.getOrPut(id, ::linkedSetOf).add(reason)
         }
-        if (filter != AiGraphFilter.Catalog) {
+        if (filter == AiGraphFilter.All || filter == AiGraphFilter.References) {
             targets[source.id].orEmpty().forEach { (id, links) -> links.forEach { add(id, it) } }
             incoming[source.id].orEmpty().forEach { id -> targets[id]?.get(source.id).orEmpty().forEach { add(id, it) } }
         }
-        if (filter != AiGraphFilter.References) {
+        if (filter == AiGraphFilter.All || filter == AiGraphFilter.Semantic) {
+            semantic.neighbors(source.id).forEach { match ->
+                add(match.id, "Похожее содержание · " + match.explanation())
+                if (filter == AiGraphFilter.Semantic) {
+                    val center = byId.getValue(source.id)
+                    val left = center.graphExcerpt(match.terms)
+                    val right = byId.getValue(match.id).graphExcerpt(match.otherTerms)
+                    if (left != null && right != null) comparisons[match.id] = GraphComparison(center, left, right)
+                }
+            }
+        }
+        if (filter == AiGraphFilter.All || filter == AiGraphFilter.Catalog) {
             related.forEntry(source, 12).forEach { match ->
                 match.commonTag?.let { add(match.entry.id, "Общий тег · $it") }
                 if (source.topic == match.entry.topic && source.topic != "Без темы") add(match.entry.id, "Общая тема · ${source.topic}")
             }
         }
-        return reasons.entries.take(12).map { (id, reason) -> AiGraphEdge(byId.getValue(id), reason.toList()) }
+        return reasons.entries.take(12).map { (id, reason) -> AiGraphEdge(byId.getValue(id), reason.toList(), comparisons[id]) }
     }
 
     fun referencePath(from: String, to: String): List<LibraryEntry> {
@@ -87,6 +102,29 @@ internal fun AiGraphOverview(edges: List<AiGraphEdge>, store: LibraryStore,
                         modifier = Modifier.weight(1f)) { onOpen(entry.id) }
                     HubIcon("link", "Показать связи: ${entry.readerTitle}", { onRecenter(entry.id) },
                         modifier = Modifier.testTag("ai-graph-node-${entry.id}"))
+                }
+                edge.comparison?.let { pair ->
+                    val expanded = androidx.compose.runtime.remember(pair.source.id, entry.id) {
+                        androidx.compose.runtime.mutableStateOf(false)
+                    }
+                    Column(Modifier.fillMaxWidth().padding(start = 18.dp)) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { expanded.value = !expanded.value },
+                            modifier = Modifier.heightIn(min = HubDimensions.TouchTarget),
+                        ) {
+                            androidx.compose.material3.Text(if (expanded.value) "Свернуть сравнение" else "Почему связаны",
+                                color = HubPalette.Accent)
+                        }
+                        androidx.compose.animation.AnimatedVisibility(expanded.value) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(pair.source to pair.left, entry to pair.right).forEach { (item, excerpt) ->
+                                    androidx.compose.material3.Text(item.readerTitle + " · " + excerpt.location,
+                                        style = HubType.Metadata, color = HubPalette.Muted)
+                                    androidx.compose.material3.Text(excerpt.text, style = HubType.Body, color = HubPalette.Ink)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

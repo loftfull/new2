@@ -89,7 +89,32 @@ internal class RecoveryAiSettings(context: Context) {
         zeroCost = prefs.getBoolean("zero_cost", false),
         reserveAllowed = prefs.getBoolean("approved_reserve", true),
         chooseAcrossConnections = prefs.getBoolean("choose_across_connections", false),
+        paidDaily = prefs.getInt("paid_daily", 0),
+        paidMonthly = prefs.getInt("paid_monthly", 0),
     )
+
+    // Count attempts, even on ambiguous network failures. A preflight never spends a slot.
+    fun checkBudget(provider: RecoveryAiProvider, reserve: Boolean = false,
+        today: java.time.LocalDate = java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+    ) = synchronized(aiConnectionLock) {
+        val policy = rules()
+        policy.verifyCloud(provider)
+        if (provider != RecoveryAiProvider.OpenAi && provider != RecoveryAiProvider.DeepSeek) return@synchronized
+        if (!policy.paidEnabled) throw RecoveryAiServiceException("Платные запросы выключены. Укажите оба лимита в настройках AI → Правила.")
+        val date = today.toEpochDay()
+        val last = prefs.getLong("paid_date", date)
+        if (last > date) throw RecoveryAiServiceException("Проверьте дату устройства. Лимит запросов не обновлён.")
+        val dayUsed = if (last == date) prefs.getInt("paid_day_used", 0) else 0
+        val monthUsed = if (java.time.LocalDate.ofEpochDay(last).withDayOfMonth(1) == today.withDayOfMonth(1))
+            prefs.getInt("paid_month_used", 0) else 0
+        if (dayUsed >= policy.paidDaily || monthUsed >= policy.paidMonthly) {
+            throw RecoveryAiServiceException("Лимит запросов исчерпан. Сегодня $dayUsed из ${policy.paidDaily}, за месяц $monthUsed из ${policy.paidMonthly} (UTC).")
+        }
+        if (reserve && !prefs.edit().putLong("paid_date", date).putInt("paid_day_used", dayUsed + 1)
+                .putInt("paid_month_used", monthUsed + 1).commit()) {
+            throw RecoveryAiServiceException("Не удалось записать расход. Запрос остановлен.")
+        }
+    }
 
     fun modelPinned(provider: RecoveryAiProvider): Boolean =
         prefs.getBoolean("pinned_${provider.name}", false) && config(provider).canPinModel
@@ -110,12 +135,26 @@ internal class RecoveryAiSettings(context: Context) {
             .putLong("latency_at_$usedModel", System.currentTimeMillis()).apply()
     }
 
-    private fun verifyAccountModel(target: RecoveryAiConfig) {
+    private fun verifyAccountModel(target: RecoveryAiConfig, image: Boolean = false, payload: String? = null) {
         if (target.provider == RecoveryAiProvider.OpenRouter) return
         val snapshot = accounts.read(target.provider) ?: return
-        if (snapshot.isFresh(System.currentTimeMillis()) && snapshot.models.size < AccountModelLimit &&
-            snapshot.models.none { it.id == target.model }) {
+        if (!snapshot.isFresh(System.currentTimeMillis())) return
+        val model = snapshot.models.firstOrNull { it.id == target.model }
+        if (model == null && snapshot.models.size < AccountModelLimit) {
             throw RecoveryAiServiceException("В каталоге подключения нет модели ${target.model}. Обновите каталог или выберите другую модель.")
+        }
+        if (model == null) return
+        if ((model.input.isNotEmpty() && ("text" !in model.input || image && "image" !in model.input)) ||
+            (model.output.isNotEmpty() && "text" !in model.output)) {
+            throw RecoveryAiServiceException("Модель не поддерживает формат запроса. Выберите другую модель.")
+        }
+        if (payload != null) {
+            val body = JSONObject(payload)
+            val output = body.optInt("max_tokens", body.optInt("max_completion_tokens"))
+            if (model.maxCompletionTokens?.let { output > it } == true ||
+                model.contextWindow?.let { output.toLong() + payload.toByteArray().size > it } == true) {
+                throw RecoveryAiServiceException("Запрос превышает лимит модели. Сократите текст или выберите другую модель.")
+            }
         }
     }
 
@@ -129,8 +168,9 @@ internal class RecoveryAiSettings(context: Context) {
         val target = if (across) config(RecoveryAiProvider.OpenRouter) else config
         return try {
             policy.verifyCloud(target.provider)
+            checkBudget(target.provider)
             if (target.error != null) return target.error
-            verifyAccountModel(target)
+            verifyAccountModel(target, image)
             if (target.provider != RecoveryAiProvider.Custom && !hasCredential(target)) {
                 return "Добавьте ключ ${target.provider.label} в настройках AI."
             }
@@ -141,7 +181,7 @@ internal class RecoveryAiSettings(context: Context) {
                 if (snapshot?.isFresh(System.currentTimeMillis()) != true) return "Обновите каталог бесплатных моделей в настройках AI."
                 val pinned = modelPinned(target.provider) || !auto
                 val compatible = snapshot.models.any { model ->
-                    model.fits(if (image) AiCenterVisionContext else 1L, image) && (!pinned || target.model == model.id)
+                    model.fits(if (image) AiCenterVisionContext else 1L, image, if (image) AiCenterReplyTokens else 0) && (!pinned || target.model == model.id)
                 }
                 if (!compatible) return "В каталоге нет подходящей бесплатной модели. Проверьте настройки AI."
             }
@@ -184,9 +224,9 @@ internal class RecoveryAiSettings(context: Context) {
         val snapshot = if (useCatalog) catalog.read() else null
         val now = System.currentTimeMillis()
         return planAiModelRoute(config, revision, useCatalog, snapshot, now, textPayload, policy, rules, pinned || !auto,
-            observedLatency = if (rules.mode == AiExecutionMode.Fast) recentOpenRouterLatency(snapshot, now) else emptyMap(),
+            observedLatency = recentOpenRouterLatency(snapshot, now),
             imageContext = imageContext, benchmarkQuality = qualityScores,
-        ).also(::verifyRoute)
+        ).also(::verifyRoute).also { checkBudget(it.primary.provider) }
     }
 
     fun verifyConnection(base: RecoveryAiConfig, revision: String) {
@@ -197,6 +237,7 @@ internal class RecoveryAiSettings(context: Context) {
 
     fun verifyRoute(route: AiModelRoute) {
         verifyConnection(route.base, route.revision)
+        route.verifyRecipients()
         val selected = route.selectedConnection
         if (selected != null && (!rules().chooseAcrossConnections || modelPinned(route.base.provider) ||
                 selected != config(selected.provider) || route.selectedConnectionRevision != catalogRevision(selected.provider) ||
@@ -208,7 +249,7 @@ internal class RecoveryAiSettings(context: Context) {
         val policy = rules().forRequest(route.enforceZeroPrice)
         policy.verifyCloud(route.primary.provider)
         route.reserve?.let { policy.verifyCloud(it.provider) }
-        verifyAccountModel(route.primary)
+        verifyAccountModel(route.primary, route.requiresImage, route.frozenText)
         if (route.policyRevision != null && route.policyRevision != routePolicyRevision()) {
             throw RecoveryAiServiceException("Автовыбор модели изменился. Подтвердите запрос заново.")
         }
@@ -268,6 +309,8 @@ internal class RecoveryAiSettings(context: Context) {
             editor.putString("execution_mode", it.mode.name).putBoolean("cloud_processing", it.cloudAllowed)
                 .putBoolean("zero_cost", it.zeroCost).putBoolean("approved_reserve", it.reserveAllowed)
                 .putBoolean("choose_across_connections", it.chooseAcrossConnections)
+                .putInt("paid_daily", it.paidDaily)
+                .putInt("paid_monthly", it.paidMonthly)
         }
         if (!config.canPinModel) editor.putBoolean("pinned_${provider.name}", false)
         else pinned?.let { editor.putBoolean("pinned_${provider.name}", it) }

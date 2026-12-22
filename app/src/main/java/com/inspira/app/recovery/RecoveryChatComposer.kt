@@ -101,7 +101,7 @@ internal fun RecoveryAiChat(
     val config = session.config
     val needsSetup = config.error != null || (!session.acrossConnectionsEnabled && config.provider != RecoveryAiProvider.Custom && !session.hasCredential)
     val busy = session.pending != null
-    val routeBlocker = session.routeBlocker(session.attachment is RecoveryChatAttachment.Photo, requireZeroPrice = materialContext)
+    val routeBlocker = session.routeBlocker(session.attachment is RecoveryChatAttachment.Photo, requireZeroPrice = materialContext && !session.executionRules.paidEnabled)
     val draft = session.draft
     val turns = session.turns
     val entriesWithText = remember(entries) { entries.filter { it.hasResearchEvidence() } }
@@ -169,7 +169,7 @@ internal fun RecoveryAiChat(
         val prepare: (RecoveryChatAttachment?, List<AiCenterSource>, Boolean) -> Unit = { source, refs, researched ->
             try {
                 consent = session.prepareRequest(config, question, source, retainAttachment = materialContext,
-                    references = refs, indexedSources = researched, action = chosenAction, requireZeroPrice = materialContext)
+                    references = refs, indexedSources = researched, action = chosenAction, requireZeroPrice = materialContext && !session.executionRules.paidEnabled)
             } catch (problem: RecoveryAiServiceException) {
                 feedback = problem.message
             }
@@ -480,7 +480,7 @@ internal fun RecoveryAiChat(
             confirmButton = { TextButton(onClick = {
                 missingSources = null
                 try { consent = session.prepareRequest(config, question, null, action = action, includeHistory = false,
-                    requireZeroPrice = materialContext) }
+                    requireZeroPrice = materialContext && !session.executionRules.paidEnabled) }
                 catch (problem: RecoveryAiServiceException) { feedback = problem.message }
             }) { Text("Задать общий вопрос") } },
             dismissButton = { TextButton(onClick = { missingSources = null }) { Text("Вернуться к вопросу") } })

@@ -104,7 +104,25 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
     private var loaded = false
 
     suspend fun refresh() = withContext(Dispatchers.IO) {
-        synchronized(library) { loadOrRecover(); publish() }
+        synchronized(library) {
+            loadOrRecover()
+            publish()
+            val db = library.writableDatabase
+            val changed = mutableSetOf<String>()
+            db.beginTransaction()
+            try {
+                if (db.compileStatement("INSERT OR IGNORE INTO local_index_versions VALUES('journal-video-1')").executeInsert() != -1L) {
+                    for (job in records.value) {
+                        val result = job.result ?: continue
+                        if (job.input.kind == AiJobKind.VideoLocal && result.videoEvidence.isNotEmpty() &&
+                            job.state in setOf(AiJobState.Done, AiJobState.Partial))
+                            library.commitVideoKnowledge(job.id, job.input, result, backfill = true)?.let(changed::add)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            if (changed.isNotEmpty()) library.refreshMaterials(changed.toList())
+        }
     }
 
     suspend fun restoreLocalJobs(app: Context) {
@@ -211,7 +229,8 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
                             "Файл изображения изменился во время распознавания"
                         }
                     }
-                    if (!transition(id, terminal, result = output.result, executionInfo = output.executionInfo, scan = scan)) {
+                    if (!transition(id, terminal, result = output.result, executionInfo = output.executionInfo, scan = scan,
+                            video = input.takeIf { it.kind == AiJobKind.VideoLocal && output.result.videoEvidence.isNotEmpty() })) {
                         throw CancellationException("Задача отменена")
                     }
                     output
@@ -300,7 +319,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
     }
 
     private suspend fun transition(id: String, state: AiJobState, result: AiCenterResult? = null,
-        diagnostic: String = "", executionInfo: AiJobExecutionInfo? = null, scan: AiJobInput? = null,
+        diagnostic: String = "", executionInfo: AiJobExecutionInfo? = null, scan: AiJobInput? = null, video: AiJobInput? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         synchronized(library) {
             loadOrRecover()
@@ -323,6 +342,9 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
                 }, "id=? AND state IN ($marks)", arrayOf(id, *states))
                 if (updated == 1 && scan != null) {
                     changedMaterial = library.commitCloudScan(id, scan, checkNotNull(result), executionInfo?.model.orEmpty())
+                }
+                if (updated == 1 && video != null) {
+                    changedMaterial = library.commitVideoKnowledge(id, video, checkNotNull(result))
                 }
                 if (updated == 1 && duration != null) {
                     db.insertOrThrow("ai_job_execution", null, ContentValues().apply {

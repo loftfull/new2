@@ -16,7 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 
 @Composable
-private fun AiVideoTimestamp(timeMs: Long, approximate: Boolean, onOpen: ((Long) -> Unit)?) {
+internal fun AiVideoTimestamp(timeMs: Long, approximate: Boolean, onOpen: ((Long) -> Unit)?) {
     val label = if (approximate) "Около ${playbackTime(timeMs)}" else playbackTime(timeMs)
     if (onOpen == null) Text(label, style = HubType.CardTitle)
     else TextButton(onClick = { onOpen(timeMs) }, modifier = Modifier.testTag("ai-video-timestamp-$timeMs")) {
@@ -38,9 +38,15 @@ internal fun AiVideoTranscriptSection(transcript: ParsedTranscript, onOpen: ((Lo
 
 @Composable
 internal fun AiVideoChapterSection(chapters: List<AiVideoChapter>, onOpen: ((Long) -> Unit)?) {
-    chapters.forEach { chapter ->
+    var limit by remember(chapters) { mutableIntStateOf(20) }
+    Text("Переходы по темам и паузам · фрагменты распознанного текста",
+        style = HubType.Metadata, color = HubPalette.Muted)
+    chapters.take(limit).forEach { chapter ->
         AiVideoTimestamp(chapter.timeMs, chapter.frame, onOpen)
-        Text(chapter.text, style = HubType.Body)
+        SelectionContainer { Text(chapter.text, style = HubType.Body) }
+    }
+    if (limit < chapters.size) TextButton(onClick = { limit += 20 }) {
+        Text("Показать ещё главы")
     }
 }
 
