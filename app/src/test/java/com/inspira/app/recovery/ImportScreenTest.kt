@@ -289,6 +289,25 @@ class ImportScreenTest {
         }
     }
 
+    @Test fun leisureReelIsSuggestedAndSavedOutsideTheMainLibrary() {
+        LibraryStore(context).use { store ->
+            val collection = store.createCollection("Танцевальный ролик")
+            open(store, Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, sample),
+                previewForUrl = { ImportPreview("Instagram", "Reels", description = "Юмор: танцевальный ролик") })
+            compose.waitUntil(12_000) {
+                compose.onAllNodes(hasTestTag("capture-destination-Collections") and isSelected())
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            capture("leisure-reel")
+            compose.onNodeWithText("Сохранить").performClick()
+            compose.waitUntil(12_000) { saved.isNotEmpty() }
+            val id = saved.single()
+            assertEquals(setOf(collection), store.collectionsFor(id))
+            assertTrue(checkNotNull(store.find(id)).captureOutsideLibrary)
+            assertTrue(catalogCaptureEntries(store.entries.value, store.collections.value, emptySet()).none { it.id == id })
+        }
+    }
+
     @Test fun automaticCollectionSavesToTheMatchedCollection() {
         LibraryStore(context).use { store ->
             val collection = store.createCollection("Travel inspiration")
