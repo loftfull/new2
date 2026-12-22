@@ -163,24 +163,29 @@ class InstagramLiveImportDeviceTest {
                     if (result != "PASS") failures += "Playback during import: $result"
                 }
             }
-            val finishedOrExpired = pending.filter { (_, id) ->
-                val entry = store.find(id) ?: return@filter false
+            val completedWork = pending.mapNotNull { case ->
+                val (_, id) = case
+                val entry = store.find(id) ?: return@mapNotNull null
                 // READY is saved before optional OCR finishes. PARTIAL may still be retried.
-                entry.state == "READY" || System.nanoTime() >= deadline ||
-                    entry.state in setOf("PARTIAL", "FAILED", "ERROR", "CANCELLED") && jobs(id, entry.importRevision)
-                        .let { values -> values.isNotEmpty() && values.all { it.state.isFinished } }
-            }
-            if (finishedOrExpired.isEmpty()) {
+                if (entry.state == "READY") return@mapNotNull case to emptyList()
+                val expired = System.nanoTime() >= deadline
+                if (!expired && entry.state !in setOf("PARTIAL", "FAILED", "ERROR", "CANCELLED")) {
+                    return@mapNotNull null
+                }
+                val queue = jobs(id, entry.importRevision)
+                if (expired || queue.isNotEmpty() && queue.all { it.state.isFinished }) case to queue else null
+            }.toMap()
+            if (completedWork.isEmpty()) {
                 Thread.sleep(1500)
                 continue
             }
-            pending.removeAll(finishedOrExpired.toSet())
-            for ((indexed, id) in finishedOrExpired) {
+            pending.removeAll(completedWork.keys)
+            for ((case, queue) in completedWork) {
+                val (indexed, id) = case
                 val row = JSONObject().put("index", indexed.index + 1).put("url", indexed.value.substringBefore('?'))
                 reports += row
                 try {
                     val entry = requireNotNull(store.find(id))
-                    val queue = if (entry.state == "READY") emptyList() else jobs(id, entry.importRevision)
                     row.put("queue", queue.joinToString { it.state.name }).put("state", entry.state)
                         .put("format", entry.format).put("captionChars", entry.readerBody.length)
                         .put("authorProfile", entry.authorProfileUrl() != null).put("poster", entry.localCover(store) != null)
