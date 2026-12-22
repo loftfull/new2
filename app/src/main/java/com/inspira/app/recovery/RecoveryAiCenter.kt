@@ -247,8 +247,10 @@ internal fun RecoveryAiCenter(
                 }
               }
               TextButton(onClick = { settingsRules = true; settings = true }, modifier = Modifier.weight(.85f)
-                  .heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-execution-mode")) {
-                  Text(session.executionRules.mode.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                  .heightIn(min = HubDimensions.TouchTarget).testTag("ai-dashboard-execution-mode"),
+                  contentPadding = PaddingValues(horizontal = 4.dp)) {
+                  Text(if (session.executionRules.mode == AiExecutionMode.Automatic) "Авто" else session.executionRules.mode.label,
+                      maxLines = 1, overflow = TextOverflow.Ellipsis)
               }
             }
             DashboardQuestion(question, { question = it }, session.pending != null, onAttach = {
