@@ -1,3 +1,9 @@
+# 0.101.29
+
+[Поиск до](0.101.28/search-timeout.png) · [После](0.101.28/recovery-search-destinations.png) · [Экраны AI](0.101.27/screens) · [Разбор отклонений](0.101.27/INDEPENDENT.md). Рендеры Compose получены в Roborazzi.
+
+---
+
 # Визуальное сравнение
 
 [До](visual/before) • [После](visual/after) • [Целевой контракт](VISUAL_REFERENCE_LOCK.md)

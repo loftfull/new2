@@ -1,3 +1,7 @@
+[Текущая проверочная сборка 0.101.29, статус требований и результаты испытаний](0.101.29/REPORT.md)
+
+---
+
 # Knowledge Hub 0.101.26-recovery
 
 [Скачать APK на прежней странице](https://knowledge-hub-recovery-download.vladimir-liviy.chatgpt.site/ai-intelligence-2) · [Черновик PR №22](https://github.com/loftfull/new2/pull/22) · [Только изменения приложения](https://github.com/loftfull/new2/compare/de0496ac84778377e3dfae52511f9023dead028b...63938852e5d18ba684c60f291a03bc506fa9e93a)
