@@ -31,6 +31,13 @@ internal suspend fun readVideoAudio(
         val track = extractor.getTrackFormat(index)
         val mime = checkNotNull(track.getString(MediaFormat.KEY_MIME))
         extractor.selectTrack(index)
+        val offsetUs = if (mime == MediaFormat.MIMETYPE_AUDIO_AAC && track.containsKey(MediaFormat.KEY_ENCODER_DELAY)
+            && track.containsKey(MediaFormat.KEY_SAMPLE_RATE) && track.containsKey("track-id") && extractor.sampleTime == 0L)
+            aacEditOffsetUs(file, track.getInteger("track-id"), track.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                track.getInteger(MediaFormat.KEY_ENCODER_DELAY)) else 0L
+        // Apply the verified edit once, in presentation time. This also prevents
+        // MediaCodec discarding priming samples again after a non-zero seek.
+        if (offsetUs > 0) track.setInteger(MediaFormat.KEY_ENCODER_DELAY, 0)
         // Some Android AAC decoders discard initial output after a seek. Feed preroll
         // into the decoder and clip its output using the original presentation timestamps.
         val seekUs = (startUs - 2_000_000L).coerceAtLeast(0)
@@ -51,7 +58,7 @@ internal suspend fun readVideoAudio(
                         val input = checkNotNull(decoder.getInputBuffer(inputIndex)).apply { clear() }
                         val size = extractor.readSampleData(input, 0)
                         val time = extractor.sampleTime
-                        if (size < 0 || time >= endUs) {
+                        if (size < 0 || time - offsetUs >= endUs) {
                             decoder.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             endOfInput = true
                         } else {
@@ -80,7 +87,7 @@ internal suspend fun readVideoAudio(
                                 val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                                 require(rate in 8_000..192_000) { "Не поддерживается частота аудио" }
                                 val samples = monoPcm(buffer, format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), encoding)
-                                val timeUs = info.presentationTimeUs
+                                val timeUs = info.presentationTimeUs - offsetUs
                                 val start = audioSampleOffset(startUs, timeUs, rate, samples.size)
                                 val end = audioSampleOffset(endUs, timeUs, rate, samples.size)
                                 val keepReading = if (start < end) {
