@@ -1,0 +1,26 @@
+{
+  "response": {
+    "items": [
+      {"id": 9795, "owner_id": -23946501, "text": "Другая запись"},
+      {
+        "id": 9796,
+        "owner_id": -23946501,
+        "from_id": -23946501,
+        "date": 1766400000,
+        "text": "Тестовая запись VK",
+        "attachments": [
+          {"type": "photo", "photo": {
+            "orig_photo": {"url": "https://sun1-1.userapi.com/content.png"},
+            "sizes": [
+              {"type": "z", "width": 900, "height": 680, "url": "https://sun1-1.userapi.com/full.png"},
+              {"type": "q", "width": 320, "height": 200, "url": "https://sun1-1.userapi.com/cropped.png"}
+            ]
+          }},
+          {"type": "video", "video": {"owner_id": -23946501, "id": 20}}
+        ]
+      }
+    ],
+    "groups": [{"id": 23946501, "name": "Тестовая группа"}],
+    "profiles": []
+  }
+}

@@ -477,8 +477,8 @@ internal fun displayText(raw: String): String =
             val sourcePlayback = onlineVideo && video == null && !videoHidden
             val isLoadingMedia = e.state in setOf("QUEUED", "PROCESSING")
             val youtubeSourcePlayback = e.isOfficialYouTubePlayback()
-            val importIssue = remember(e.error, offlineMedia, youtubeSourcePlayback) {
-                importIssuePresentation(e.error.takeUnless { offlineMedia && youtubeSourcePlayback }.orEmpty())
+            val importIssue = remember(e, offlineMedia, youtubeSourcePlayback) {
+                if (offlineMedia && youtubeSourcePlayback) null else e.presentImportIssue()
             }
             val originals by key(e, store) {
                 produceState<ProjectOriginals?>(null) {
@@ -1244,7 +1244,7 @@ internal fun displayText(raw: String): String =
     }
     importDiagnosticId?.let { id ->
         val entry = entries.firstOrNull { it.id == id }
-        val issue = entry?.let { importIssuePresentation(it.error) }
+            val issue = entry?.presentImportIssue()
         if (issue != null) {
             PostActionSheet("Технические сведения", { importDiagnosticId = null }) {
                 Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),

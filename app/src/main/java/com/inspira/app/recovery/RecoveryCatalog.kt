@@ -607,7 +607,7 @@ internal fun LibraryCatalog(
 @Composable
 private fun CatalogProjectRow(entry: LibraryEntry, reason: String, onEdit: (() -> Unit)?,
     onRetry: (() -> Unit)?, onSource: (() -> Unit)?, onAttach: (() -> Unit)?, onOpen: () -> Unit) {
-    val issueStatus = remember(entry.error) { importIssuePresentation(entry.error)?.let { it.catalogStatus ?: it.summary } }
+    val issueStatus = remember(entry) { entry.presentImportIssue()?.let { it.catalogStatus ?: it.summary } }
     Row(Modifier.fillMaxWidth().catalogGlass(9.dp, 1.dp, HubPalette.Surface)
         .clickable(role = Role.Button, onClickLabel = "Открыть материал", onClick = onOpen)
         .testTag("project-material-${entry.id}").padding(8.dp),
@@ -898,7 +898,7 @@ internal fun MaterialTile(
     }
     val instagramPosterOnly = entry.source == "Instagram" && cover?.text("role") == "POSTER" &&
         file != null && entry.content.isEmpty()
-    val issueStatus = remember(entry.error) { importIssuePresentation(entry.error)?.catalogStatus }
+    val issueStatus = remember(entry) { entry.presentImportIssue()?.let { it.catalogStatus ?: it.summary.takeIf { _ -> it.kind == ImportIssueKind.Partial } } }
     val status = when (entry.state) {
         "QUEUED" -> "В очереди"
         "PROCESSING" -> "Обрабатывается"

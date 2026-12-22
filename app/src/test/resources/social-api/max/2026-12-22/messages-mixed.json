@@ -1,0 +1,15 @@
+{
+  "recipient": {"chat_id": -78461781216518, "chat_type": "chat"},
+  "timestamp": 1766400000000,
+  "sender": {"user_id": 7, "first_name": "Тестовый", "last_name": "Автор"},
+  "body": {
+    "mid": "AaJo8FyrBfg",
+    "seq": 1,
+    "text": "Тестовое сообщение MAX",
+    "attachments": [
+      {"type": "image", "payload": {"url": "https://media.max.ru/p.png"}},
+      {"type": "video", "payload": {"token": "Video_47"}},
+      {"type": "audio", "payload": {"url": "https://media.max.ru/a.ogg"}}
+    ]
+  }
+}

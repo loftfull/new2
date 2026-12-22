@@ -145,6 +145,10 @@ internal data class ExtractedPage(
     val durationMs: Long? = null,
     val authorUrl: String = "",
     val sourceNotice: String = "",
+    val socialExpectedAttachments: Int? = null,
+    val socialIssues: Set<SocialSourceIssue> = emptySet(),
+    val socialSourceConfirmed: Boolean = false,
+    val socialFallbackIssues: Set<SocialSourceIssue> = emptySet(),
 )
 internal const val INSTAGRAM_ACCESS_REQUIRED =
     "Instagram ограничил доступ. Откройте исходную ссылку в Instagram или прикрепите доступные файлы."
@@ -509,8 +513,12 @@ internal fun downloadImage(url:String,store:LibraryStore,role:String, instagram:
     require(bounds.outWidth>0 && bounds.outHeight>0 && bounds.outWidth.toLong()*bounds.outHeight<=100_000_000L)
     val temp=File(store.mediaRoot,".download-${UUID.randomUUID()}")
     try {
-        java.io.FileOutputStream(temp).use { it.write(bytes);it.fd.sync() }
-        val file = installVerifiedMediaDownload(temp, store.mediaRoot)
+        val file = try {
+            java.io.FileOutputStream(temp).use { it.write(bytes);it.fd.sync() }
+            installVerifiedMediaDownload(temp, store.mediaRoot)
+        } catch (error: IOException) {
+            throw ImportStorageException(error)
+        }
         val digest = file.name
         return JSONObject().put("id",UUID.randomUUID().toString()).put("fileName","$digest.${when(mediaType){"image/png"->"png";"image/webp"->"webp";"image/gif"->"gif";else->"jpg"}}")
             .put("mimeType",mediaType).put("byteSize",bytes.size).put("sha256",digest).put("role",role).put("originUrl",url).put("width",bounds.outWidth).put("height",bounds.outHeight)
@@ -612,20 +620,24 @@ internal fun mergePublication(target:JSONObject,web:JSONObject,assets:JSONArray)
         target.put("webPublication", combined)
         return false
     }
-    if (original.text("readableText") == web.text("readableText")) {
+    val sameText = original.text("readableText") == web.text("readableText")
+    val social = vkWallPost(web.text("resolvedUrl")) != null || maxMessagePath(web.text("resolvedUrl")) != null
+    if (sameText || social) {
         val existing = original.optJSONArray("readerBlocks")?.objects().orEmpty()
         val incoming = web.optJSONArray("readerBlocks")?.objects().orEmpty()
         if (LibraryEntry(target).source == "Instagram") {
             original.put("readerBlocks", JSONArray(mergeReaderMedia(existing.ifEmpty { incoming }, incoming)))
         } else {
-            original.put("readerBlocks", JSONArray(mergeReaderMedia(incoming.ifEmpty { existing }, existing)))
+            val ordered = if (social && !sameText) existing.filter { it.text("kind") !in setOf("IMAGE", "VIDEO", "EMBED") } +
+                incoming.filter { it.text("kind") in setOf("IMAGE", "VIDEO", "EMBED") } else incoming
+            original.put("readerBlocks", JSONArray(mergeReaderMedia(ordered.ifEmpty { existing }, existing)))
             if (web.text("author").isNotBlank() && !sameReaderText(original.text("author"), web.text("author")) &&
                 web.text("authorUrl").isBlank()) original.remove("authorUrl")
             for (key in listOf("author", "authorUrl", "publishedAt", "articleCoverId", "resolvedUrl")) {
                 if (web.text(key).isNotBlank()) original.put(key, web.text(key))
             }
         }
-        return false
+        if (sameText) return false
     }
     if (LibraryEntry(target).source == "VC" && web.text("articleCoverId").isNotBlank()) {
         original.put("articleCoverId", web.text("articleCoverId"))
@@ -883,7 +895,7 @@ internal fun LibraryEntry.localImportAsset(url: String, store: LibraryStore): JS
         saved.isNotBlank() && mediaIdentity(saved) == mediaIdentity(url) && store.verifiedImportAsset(it)
     }
 
-private fun LibraryStore.verifiedImportAsset(asset: JSONObject): Boolean {
+internal fun LibraryStore.verifiedImportAsset(asset: JSONObject): Boolean {
     val file = when (asset.text("mimeType").substringBefore('/')) {
         "video" -> usableVideoFile(asset)
         "image" -> localFile(asset)
@@ -966,7 +978,10 @@ private fun importYouTubePreview(store: LibraryStore, entry: LibraryEntry, video
     }
 }
 
-internal fun <T> firstDownload(urls: List<String>, fetch: (String) -> T): T {
+internal fun <T> firstDownload(urls: List<String>, fetch: (String) -> T): T =
+    firstDownload(urls, ::retryableImportFailure, fetch)
+
+private fun <T> firstDownload(urls: List<String>, retryable: (Exception) -> Boolean, fetch: (String) -> T): T {
     var failure: Exception? = null
     for (url in urls.filter(String::isNotBlank).distinct()) {
         try {
@@ -974,7 +989,8 @@ internal fun <T> firstDownload(urls: List<String>, fetch: (String) -> T): T {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (failure == null || retryableImportFailure(e)) failure = e
+            if (failure == null || e is ImportStorageException ||
+                (failure !is ImportStorageException && retryable(e))) failure = e
         }
     }
     throw failure ?: IOException("Медиа недоступно")
@@ -1037,8 +1053,15 @@ internal suspend fun applyImportedPage(
     }
     var retryMedia = false
     val transferFailures = linkedSetOf<String>()
+    val socialIssues = extractedPage.socialIssues.toMutableSet()
+    val retryTransfer: (Exception) -> Boolean =
+        if (social) { error -> socialTransferIssue(error).retryable } else ::retryableImportFailure
     fun recordMediaFailure(stage: String, error: Exception) {
-        retryMedia = retryMedia || retryableImportFailure(error)
+        if (social) {
+            val issue = socialTransferIssue(error)
+            socialIssues += issue
+            retryMedia = retryMedia || issue.retryable
+        } else retryMedia = retryMedia || retryableImportFailure(error)
         if (!instagram) return
         val reason = if (error is SourceResponseException) "HTTP ${error.status}" else error.javaClass.simpleName
         transferFailures += "$stage/$reason"
@@ -1089,7 +1112,7 @@ internal suspend fun applyImportedPage(
     val vcArticle = sourceName(resolved) == "VC"
     val canPersist = xPost || hasBody || hasMetadata || hasVideo || hasPhoto || page.pinterestExpectedAssets > 0
     val failures = linkedSetOf<String>()
-    if (page.sourceNotice.isNotBlank()) failures += page.sourceNotice
+    if (!social && page.sourceNotice.isNotBlank()) failures += page.sourceNotice
     if ((entry.web?.optInt("pinterestExpectedAssets") ?: 0) > 0 && page.pinterestExpectedAssets == 0) {
         val verified = store.verifiedOriginals(entry.attachments)
         store.editImport(id, revision) { record ->
@@ -1100,7 +1123,8 @@ internal suspend fun applyImportedPage(
         return false
     }
     if (!instagram && !xPost && page.pinterestExpectedAssets == 0 && !hasBody && !hasVideo && !hasPhoto) {
-        failures += "Текст для чтения офлайн не найден. Ссылка сохранена."
+        if (social) socialIssues += SocialSourceIssue.Empty
+        else failures += "Текст для чтения офлайн не найден. Ссылка сохранена."
     }
     if (!canPersist) {
         val reason = when {
@@ -1186,7 +1210,7 @@ internal suspend fun applyImportedPage(
                 val candidates = listOf(address) + block.optJSONArray("alternateVideoUrls")?.strings().orEmpty()
                 val asset = downloadVideo?.let { fetch ->
                     try {
-                        firstDownload(candidates, fetch)
+                        firstDownload(candidates, retryTransfer, fetch)
                     } catch (failure: Exception) {
                         if (failure is kotlinx.coroutines.CancellationException) throw failure
                         if (!instagram) throw failure
@@ -1243,7 +1267,7 @@ internal suspend fun applyImportedPage(
                 if (url == page.cover) page.coverAlternates else emptyList()
             val candidates = listOf(url) + alternatives
             val asset = try {
-                firstDownload(candidates) { download(it, role) }
+                firstDownload(candidates, retryTransfer) { download(it, role) }
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 if (!instagram || role != "CONTENT") throw failure
@@ -1281,11 +1305,13 @@ internal suspend fun applyImportedPage(
             throw e
         } catch (error: Exception) {
             recordMediaFailure(if (url in imageUrls) "image" else "poster", error)
-            if (!instagram && !xPost && page.pinterestExpectedAssets == 0) failures += "Часть изображений недоступна"
+            if (!instagram && !xPost && !social && page.pinterestExpectedAssets == 0) failures += "Часть изображений недоступна"
         }
     }
     if (!instagram && !downloadVideos()) return false
-    if (!instagram && page.pinterestExpectedAssets == 0 && urls.size > 24) failures += "Загружены первые 24 изображения"
+    if (!instagram && page.pinterestExpectedAssets == 0 && urls.size > 24) {
+        if (social) socialIssues += SocialSourceIssue.FileUnavailable else failures += "Загружены первые 24 изображения"
+    }
     if (!instagram) {
         val cover = byUrl[page.cover] ?: if (vcArticle) images.firstNotNullOfOrNull { byUrl[it.text("imageOriginUrl")] } else null
         cover?.let { web.put("articleCoverId", it.text("id")) }
@@ -1297,11 +1323,12 @@ internal suspend fun applyImportedPage(
     for (block in images) byUrl[block.text("imageOriginUrl")]?.let { block.put("attachmentId", it.text("id")) }
     if (page.pinterestExpectedAssets > 0) web.put("pinterestExpectedAssets", page.pinterestExpectedAssets)
     val originalIds = page.blocks.objects().map { it.text("attachmentId") }.filter(String::isNotBlank)
-    if (!instagram && !xPost && page.blocks.objects().any { it.text("kind") == "EMBED" || (it.text("kind") == "VIDEO" && it.text("attachmentId").isBlank()) }) {
+    if (social && page.blocks.objects().any { it.text("kind") == "EMBED" }) socialIssues += SocialSourceIssue.SourceOnlyVideo
+    if (!instagram && !xPost && !social && page.blocks.objects().any { it.text("kind") == "EMBED" || (it.text("kind") == "VIDEO" && it.text("attachmentId").isBlank()) }) {
         failures += "Видео доступно в источнике."
     }
     val verified = when {
-        instagram || page.pinterestExpectedAssets > 0 ->
+        instagram || social || page.pinterestExpectedAssets > 0 ->
             store.verifiedOriginals((assets.objects() + entry.attachments).distinctBy { it.importKey() })
         xPost && originalIds.size < maxOf(page.xExpectedAssets, entry.web?.optInt("xExpectedAssets") ?: 0) ->
             store.verifiedOriginals(entry.attachments)
@@ -1315,6 +1342,48 @@ internal suspend fun applyImportedPage(
     } else null
     val savedCurrent = store.editImport(id, revision) { record ->
         val saved = LibraryEntry(record)
+        if (social) {
+            val blocks = page.blocks.objects().filter { it.text("kind") in setOf("IMAGE", "VIDEO", "EMBED") }
+            val previous = saved.socialImportDetails()
+            val expected = if (page.socialIssues.isEmpty() && page.socialSourceConfirmed && page.socialExpectedAttachments != null)
+                page.socialExpectedAttachments else maxOf(page.socialExpectedAttachments ?: blocks.size, previous?.expected ?: 0)
+            val validIds = saved.verifiedIds(verified) - saved.attachments.filter(saved::hidesMedia).map { it.text("id") }.toSet()
+            val oldBlocks = saved.web?.optJSONArray("readerBlocks")?.objects().orEmpty().filter { it.text("attachmentId") in validIds }
+            fun mediaKey(block: JSONObject) = block.text("kind") to mediaIdentity(
+                block.text("imageOriginUrl").ifBlank { block.text("embedOriginUrl") })
+            val fetchedIds = assets.objects().filter { it.importKey() in verified && !saved.hidesMedia(it) }
+                .mapTo(hashSetOf()) { it.text("id") }
+            val retained = oldBlocks.associateBy(::mediaKey)
+            for (block in blocks) if (block.text("attachmentId") !in fetchedIds) {
+                val oldId = retained[mediaKey(block)]?.text("attachmentId")
+                if (oldId == null) block.remove("attachmentId") else block.put("attachmentId", oldId)
+            }
+            val verifiedIds = fetchedIds + validIds
+            val currentCounts = blocks.filter { it.text("attachmentId") in verifiedIds }.groupingBy(::mediaKey).eachCount()
+            val retainedCounts = oldBlocks.groupingBy(::mediaKey).eachCount()
+            val count = (currentCounts.keys + retainedCounts.keys).sumOf { key ->
+                maxOf(currentCounts[key] ?: 0, retainedCounts[key] ?: 0)
+            }.coerceAtMost(expected)
+            if (count < expected) socialIssues += page.socialFallbackIssues
+            if (count < expected && socialIssues.isEmpty()) socialIssues += SocialSourceIssue.FileUnavailable
+            // An incomplete API response must not reorder an already saved gallery.
+            if (oldBlocks.isNotEmpty() && (count < expected || blocks.size < oldBlocks.size)) {
+                val remaining = retainedCounts.toMutableMap()
+                val additional = blocks.filter { block ->
+                    val key = mediaKey(block)
+                    val copies = remaining[key] ?: 0
+                    if (copies > 0) remaining[key] = copies - 1
+                    copies == 0
+                }
+                val incoming = page.blocks.objects()
+                web.put("readerBlocks", JSONArray(incoming.filter { it.text("kind") !in setOf("IMAGE", "VIDEO", "EMBED") } +
+                    oldBlocks + additional))
+            }
+            val details = SocialImportDetails(socialIssues, expected, count)
+            record.put("recoverySocialImportDetails", details.encode())
+            if (count < expected || socialIssues.isNotEmpty()) failures += details.summary()
+            retryMedia = retryMedia || socialIssues.any(SocialSourceIssue::retryable)
+        }
         if (xPost) {
             val previous = saved.web
             val previousExpected = previous?.optInt("xExpectedAssets") ?: 0
