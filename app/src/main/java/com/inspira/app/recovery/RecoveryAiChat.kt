@@ -45,18 +45,25 @@ internal class RecoveryAiChatSession(
     private var active: Job? = null
     private var connectionRevision = settings.connectionRevision()
 
-    private data class ScopeConversation(val turns: List<RecoveryAiTurn>, val attachment: RecoveryChatAttachment?)
+    private data class ScopeConversation(
+        val turns: List<RecoveryAiTurn>,
+        val attachment: RecoveryChatAttachment?,
+        val draft: TextFieldValue,
+    )
     private val scopedConversations = linkedMapOf<String, ScopeConversation>()
     private var conversationScope = "library"
 
-    fun selectConversationScope(next: String) {
+    fun isConversationScope(scope: String): Boolean = conversationScope == scope
+
+    fun selectConversationScope(next: String, carryDraft: Boolean = true) {
         if (next == conversationScope || pending != null) return
-        scopedConversations[conversationScope] = ScopeConversation(turns, attachment)
+        scopedConversations[conversationScope] = ScopeConversation(turns, attachment, draft)
         conversationScope = next
         val restored = scopedConversations.remove(next)
         if (scopedConversations.size > 12) scopedConversations.remove(scopedConversations.keys.first())
         turns = restored?.turns.orEmpty()
         attachment = restored?.attachment
+        draft = restored?.draft ?: if (carryDraft) draft else TextFieldValue()
         error = null
         stopped = false
     }
@@ -66,12 +73,13 @@ internal class RecoveryAiChatSession(
     fun lastConnectionCheck(provider: RecoveryAiProvider) = settings.lastCheck(provider)
     fun modelPinned(provider: RecoveryAiProvider) = settings.modelPinned(provider)
 
-    fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?): RecoveryChatRequest {
+    fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?,
+        retainAttachment: Boolean = false): RecoveryChatRequest {
         val history = aiChatHistory(turns)
         val text = if (attached is RecoveryChatAttachment.Photo) null else {
             aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context)
         }
-        return RecoveryChatRequest(settings.prepareRoute(chosen, text), question, attached, history)
+        return RecoveryChatRequest(settings.prepareRoute(chosen, text), question, attached, history, retainAttachment)
     }
 
     fun reloadSettings() {
@@ -129,7 +137,7 @@ internal class RecoveryAiChatSession(
 
     suspend fun refreshOpenRouterCatalog(): OpenRouterCatalog = client.openRouterFreeCatalog()
 
-    fun send(request: RecoveryChatRequest) {
+    fun send(request: RecoveryChatRequest, verifySource: () -> Unit = {}) {
         if (pending != null || request.config != config || config.error != null) return
         val chosen = request.config
         val question = request.question
@@ -143,12 +151,13 @@ internal class RecoveryAiChatSession(
         active = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val answer = withContext(Dispatchers.Default) {
-                    ai.execute(request.route, { target -> aiChatPayload(target, question, request.history, source, photo?.jpeg) })
+                    ai.execute(request.route, { target -> aiChatPayload(target, question, request.history, source, photo?.jpeg) },
+                        verifyOwner = verifySource)
                 }
                 turns = (turns + RecoveryAiTurn(question, answer.text, source?.copy(text = ""), photo?.title,
                     answer.requestedModel.takeIf { request.route.automatic })).takeLast(50)
                 draft = TextFieldValue()
-                attachment = null
+                if (!request.retainAttachment) attachment = null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: RecoveryAiServiceException) {
@@ -170,7 +179,7 @@ internal class RecoveryAiChatSession(
 
 internal data class RecoveryChatRequest(
     val route: AiModelRoute, val question: String, val attachment: RecoveryChatAttachment?,
-    val history: List<RecoveryAiTurn>,
+    val history: List<RecoveryAiTurn>, val retainAttachment: Boolean = false,
 ) {
     val config: RecoveryAiConfig get() = route.base
 }

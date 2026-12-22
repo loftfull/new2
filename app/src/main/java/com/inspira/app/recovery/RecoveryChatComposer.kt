@@ -59,6 +59,10 @@ internal fun RecoveryAiChat(
     entries: List<LibraryEntry> = emptyList(),
     onBack: (() -> Unit)? = null,
     scopeLabel: String? = null,
+    contextualSuggestions: List<MaterialAiAction> = emptyList(),
+    materialContext: Boolean = false,
+    materialSourceKind: String? = null,
+    verifyMaterialSource: () -> Unit = {},
 ) {
     val app = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -133,7 +137,7 @@ internal fun RecoveryAiChat(
         }
         feedback = null
         try {
-            consent = session.prepareRequest(config, session.draft.text.trim(), attached)
+            consent = session.prepareRequest(config, session.draft.text.trim(), attached, retainAttachment = materialContext)
         } catch (problem: RecoveryAiServiceException) {
             feedback = problem.message
         }
@@ -155,7 +159,8 @@ internal fun RecoveryAiChat(
     }
 
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = HubDimensions.PagePadding).testTag("ai-chat")) {
-        HubPageHeader("AI-помощник", back = onBack, backLabel = "К AI-центру",
+        HubPageHeader(if (materialContext) "Спросить AI" else "AI-помощник", back = onBack,
+            backLabel = if (materialContext) "К материалу" else "К AI-центру",
             supporting = when {
                 busy -> "Ожидаем ответ"
                 needsSetup -> "Нужно подключить модель"
@@ -164,13 +169,21 @@ internal fun RecoveryAiChat(
             if (turns.isNotEmpty()) HubIcon("add", "Новый диалог", { clear = true }, enabled = !busy)
             HubIcon("settings", "Настройки AI", { settings = true }, enabled = !busy)
         }
+        if (materialSourceKind != null) Text(materialSourceKind, style = HubType.Metadata, color = HubPalette.Muted,
+            modifier = Modifier.padding(vertical = 4.dp).testTag("ai-chat-material-kind"))
 
         if (turns.isEmpty() && !busy && !session.stopped) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(4.dp, 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Чем помочь с материалами?", style = HubType.Section)
+                contextualSuggestions.forEach { action ->
+                    TextButton(onClick = { changeDraft(TextFieldValue(checkNotNull(action.prompt))) },
+                        modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                        Text(action.label)
+                    }
+                }
                 if (needsSetup) TextButton(onClick = { settings = true }) { Text("Настроить провайдера") }
-                else Text("Можно задать вопрос или выбрать материал через @.", style = HubType.Body, color = HubPalette.Muted)
+                else if (!materialContext) Text("Можно задать вопрос или выбрать материал через @.", style = HubType.Body, color = HubPalette.Muted)
             }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = chatScroll,
@@ -400,14 +413,19 @@ internal fun RecoveryAiChat(
                         }
                         null -> Unit
                     }
+                    if (materialContext && request.config.provider != RecoveryAiProvider.OpenRouter) {
+                        Text("Для отправки из материала выберите OpenRouter Free. Денежный бюджет для этого сценария пока недоступен.",
+                            color = HubPalette.Muted, style = HubType.Metadata)
+                    }
                     if (!request.route.automatic) Text(request.config.provider.tariffFor(request.config.model),
                         style = HubType.Metadata, color = HubPalette.Muted)
                 }
             }, confirmButton = { TextButton(onClick = {
                 consent = null
-                if (request.config == session.config) session.send(request)
+                if (request.config == session.config) session.send(request, verifySource = verifyMaterialSource)
                 else feedback = "Настройки модели изменились. Подтвердите отправку заново."
-            }, modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
+            }, enabled = !materialContext || request.config.provider == RecoveryAiProvider.OpenRouter,
+                modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
             dismissButton = { TextButton(onClick = { consent = null }) { Text("Отмена") } })
     }
 }

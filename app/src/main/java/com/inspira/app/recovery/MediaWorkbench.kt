@@ -89,6 +89,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     animateCatalogCover: Boolean = false,
     viewportHeight: Dp? = null,
     fullWidthVideo: Boolean = false,
+    onSlideSettled: ((String) -> Unit)? = null,
 ) {
     if (assets.isEmpty()) return
     val initialPage = assets.indexOfFirst { it.text("id") == initialAssetId }.coerceAtLeast(0)
@@ -98,6 +99,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     val current = assets[selectedIndex]
     val settledIndex = pager.settledPage.coerceIn(assets.indices)
     val settledAssetId = assets[settledIndex].text("id")
+    LaunchedEffect(settledAssetId) { onSlideSettled?.invoke(settledAssetId) }
     var videoZoom by remember(settledAssetId) { mutableFloatStateOf(1f) }
     var videoPositions by rememberSaveable(entry.id) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     val settledVideoKey = videoPlaybackKey(entry.id, assets[settledIndex])

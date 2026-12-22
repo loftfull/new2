@@ -84,6 +84,7 @@ internal fun displayText(raw: String): String =
     initialFullscreenPlayback: VideoPlayback? = null,
     onReturnFullscreenPlayback: ((LibraryEntry, JSONObject, VideoPlayback) -> Unit)? = null,
     onAnalyze: ((String) -> Unit)? = null,
+    onContextualAi: ((String, String?, MaterialAiAction?) -> Unit)? = null,
     initialMediaAttachment: String? = null,
     onOpenReference: ((String) -> Unit)? = null,
     onOpenReferenceAttachment: ((String, String) -> Unit)? = null,
@@ -599,6 +600,7 @@ internal fun displayText(raw: String): String =
             val hasInlineImage = inlineCoverIndex >= 0
             val singleHeroVideo = !article && !sourcePlayback && heroAssets.singleOrNull()?.text("mimeType")
                 ?.startsWith("video/") == true
+            var aiSlide by rememberSaveable(e.id, requested) { mutableStateOf(requested ?: heroAssets.firstOrNull()?.text("id")) }
             @Composable
             fun Hero() {
                 if (!sourcePlayback && heroAssets.isNotEmpty()) {
@@ -619,7 +621,7 @@ internal fun displayText(raw: String): String =
                         onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
                         onRemove = { confirmMediaRemoval(e, it) }, initialAssetId = requested, onFrameImage = ::frameImage,
                         animateCatalogCover = pager.settledPage == page, viewportHeight = playerViewportHeight,
-                        fullWidthVideo = singleHeroVideo)
+                        fullWidthVideo = singleHeroVideo, onSlideSettled = { aiSlide = it })
                     return
                 }
                 val corners = RoundedCornerShape(12.dp)
@@ -711,6 +713,13 @@ internal fun displayText(raw: String): String =
                 }
                 item { Header() }
                 if (article && file != null && !hasInlineImage) item { Hero() }
+                if (onContextualAi != null) item(key = "material-ai-${e.id}") {
+                    MaterialAiPanel(e, store, aiSlide, onAsk = { action, attachment ->
+                        onContextualAi(e.id, attachment, action)
+                    }, onOriginal = { openSource() }, onScan = { id ->
+                        e.visualAttachments.firstOrNull { it.text("id") == id }?.let { openImage(e, it, scan = true) }
+                    })
+                }
                 if (derived.isNotEmpty()) item(key = "derived-${e.id}") {
                     Text("Кадры и копии · ${derived.size}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,0 +1,169 @@
+package com.inspira.app.recovery
+
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.File
+import java.util.UUID
+
+internal enum class MaterialAudio { Present, Absent, Unknown }
+
+internal enum class MaterialAiAction(val label: String, val icon: String, val priority: Int, val prompt: String? = null) {
+    Speech("Распознать речь", "play", 90),
+    Frames("Проверить кадры", "image", 80),
+    PhotoText("Извлечь текст", "scan", 90),
+    Slides("Распознать слайды", "scan", 95),
+    Summary("Выделить главное", "list", 85, "Выдели главное в приложенном источнике."),
+    Description("Описать изображение", "image", 70, "Опиши содержимое приложенного изображения."),
+    Explain("Объяснить код", "text", 90, "Объясни, что делает код в приложенном фрагменте."),
+    Steps("Извлечь шаги", "list", 70, "Извлеки изложенные в источнике шаги. Отметь, каких данных не хватает."),
+    Translate("Перевести", "text", 60, "Переведи источник на русский. Если текст уже на русском, спроси, на какой язык перевести."),
+    Improve("Улучшить текст", "edit", 80, "Предложи правки к этой заметке, сохрани её смысл и факты."),
+    DocumentText("Извлечь текст документа", "document", 70),
+    Retry("Повторить загрузку", "download", 100),
+    Attach("Прикрепить файл", "attach", 90),
+    Original("Открыть оригинал", "link", 75),
+}
+
+internal data class MaterialAiOption(val action: MaterialAiAction, val unavailable: String? = null)
+
+internal data class MaterialAiCapabilities(
+    val video: Boolean = false,
+    val document: Boolean = false,
+    val note: Boolean = false,
+    val localPhoto: Boolean = false,
+    val localVideo: Boolean = false,
+    val localImageCount: Int = 0,
+    val existingScan: Boolean = false,
+    val transcript: Boolean = false,
+    val audio: MaterialAudio = MaterialAudio.Unknown,
+    val text: Boolean = false,
+    val code: Boolean = false,
+    val link: Boolean = false,
+    val retry: Boolean = false,
+    val attach: Boolean = false,
+)
+
+internal data class MaterialAiContext(
+    val attachmentId: String?,
+    val title: String,
+    val source: RecoveryAiContext?,
+    val sourceKind: String?,
+    val photo: File?,
+    val photoSha256: String?,
+    val mediaRevision: String,
+    val options: List<MaterialAiOption>,
+) {
+    val canAsk get() = source != null || photo != null
+    val suggestions get() = options.filter { it.unavailable == null && it.action.prompt != null }.map { it.action }.take(3)
+}
+
+internal fun contextualMaterialActions(c: MaterialAiCapabilities): List<MaterialAiOption> = buildList {
+    fun action(action: MaterialAiAction, unavailable: String? = null) { add(MaterialAiOption(action, unavailable)) }
+
+    if (c.retry) action(MaterialAiAction.Retry)
+    if (c.attach) action(MaterialAiAction.Attach)
+    if (c.link && !c.localVideo && !c.localPhoto && !c.transcript && !c.text) action(MaterialAiAction.Original)
+    if (c.localVideo && c.audio == MaterialAudio.Present && !c.transcript) action(MaterialAiAction.Speech)
+    if (c.localVideo) action(MaterialAiAction.Frames)
+    if (c.localImageCount > 1 && !c.video) action(MaterialAiAction.Slides)
+    if (c.localPhoto && !c.existingScan) action(MaterialAiAction.PhotoText)
+    if (c.localPhoto) action(MaterialAiAction.Description)
+    if (c.document && !c.text) {
+        action(MaterialAiAction.DocumentText, "Приложите изображение страницы для локального распознавания.")
+    }
+    if (c.text || c.transcript || c.existingScan) {
+        action(MaterialAiAction.Summary)
+        if (c.code) action(MaterialAiAction.Explain)
+        if (c.note) action(MaterialAiAction.Improve)
+        if (c.transcript) action(MaterialAiAction.Steps)
+        action(MaterialAiAction.Translate)
+    }
+}.sortedWith(compareBy<MaterialAiOption> { it.unavailable != null }.thenByDescending { it.action.priority })
+
+internal fun resolveMaterialAiContext(
+    entry: LibraryEntry,
+    store: LibraryStore,
+    preferredAttachmentId: String?,
+    canRetry: Boolean = false,
+    canAttach: Boolean = false,
+    audio: (File) -> MaterialAudio = ::inspectMaterialAudio,
+): MaterialAiContext {
+    val visuals = galleryAssets(entry, null)
+    val videos = entry.visualAttachments.filter { it.text("mimeType").startsWith("video/") }
+    val pictures = visuals.filter {
+        it.text("mimeType").startsWith("image/") && it.text("role") !in setOf("COVER", "POSTER", "ICON")
+    }
+    val selectedVideo = videos.firstOrNull { it.text("id") == preferredAttachmentId }
+    val selectedPicture = entry.visualAttachments.firstOrNull {
+        it.text("id") == preferredAttachmentId && it.text("mimeType").startsWith("image/") &&
+            it.text("role") !in setOf("COVER", "POSTER", "ICON")
+    }
+    val isVideo = selectedVideo != null || selectedPicture == null && (videos.isNotEmpty() || entry.isReel() ||
+        youtubeVideoId(entry.url) != null || isDirectVideoUrl(entry.url) || entry.expectsInstagramVideo())
+    val video = (selectedVideo ?: videos.firstOrNull()).takeIf { isVideo }
+    val image = if (isVideo) null else selectedPicture ?: pictures.firstOrNull()
+    val videoFile = video?.let { store.usableVideoFile(it) }
+    val transcript = if (isVideo) entry.availableVideoTranscript(video?.text("id")) else null
+    val photoFile = image?.let(store::localFile)?.takeIf { it.isFile && it.length() > 0 }
+    val localImages = pictures.count { store.localFile(it)?.length()?.let { bytes -> bytes > 0 } == true }
+    val ocr = image?.let(entry::researchScanText)
+    val body = aiCenterMaterialText(entry)
+    val document = entry.format in setOf("Документ", "Скан") || entry.attachments.any {
+        !entry.hidesMedia(it) && it.text("mimeType") in setOf("application/pdf", "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    }
+    val kind = when {
+        transcript != null -> "Транскрипция видео"
+        !ocr.isNullOrBlank() -> "Распознанный текст изображения"
+        body.isBlank() -> null
+        isVideo && videoFile == null -> "Описание публикации · видео недоступно"
+        isVideo -> "Описание публикации · видеоряд в запрос не входит"
+        entry.authoredNote -> "Текст заметки"
+        document -> "Сохранённый текст · страницы файла не обрабатываются"
+        else -> "Текст материала"
+    }
+    val snippet = transcript?.let(::formatCenterTranscript) ?: ocr ?: body
+    val displayedTitle = entry.title.trim().ifBlank { body.lineSequence().firstOrNull(String::isNotBlank)?.trim().orEmpty() }
+        .ifBlank { if (isVideo) "Видео" else if (image != null) "Изображение" else if (document) "Документ" else "Материал" }
+    val title = recoveryAiPrefix(displayedTitle, 160)
+    val capabilities = MaterialAiCapabilities(video = isVideo, document = document, note = entry.authoredNote,
+        localPhoto = photoFile != null, localVideo = videoFile != null, localImageCount = localImages,
+        existingScan = !ocr.isNullOrBlank(), transcript = transcript != null,
+        audio = videoFile?.let(audio) ?: MaterialAudio.Unknown, text = body.isNotBlank(),
+        code = entry.readerBlocks.any { it.text("kind") == "CODE" }, link = entry.url.isNotBlank(),
+        retry = canRetry, attach = canAttach)
+    return MaterialAiContext((video ?: image)?.text("id"), title,
+        kind?.let { RecoveryAiContext(title, entry.url, recoveryAiPrefix(it + "\n\n" + snippet, AiSourceLimit)) },
+        kind, photoFile, image?.text("sha256"), (video ?: image)?.text("sha256").orEmpty(),
+        contextualMaterialActions(capabilities))
+}
+
+internal fun inspectMaterialAudio(file: File): MaterialAudio {
+    val extractor = MediaExtractor()
+    return try {
+        extractor.setDataSource(file.path)
+        val tracks = (0 until extractor.trackCount).map { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) }
+        when {
+            tracks.any { it?.startsWith("audio/") == true } -> MaterialAudio.Present
+            tracks.any { it?.startsWith("video/") == true } -> MaterialAudio.Absent
+            else -> MaterialAudio.Unknown
+        }
+    } catch (_: Exception) {
+        MaterialAudio.Unknown
+    } finally { extractor.release() }
+}
+
+internal fun materialConversationKey(projectId: String, materialId: String, context: MaterialAiContext): String {
+    val values = listOf(projectId, materialId, context.attachmentId, context.source?.title,
+        context.source?.text, context.source?.sourceUrl, context.mediaRevision)
+    return "material-ai:" + UUID.nameUUIDFromBytes(org.json.JSONArray(values).toString().toByteArray(Charsets.UTF_8))
+}
+
+internal fun verifyMaterialAiSource(store: LibraryStore, entryId: String, attachmentId: String?, token: String, photo: Boolean) {
+    val entry = store.find(entryId) ?: throw RecoveryAiServiceException("Материал больше недоступен.")
+    val current = resolveMaterialAiContext(entry, store, attachmentId, audio = { MaterialAudio.Unknown })
+    if (materialConversationKey(store.projectId, entryId, current) != token ||
+        photo && (current.photo == null || runCatching { hash(current.photo) }.getOrNull() != current.photoSha256)) {
+        throw RecoveryAiServiceException("Источник изменился. Откройте его заново и проверьте данные для отправки.")
+    }
+}

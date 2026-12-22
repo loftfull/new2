@@ -120,6 +120,9 @@ private fun RecoveryLibrary(
     var readerToken by rememberSaveable { mutableStateOf<String?>(null) }
     var initialCollectionAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
+    var aiMaterialAttachment by rememberSaveable { mutableStateOf<String?>(null) }
+    var aiMaterialAction by rememberSaveable { mutableStateOf<MaterialAiAction?>(null) }
+    var contextualAi by rememberSaveable { mutableStateOf(false) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
     var trashReload by remember { mutableIntStateOf(0) }
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -448,10 +451,15 @@ private fun RecoveryLibrary(
             searchOpen = true
         }
     }
-    fun returnFromAi() { aiMaterialId = null }
+    fun returnFromAi() {
+        aiMaterialId = null
+        aiMaterialAttachment = null
+        aiMaterialAction = null
+        contextualAi = false
+    }
     fun openReferencedMaterial(id: String, attachment: String?, timeMs: Long? = null) {
         if (aiMaterialId == id && attachment == null) {
-            aiMaterialId = null
+            returnFromAi()
             return
         }
         val target = materialById[id] ?: return
@@ -471,7 +479,7 @@ private fun RecoveryLibrary(
             readerHistory = ArrayList(readerHistory.takeLast(11) +
                 ReaderReturn(previous, detailIds, readerToken, initialCollectionAttachment, selectedFromCatalog))
         }
-        aiMaterialId = null
+        returnFromAi()
         readerToken = UUID.randomUUID().toString()
         initialCollectionAttachment = attachment
         initialFullscreenPosition = timeMs
@@ -765,7 +773,13 @@ private fun RecoveryLibrary(
             RecoveryDetail(
                 entries, id, store, onBack = ::closeDetail,
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
-                onAnalyze = { id -> aiMaterialId = id },
+                onAnalyze = { id -> returnFromAi(); aiMaterialId = id },
+                onContextualAi = { id, attachment, action ->
+                    aiMaterialAttachment = attachment
+                    aiMaterialAction = action
+                    contextualAi = true
+                    aiMaterialId = id
+                },
                 onOpenReference = ::openReferencedMaterial,
                 onOpenReferenceAttachment = { material, attachment -> openReferencedMaterial(material, attachment) },
                 onOpenReferenceTime = { material, attachment, time -> openReferencedMaterial(material, attachment, time) },
@@ -1115,9 +1129,25 @@ private fun RecoveryLibrary(
                                 }
                             }
                             else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
-                                RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi,
-                                    ::openReferencedMaterial, onOpenVideoMark = ::openReferencedMaterial,
-                                    onOpenCitation = ::openReferencedMaterial)
+                                val material = materialById[aiMaterialId]
+                                val action = aiMaterialAction
+                                val mode = when (action) {
+                                    MaterialAiAction.Frames, MaterialAiAction.Speech -> AiCenterMode.Video
+                                    MaterialAiAction.Slides -> AiCenterMode.Recognition
+                                    else -> null
+                                }
+                                if (material == null) Column {
+                                    HubPageHeader("AI", back = ::returnFromAi)
+                                    HubScreenState("info", "Материал недоступен")
+                                }
+                                else if (contextualAi && mode == null) {
+                                    MaterialAiChat(material, aiMaterialAttachment, action, store, aiChatSession, all, ::returnFromAi)
+                                } else key(aiMaterialAttachment, action) {
+                                    RecoveryAiCenter(all, store, aiChatSession, material, ::returnFromAi,
+                                        ::openReferencedMaterial, initialMode = mode, onOpenVideoMark = ::openReferencedMaterial,
+                                        onOpenCitation = ::openReferencedMaterial, initialMaterialAttachment = aiMaterialAttachment,
+                                        initialMaterialAction = action)
+                                }
                             }
                             else if (selected != null) DetailScreen(selected!!, detailIds, readerKey(selected!!, readerToken),
                                 foreground = true, playbackAllowed = !overlayOpen && !drawerVisible)

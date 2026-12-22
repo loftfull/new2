@@ -22,7 +22,7 @@ internal enum class AiCenterTask(val label: String, val instruction: String) {
 }
 
 internal enum class AiCenterMode(val title: String, val detail: String, val glyph: String, val color: TopicColor, val tasks: List<AiCenterTask>) {
-    Recognition("AI-распознавание", "Текст, объекты, промпты, таблицы и схемы", "scan", TopicColor.Teal,
+    Recognition("Распознавание", "Текст, объекты, промпты, таблицы и схемы", "scan", TopicColor.Teal,
         listOf(AiCenterTask.Text, AiCenterTask.Objects, AiCenterTask.Prompts, AiCenterTask.Table, AiCenterTask.Diagram)),
     Video("AI-аналитик видео", "Главы, важные моменты и тезисы", "play", TopicColor.Violet, listOf(AiCenterTask.Video)),
     Editor("AI-редактор", "Конспекты, инструкции, заметки и переводы", "edit", TopicColor.Blue,

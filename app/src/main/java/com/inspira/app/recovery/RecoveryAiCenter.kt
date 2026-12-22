@@ -92,6 +92,8 @@ internal fun RecoveryAiCenter(
     onImportSettings: (() -> Unit)? = null,
     onOpenVideoMark: ((String, String, Long) -> Unit)? = null,
     onOpenCitation: OpenAiCitation? = null,
+    initialMaterialAttachment: String? = null,
+    initialMaterialAction: MaterialAiAction? = null,
 ) {
     val owner = LocalView.current.findViewTreeViewModelStoreOwner()
     val drafts = remember(owner, session) { owner?.let { ViewModelProvider(it)[AiWorkspaceDrafts::class.java] } ?: session.workspaceDrafts }
@@ -204,7 +206,8 @@ internal fun RecoveryAiCenter(
             val draft = remember(drafts, store.projectId, draftScope, activeMode) { drafts.get(store.projectId, draftScope, activeMode) }
             val workspaceEntries = if (origin != null && activeMode in setOf(AiCenterMode.Research, AiCenterMode.Editor, AiCenterMode.Assistant)) entries else scoped
             AiCenterWorkspace(activeMode, workspaceEntries, store, session, origin, ::closeMode, { settings = true }, onOpenSaved,
-                draft, scopeName, onOpenVideoMark, onOpenCitation, onHistory = { jobHistory = true })
+                draft, scopeName, onOpenVideoMark, onOpenCitation, onHistory = { jobHistory = true },
+                initialAttachment = initialMaterialAttachment, initialAction = initialMaterialAction)
         }
         else -> CenterPage("AI-центр", Modifier.testTag("ai-center"), onBack, { settings = true },
             backLabel = "К материалу", onSearch = onSearch, onHistory = { jobHistory = true }) {
@@ -336,6 +339,8 @@ private fun AiCenterWorkspace(
     onOpenVideoMark: ((String, String, Long) -> Unit)? = null,
     onOpenCitation: OpenAiCitation? = null,
     onHistory: (() -> Unit)? = null,
+    initialAttachment: String? = null,
+    initialAction: MaterialAiAction? = null,
 ) {
     val app = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -360,13 +365,13 @@ private fun AiCenterWorkspace(
     var researchSources by remember { mutableStateOf<List<AiCenterSource>>(emptyList()) }
     var excludedResearchIds by remember { mutableStateOf(setOf<String>()) }
     var researchSelection by remember { mutableStateOf(false) }
-    var photoId by rememberSaveable { mutableStateOf<String?>(null) }
-    var videoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var photoId by rememberSaveable { mutableStateOf(initialAttachment.takeIf { mode == AiCenterMode.Recognition }) }
+    var videoId by rememberSaveable { mutableStateOf(initialAttachment.takeIf { mode == AiCenterMode.Video }) }
     var addTranscript by rememberSaveable { mutableStateOf(false) }
     var transcriptOpen by rememberSaveable { mutableStateOf(false) }
-    var videoTab by rememberSaveable { mutableStateOf("Главное") }
+    var videoTab by rememberSaveable { mutableStateOf(if (initialAction == MaterialAiAction.Frames) "Кадры" else "Главное") }
     var videoLevel by rememberSaveable { mutableStateOf(AiVideoLevel.Standard) }
-    var speechOptions by rememberSaveable { mutableStateOf(false) }
+    var speechOptions by rememberSaveable { mutableStateOf(initialAction == MaterialAiAction.Speech) }
     var combinedVideo by rememberSaveable { mutableStateOf(false) }
     var pendingCamera by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraOwner by rememberSaveable { mutableStateOf<String?>(null) }
@@ -417,6 +422,11 @@ private fun AiCenterWorkspace(
     val transcriptDraft = workspace.transcripts[transcriptKey].orEmpty()
     val transcript = remember(only, video) { only?.availableVideoTranscript(video?.text("id")) }
     val localVideo = remember(video, store) { video?.let { store.usableVideoFile(it) } }
+    val audioTrack by produceState(MaterialAudio.Unknown, localVideo, initialAction) {
+        value = if (initialAction != null && localVideo != null) {
+            withContext(Dispatchers.IO) { inspectMaterialAudio(localVideo) }
+        } else MaterialAudio.Unknown
+    }
     val videoDuration by produceState(video?.optLong("durationMs")?.takeIf { it > 0 }, video, localVideo) {
         value = video?.optLong("durationMs")?.takeIf { it > 0 } ?: withContext(Dispatchers.IO) { localVideo?.let(::readAiVideoDuration) }
     }
@@ -705,14 +715,16 @@ private fun AiCenterWorkspace(
                 TextButton(enabled = !busy, onClick = { addTranscript = true }) { Text("Вставить текст") }
                 TextButton(enabled = !busy, onClick = { importText.launch(arrayOf("*/*")) }) { Text("Открыть файл") }
             }
-            if (localVideo != null) {
+            if (localVideo != null && initialAction != MaterialAiAction.Frames) {
                 Button(enabled = !busy && !editedAnswer && duration != null,
                     onClick = { combinedVideo = true; speechOptions = true },
                     modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-video-combined")) {
                     Text("Анализировать видео")
                 }
-                OutlinedButton(enabled = !busy, onClick = { combinedVideo = false; speechOptions = true },
-                    modifier = Modifier.fillMaxWidth()) { Text("Распознать речь на устройстве") }
+                if (audioTrack != MaterialAudio.Absent) {
+                    OutlinedButton(enabled = !busy, onClick = { combinedVideo = false; speechOptions = true },
+                        modifier = Modifier.fillMaxWidth()) { Text("Распознать речь на устройстве") }
+                }
             }
             if (transcript != null) {
                 TextButton(onClick = { transcriptOpen = !transcriptOpen }) { Text(if (transcriptOpen) "Скрыть транскрипцию" else "Показать транскрипцию") }
@@ -917,7 +929,8 @@ private fun AiCenterWorkspace(
             }
         }
     }
-    if (speechOptions && only != null && video != null && localVideo != null) {
+    if (speechOptions && only != null && video != null && localVideo != null &&
+        (initialAction == null || audioTrack == MaterialAudio.Present)) {
         val language = speechLanguage
         val installed = localSpeechModelInstalled(app, language)
         val skipSpeech = combinedVideo && videoLevel == AiVideoLevel.Quick
