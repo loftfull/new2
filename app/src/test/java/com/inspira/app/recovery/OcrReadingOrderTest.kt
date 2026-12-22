@@ -8,6 +8,16 @@ import org.junit.Test
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35])
 class OcrReadingOrderTest {
+    @Test fun numericCellKeepsPageReadingWhenIndependentEnginesDisagree() {
+        assertEquals("101 (OCR страницы: 107)", resolveNumericOcrCell("107", "101", "101"))
+        assertEquals("107 (Tesseract: 101, ONNX: 107)", resolveNumericOcrCell("107", "101", "107"))
+        assertEquals("107 (Tesseract: 101, ONNX: 109)", resolveNumericOcrCell("107", "101", "109"))
+        assertEquals("101 (OCR страницы: 107)", resolveNumericOcrCell("107", "101", null))
+        assertEquals("0107", resolveNumericOcrCell("0107", "107", "107"))
+        assertEquals("15,50", resolveNumericOcrCell("15,50", "15.50", "15.50"))
+        assertEquals("0101 (OCR страницы: 0107)", resolveNumericOcrCell("0107", "0101", "0101"))
+    }
+
     @Test fun alignedNumericGridPreservesCellsAndRejectsTwoColumnsOfProse() {
         val expected = listOf(listOf("Код", "Сумма"), listOf("А01", "15,50"), listOf("А02", "24,00"))
         fun boxes(rows: List<List<String>>) = rows.flatMapIndexed { row, cells ->

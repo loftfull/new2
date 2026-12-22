@@ -7,6 +7,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import java.nio.FloatBuffer
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -24,10 +26,11 @@ internal object RapidPhotoOcr {
     private const val MAX_WIDTH = 2048
     private const val MODEL_FOLDER = "ocr/rapid"
     private val environment by lazy { OrtEnvironment.getEnvironment() }
+    private val recognition = ReentrantLock()
 
     fun recognize(context: Context, image: Bitmap): String = read(context, image).text
 
-    @Synchronized fun read(context: Context, image: Bitmap, tableOnly: Boolean = false): RapidOcrResult {
+    fun read(context: Context, image: Bitmap, tableOnly: Boolean = false): RapidOcrResult = recognition.withLock {
         OrtSession.SessionOptions().use { options ->
             options.setIntraOpNumThreads(2)
             options.setInterOpNumThreads(1)
@@ -81,6 +84,39 @@ internal object RapidPhotoOcr {
         }
     }
 
+    // The caller already knows the position of each cell. Reuse one recognizer without running detection.
+    fun verifyNumericCells(context: Context, bounds: List<Rect>, crop: (Rect) -> Bitmap): List<String?> {
+        if (bounds.isEmpty() || !recognition.tryLock()) return emptyList()
+        try {
+            return readNumericCrops(context, bounds, crop)
+        } finally {
+            recognition.unlock()
+        }
+    }
+
+    private fun readNumericCrops(context: Context, bounds: List<Rect>, crop: (Rect) -> Bitmap): List<String?> {
+        val alphabet = listOf("") + context.assets.open("$MODEL_FOLDER/english.txt")
+            .bufferedReader().use { it.readLines() } + listOf(" ")
+        OrtSession.SessionOptions().use { options ->
+            options.setIntraOpNumThreads(2)
+            options.setInterOpNumThreads(1)
+            val model = context.assets.open("$MODEL_FOLDER/english.onnx").use { it.readBytes() }
+            environment.createSession(model, options).use { session ->
+                return bounds.map { rect ->
+                    val image = crop(rect)
+                    try {
+                        val width = ceil(HEIGHT * image.width.toFloat() / image.height).toInt().coerceIn(1, MAX_WIDTH)
+                        val paddedWidth = maxOf(320, ((width + 31) / 32) * 32)
+                        val reading = decode(run(session, image, width, HEIGHT, paddedWidth), alphabet)
+                        reading.text.takeIf { reading.minimumConfidence >= .80f && ocrNumericCell.matches(it) }
+                    } finally {
+                        image.recycle()
+                    }
+                }
+            }
+        }
+    }
+
     private data class Prediction(val values: FloatArray, val shape: LongArray)
 
     private fun run(session: OrtSession, bitmap: Bitmap, width: Int, height: Int, paddedWidth: Int): Prediction {
@@ -110,13 +146,14 @@ internal object RapidPhotoOcr {
         }
     }
 
-    private data class LineText(val text: String, val confidence: Float)
+    private data class LineText(val text: String, val confidence: Float, val minimumConfidence: Float)
 
     private fun decode(prediction: Prediction, alphabet: List<String>): LineText {
         val classes = prediction.shape.last().toInt()
         check(classes == alphabet.size) { "Алфавит OCR не совпадает с моделью" }
         var previous = 0
         var score = 0f
+        var minimumConfidence = 1f
         var length = 0
         val text = buildString {
             for (start in prediction.values.indices step classes) {
@@ -126,13 +163,15 @@ internal object RapidPhotoOcr {
                 }
                 if (best != 0 && best != previous) {
                     append(alphabet[best])
-                    score += prediction.values[start + best]
+                    val confidence = prediction.values[start + best]
+                    score += confidence
+                    minimumConfidence = minOf(minimumConfidence, confidence)
                     length++
                 }
                 previous = best
             }
         }
-        return LineText(text.trim(), score / length.coerceAtLeast(1))
+        return LineText(text.trim(), score / length.coerceAtLeast(1), if (length == 0) 0f else minimumConfidence)
     }
 
     private fun detectedLines(values: FloatArray, w: Int, h: Int, sourceWidth: Int, sourceHeight: Int): List<Rect> {

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.speech.RecognizerIntent
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -32,7 +33,11 @@ class AiAndroidInputTest {
         assertNull(contract.parseResult(Activity.RESULT_CANCELED, response))
     }
 
-    @Test fun androidOcrExtractsTableAndPreservesSourceText() {
+    @Test fun androidOcrExtractsTableAndPreservesSourceText() = checkNumericTable(tesseractOnly = true)
+
+    @Test fun androidDocumentOcrChecksDisputedNumbersWithBothEngines() = checkNumericTable(tesseractOnly = false)
+
+    private fun checkNumericTable(tesseractOnly: Boolean) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val bitmap = Bitmap.createBitmap(800, 270, Bitmap.Config.ARGB_8888)
         val photo = File.createTempFile("ai-ocr-table-", ".png", app.cacheDir)
@@ -46,13 +51,28 @@ class AiAndroidInputTest {
                 canvas.drawText(row.second, 520f, 65f + index * 76f, paint)
             }
             photo.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-            val result = scanLocalText(app, photo, mode = OcrMode.Document, tesseractOnly = true)
-            Log.i("AiAndroidInput", "OCR grid ${result.grid} · ${result.text.replace('\n', ' ')}")
+            val result = scanLocalText(app, photo, mode = OcrMode.Document, tesseractOnly = tesseractOnly)
+            Log.i("AiAndroidInput", "OCR grid (Tesseract only: $tesseractOnly) ${result.grid} · ${result.text.replace('\n', ' ')}")
             val grid = checkNotNull(result.grid) { result.text }
             assertEquals(rows.map { listOf(it.first, it.second) }, grid.map { row -> row.map { it.substringBefore(" (OCR страницы:") } })
             assertTrue(result.text.contains("24,00"))
             if (result.text.contains("107")) assertTrue(grid[1][0].contains("OCR страницы: 107"))
         } finally { bitmap.recycle(); photo.delete() }
+    }
+
+    @Test fun androidRapidOcrReadsKnownNumericCellsWithoutPageDetection() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val supportedCells = listOf("101", "0107", "15,50")
+        val readings = RapidPhotoOcr.verifyNumericCells(app, supportedCells.indices.map { Rect(it, 0, it + 1, 1) }) { cell ->
+            Bitmap.createBitmap(190, 78, Bitmap.Config.ARGB_8888).apply {
+                val canvas = Canvas(this)
+                canvas.drawColor(Color.WHITE)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 56f; color = Color.BLACK }
+                canvas.drawText(supportedCells[cell.left], 12f, 60f, paint)
+            }
+        }
+        Log.i("AiAndroidInput", "Independent numeric readings: $readings")
+        assertEquals(supportedCells, readings)
     }
 
     @Test fun androidLibraryRetainsPdfTablesAndManualClassification() {
