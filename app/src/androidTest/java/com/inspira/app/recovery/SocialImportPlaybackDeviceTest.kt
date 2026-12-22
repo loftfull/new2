@@ -18,7 +18,10 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -37,8 +40,9 @@ class SocialImportPlaybackDeviceTest {
     private fun fixture(name: String): JSONObject = instrumentation.context.assets.open(name)
         .bufferedReader().use { JSONObject(it.readText()) }
 
-    private fun offlineSource(url: String, @Suppress("UNUSED_PARAMETER") filter: (String) -> Boolean): Triple<ByteArray, String, String> =
+    private val offlineSource: (String, (String) -> Boolean) -> Triple<ByteArray, String, String> = { url, _ ->
         throw AssertionError("Unexpected public-page fetch in offline fixture: ${url.substringBefore('?')}")
+    }
 
     private fun importAsset(
         store: LibraryStore, bytes: ByteArray, url: String, mime: String, role: String,
@@ -74,9 +78,11 @@ class SocialImportPlaybackDeviceTest {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir(): File = localFiles
         }
+        val store = LibraryStore(fixtureContext, projectId = project)
         try {
-            return LibraryStore(fixtureContext, projectId = project).use(action)
+            return action(store)
         } finally {
+            store.close()
             context.deleteDatabase(libraryDatabaseName(project))
             localFiles.deleteRecursively()
         }
@@ -97,7 +103,7 @@ class SocialImportPlaybackDeviceTest {
                     calls += "VK API"
                     fixture("vk/5.199/wall.getById-expanded.json")
                 },
-                readPublic = ::offlineSource,
+                readPublic = offlineSource,
                 downloadVideo = { throw AssertionError("An external VK player is not a direct local file") },
                 downloadImage = { url, role ->
                     assertEquals("https://sun1-1.userapi.com/content.png", url)
@@ -147,7 +153,7 @@ class SocialImportPlaybackDeviceTest {
                             else -> throw AssertionError("Unexpected API URL: $url")
                         }
                     },
-                    readPublic = ::offlineSource,
+                    readPublic = offlineSource,
                     downloadVideo = { url ->
                         candidates += url
                         if (url == "https://media.max.ru/720.mp4") throw SourceResponseException(404)
