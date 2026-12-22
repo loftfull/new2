@@ -1,0 +1,48 @@
+1
+9
+x86_64
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/block/dm-0 1.4G  903M  482M  66% /data
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+    versionName=0.101.30-recovery
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.VideoKnowledgeDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.VideoKnowledgeDeviceTest:
+INSTRUMENTATION_STATUS: test=measureFullClipCoverage
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.VideoKnowledgeDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=measureFullClipCoverage
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.LocalVideoSpeechDeviceTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.LocalVideoSpeechDeviceTest:
+INSTRUMENTATION_STATUS: test=combinesRecognizedTextAndSpeechFromOneLocalVideo
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.LocalVideoSpeechDeviceTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=combinesRecognizedTextAndSpeechFromOneLocalVideo
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 684.801
+
+OK (2 tests)
+
+
+INSTRUMENTATION_CODE: -1

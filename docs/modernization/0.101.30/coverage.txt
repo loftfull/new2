@@ -1,0 +1,7 @@
+--------- beginning of main
+--------- beginning of system
+12-22 20:39:21.542 11758 11775 I TestRunner: run started: 2 tests
+12-22 20:39:21.640 11758 11775 I TestRunner: started: measureFullClipCoverage(com.inspira.app.recovery.VideoKnowledgeDeviceTest)
+12-22 20:39:30.594 11758 11775 I CombinedVideo: duration=4608 coverage=AiAudioCoverage(durationMs=4544, startMs=0, endMs=4544, segments=1)
+12-22 20:39:30.642 11758 11775 I TestRunner: finished: measureFullClipCoverage(com.inspira.app.recovery.VideoKnowledgeDeviceTest)
+12-22 20:39:30.833 11758 11775 I TestRunner: started: combinesRecognizedTextAndSpeechFromOneLocalVideo(com.inspira.app.recovery.LocalVideoSpeechDeviceTest)

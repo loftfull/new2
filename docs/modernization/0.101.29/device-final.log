@@ -1,0 +1,96 @@
+1
+9
+x86_64
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/block/dm-0 1.4G  990M  395M  72% /data
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+    versionName=0.101.29-recovery
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.VideoKnowledgeDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.VideoKnowledgeDeviceTest:
+INSTRUMENTATION_STATUS: test=measureFullClipCoverage
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.VideoKnowledgeDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=measureFullClipCoverage
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.LocalVideoSpeechDeviceTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.LocalVideoSpeechDeviceTest:
+INSTRUMENTATION_STATUS: test=combinesRecognizedTextAndSpeechFromOneLocalVideo
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.LocalVideoSpeechDeviceTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: Истекло время распознавания речи expected null, but was:<Истекло время распознавания речи>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotNull(Assert.java:756)
+	at org.junit.Assert.assertNull(Assert.java:738)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest$combinesRecognizedTextAndSpeechFromOneLocalVideo$1.invokeSuspend(LocalVideoSpeechDeviceTest.kt:100)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source:1)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source:1)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest.combinesRecognizedTextAndSpeechFromOneLocalVideo(LocalVideoSpeechDeviceTest.kt:80)
+
+INSTRUMENTATION_STATUS: stream=
+Error in combinesRecognizedTextAndSpeechFromOneLocalVideo(com.inspira.app.recovery.LocalVideoSpeechDeviceTest):
+java.lang.AssertionError: Истекло время распознавания речи expected null, but was:<Истекло время распознавания речи>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotNull(Assert.java:756)
+	at org.junit.Assert.assertNull(Assert.java:738)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest$combinesRecognizedTextAndSpeechFromOneLocalVideo$1.invokeSuspend(LocalVideoSpeechDeviceTest.kt:100)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source:1)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source:1)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest.combinesRecognizedTextAndSpeechFromOneLocalVideo(LocalVideoSpeechDeviceTest.kt:80)
+
+INSTRUMENTATION_STATUS: test=combinesRecognizedTextAndSpeechFromOneLocalVideo
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_RESULT: stream=
+
+Time: 607.229
+There was 1 failure:
+1) combinesRecognizedTextAndSpeechFromOneLocalVideo(com.inspira.app.recovery.LocalVideoSpeechDeviceTest)
+java.lang.AssertionError: Истекло время распознавания речи expected null, but was:<Истекло время распознавания речи>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotNull(Assert.java:756)
+	at org.junit.Assert.assertNull(Assert.java:738)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest$combinesRecognizedTextAndSpeechFromOneLocalVideo$1.invokeSuspend(LocalVideoSpeechDeviceTest.kt:100)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source:1)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source:1)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest.combinesRecognizedTextAndSpeechFromOneLocalVideo(LocalVideoSpeechDeviceTest.kt:80)
+
+FAILURES!!!
+Tests run: 2,  Failures: 1
+
+
+INSTRUMENTATION_CODE: -1

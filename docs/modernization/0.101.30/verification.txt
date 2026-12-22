@@ -1,0 +1,1 @@
+PASS local archive Knowledge-Hub-0.101.30.apk button, 129443342 bytes, SHA-256 020e79a32dd4776bb51139646cbbbbfa2d6e88698cff5ae730358a352349cfb4. Eight parts checked against signed APK.

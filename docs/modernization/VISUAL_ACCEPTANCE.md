@@ -1,3 +1,9 @@
+# 0.101.30
+
+[Снимки эмулятора Android 9](0.101.30/android-320) · [Визуальная проверка и замечания](0.101.30/REPORT.md).
+
+---
+
 # 0.101.29
 
 [Поиск до](0.101.28/search-timeout.png) · [После](0.101.28/recovery-search-destinations.png) · [Экраны AI](0.101.27/screens) · [Разбор отклонений](0.101.27/INDEPENDENT.md). Рендеры Compose получены в Roborazzi.

@@ -1,0 +1,4 @@
+--------- beginning of main
+12-22 20:18:45.544 10038 10058 I CombinedVideo: duration=4608 coverage=AiAudioCoverage(durationMs=4544, startMs=0, endMs=4544, segments=1)
+--------- beginning of system
+12-22 20:28:48.016 10038 10058 I CombinedVideo: duration=4608 coverage=AiAudioCoverage(durationMs=3776, startMs=0, endMs=3776, segments=1) frames=Выборочная проверка · извлечено 3 из 3 кадров · с текстом: 1 · повторов: 2 issues=Истекло время распознавания речи null

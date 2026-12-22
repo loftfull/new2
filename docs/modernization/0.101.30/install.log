@@ -1,0 +1,7 @@
+1
+9
+x86_64
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/block/dm-0 1.4G  990M  395M  72% /data
+Performing Streamed Install
+adb: failed to install app/outputs/apk/debug/app-debug.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.inspira.app.recovery signatures do not match previously installed version; ignoring!]
