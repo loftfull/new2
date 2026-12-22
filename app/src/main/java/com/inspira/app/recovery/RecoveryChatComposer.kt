@@ -101,6 +101,7 @@ internal fun RecoveryAiChat(
     val config = session.config
     val needsSetup = config.error != null || (!session.acrossConnectionsEnabled && config.provider != RecoveryAiProvider.Custom && !session.hasCredential)
     val busy = session.pending != null
+    val routeBlocker = session.routeBlocker(session.attachment is RecoveryChatAttachment.Photo)
     val draft = session.draft
     val turns = session.turns
     val entriesWithText = remember(entries) { entries.filter { it.hasResearchEvidence() } }
@@ -289,7 +290,7 @@ internal fun RecoveryAiChat(
             }
         }
 
-        val error = feedback ?: session.error
+        val error = feedback ?: session.error ?: routeBlocker.takeUnless { needsSetup }
         if (reading || error != null) Text(if (reading) "Читаем файл…" else error.orEmpty(),
             Modifier.padding(start = 4.dp, bottom = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
             style = HubType.Metadata, color = if (reading) HubPalette.Muted else HubPalette.Danger)
@@ -419,7 +420,7 @@ internal fun RecoveryAiChat(
                         }
                     }
                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        val enabled = busy || (draft.text.isNotBlank() || action != null) && !reading
+                        val enabled = busy || (draft.text.isNotBlank() || action != null) && !reading && (routeBlocker == null || needsSetup)
                         Surface(onClick = { if (busy) session.cancel() else prepareSend() }, enabled = enabled,
                             shape = CircleShape, color = if (enabled) HubPalette.Accent else HubPalette.Soft,
                             contentColor = if (enabled) HubPalette.Surface else HubPalette.Muted,

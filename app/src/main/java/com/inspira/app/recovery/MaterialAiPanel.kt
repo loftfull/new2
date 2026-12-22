@@ -55,7 +55,7 @@ internal fun MaterialAiPanel(
     val extras = actions - primary.toSet()
     if (!current.canAsk && primary.isEmpty() && extras.isEmpty()) return
     Surface(Modifier.fillMaxWidth().testTag("material-ai-panel"), shape = RoundedCornerShape(HubDimensions.CardRadius), color = HubPalette.Surface) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AiToolMark("star")
                 Column(Modifier.weight(1f)) {
@@ -64,7 +64,7 @@ internal fun MaterialAiPanel(
                     if (detail.isNotBlank()) Text(detail, style = HubType.Metadata, color = HubPalette.Muted)
                 }
             }
-            if (current.canAsk) AiActionTile("Спросить об этом материале", "star", { onAsk(null, current.attachmentId) },
+            if (current.canAsk) AiActionTile(if (current.subject == MaterialAiSubject.Document) "Спросить об этом документе" else "Спросить об этом материале", "text", { onAsk(null, current.attachmentId) },
                 Modifier.fillMaxWidth().testTag("material-ai-ask"), selected = true)
             if (primary.isNotEmpty()) {
                 val wideText = LocalDensity.current.fontScale >= 1.4f
@@ -77,7 +77,9 @@ internal fun MaterialAiPanel(
                     if (!wideText && primary.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
-            if (extras.isNotEmpty() || onWorkspace != null) TextButton(onClick = { more = true },
+            if (extras.isNotEmpty() || onWorkspace != null) TextButton(onClick = {
+                if (extras.isEmpty()) onWorkspace?.invoke() else more = true
+            },
                 modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
                 Text("Все инструменты", style = HubType.Navigation)
             }

@@ -62,6 +62,65 @@ class MaterialAiContextTest {
         }
     }
 
+    @Test fun aiCenterOcrPersistsForTheMaterialChatAndLibrarianAndReusesTheScan() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val input = java.io.File.createTempFile("rail", ".png", app.cacheDir).apply { writeText("test pixels") }
+            val stored = installVerifiedMediaDownload(input, store.mediaRoot)
+            val asset = JSONObject().put("id", "ticket").put("sha256", stored.name)
+                .put("mimeType", "image/png").put("role", "CONTENT")
+            val id = store.saveSharedContent("", JSONArray().put(asset))
+            val entry = checkNotNull(store.find(id))
+            val before = resolveMaterialAiContext(entry, store, "ticket")
+            assertTrue(before.options.any { it.action == MaterialAiAction.PhotoText })
+            val source = aiCenterSource(entry, "Изображение", "", asset)
+            val original = "ПОЕЗД ВАГОН МЕСТО\n025 10 019\nКупе"
+            val empty = runPhotoOcrJob(app, store, AiCenterTask.Text, source) {
+                MediaOcrResult("", "fixture", "Local fixture")
+            }
+            assertTrue(empty.partial)
+            assertNull(store.find(id)?.activeMediaOcr(asset))
+            var runs = 0
+            repeat(2) {
+                val outcome = runPhotoOcrJob(app, store, AiCenterTask.Text, source) {
+                    runs++
+                    MediaOcrResult(original, "fixture", "Local fixture")
+                }
+                assertEquals(original, outcome.result.text)
+            }
+            assertEquals(1, runs)
+            val updated = checkNotNull(store.find(id))
+            assertEquals(original, updated.activeMediaOcr(asset)?.text("text"))
+            assertEquals(setOf(id), store.search("Купе"))
+            val after = resolveMaterialAiContext(updated, store, "ticket")
+            assertEquals(MaterialAiSubject.Document, after.subject)
+            assertEquals("Текст распознан", after.localStatus)
+            assertEquals(listOf("025", "10", "019", "Купе"), railTicketDetails(original).map { it.second })
+            assertEquals(listOf("025", "10", "019"),
+                railTicketDetails("ПОЕЗД\nВАГОН\nМЕСТО\n025\n10\n019").map { it.second })
+            assertTrue(railTicketDetails("Поезд за 2 часа прошёл 300 км. Вагон и место уточняются.").isEmpty())
+            assertTrue(after.source?.text?.contains("019") == true)
+            assertFalse(after.options.any { it.action == MaterialAiAction.PhotoText || it.action == MaterialAiAction.Description })
+            val proposal = updated.librarianAssessment(setOf("Путешествия"), mapOf("Путешествия" to listOf("Билеты")))
+            assertEquals("Путешествия", proposal.proposal?.topic)
+            assertEquals("Билеты", proposal.proposal?.section)
+            val secondId = store.saveSharedContent("", JSONArray().put(JSONObject(asset.toString()).put("id", "second-ticket")))
+            val secondEntry = checkNotNull(store.find(secondId))
+            val secondAsset = secondEntry.visualAttachments.single()
+            val secondSource = aiCenterSource(secondEntry, "Изображение", "", secondAsset)
+            val interrupted = runCatching {
+                runPhotoOcrJob(app, store, AiCenterTask.Text, secondSource) {
+                    it.writeText("changed pixels")
+                    MediaOcrResult(original, "fixture", "Local fixture")
+                }
+            }
+            assertTrue(interrupted.isFailure)
+            assertNull(store.find(secondId)?.activeMediaOcr(secondAsset))
+            val corrupted = runCatching { runPhotoOcrJob(app, store, AiCenterTask.Text, source) { error("unexpected scan") } }
+            assertTrue(corrupted.isFailure)
+        }
+    }
+
     @Test fun materialReaderOpensChatWithItsOwnTextAndExplicitConsent() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val settings = RecoveryAiSettings(app)

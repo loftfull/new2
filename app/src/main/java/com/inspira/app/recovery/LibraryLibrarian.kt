@@ -32,8 +32,18 @@ internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = empty
             boundTopicSpeech())
             ?.let { TopicProposal(it.topic, it.score) }
     }
+    val scans = activeSearchScans().take(4)
+    if (scans.any(::railTicketFields)) {
+        val travel = availableTopics.singleOrNull {
+            it.equals("Путешествия", ignoreCase = true) || it.equals("Путешествия и отдых", ignoreCase = true)
+        }
+        if (travel != null) return TopicProposal(travel, 8)
+    }
+    val pages = researchPdfPages().take(4).map { it.text }.toList()
+    val speech = boundTopicSpeech().take(4)
+    val content = (scans + pages + speech).map { it.take(480) }.plus(readerBody).joinToString("\n")
     val result = organizeLink(url, readerTitle, description, sourceTags = tags,
-        articleText = readerBody.ifBlank { activeSearchScans().firstOrNull().orEmpty() }, sharedCaption = sharedCaption)
+        articleText = content, sharedCaption = sharedCaption)
     return result.topic?.takeIf { result.confidence >= 6 }?.let { TopicProposal(it, result.confidence) }
 }
 
@@ -41,8 +51,9 @@ internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sect
     val scans = activeSearchScans().filter(String::isNotBlank).take(4)
     val speech = boundTopicSpeech().filter(String::isNotBlank)
     val body = readerBody.ifBlank { description }.ifBlank { sharedCaption }
+    val pages = researchPdfPages().take(4).joinToString(" ") { it.text }
     val excerpts = listOf(body to "Текст публикации", scans.joinToString(" ") to "Распознанный текст",
-        speech.joinToString(" ") to "Транскрипция")
+        pages to "Страницы документа", speech.joinToString(" ") to "Транскрипция")
     val (text, channel) = excerpts.firstOrNull { it.first.isNotBlank() } ?: ("" to "Заголовок")
     val compact = text.replace(Regex("\\s+"), " ").trim().take(180)
     val inferred = librarianProposal(availableTopics)?.let { proposal ->
@@ -52,9 +63,10 @@ internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sect
     val section = inferred?.let { match ->
         val sourceText = (listOf(readerTitle) + excerpts.map { it.first }).joinToString(" ")
             .lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), " ")
+        val ticket = scans.any(::railTicketFields)
         sections[match.topic].orEmpty().singleOrNull { name ->
             val normalized = name.trim().lowercase(java.util.Locale.ROOT)
-            normalized.length >= 4 && Regex("(?<![\\p{L}\\p{N}])${Regex.escape(normalized)}(?![\\p{L}\\p{N}])")
+            ticket && normalized in setOf("билет", "билеты") || normalized.length >= 4 && Regex("(?<![\\p{L}\\p{N}])${Regex.escape(normalized)}(?![\\p{L}\\p{N}])")
                 .containsMatchIn(sourceText)
         }
     }

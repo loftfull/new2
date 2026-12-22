@@ -138,7 +138,12 @@ internal fun RecoveryAiCenter(
             else -> entries
         }
     }
-    val contextLabel = origin?.readerTitle ?: scopeName ?: when {
+    val originContext by produceState<MaterialAiContext?>(null, scoped, initialMaterialAttachment, origin?.id) {
+        value = if (origin == null) null else withContext(Dispatchers.IO) {
+            scoped.singleOrNull()?.let { resolveMaterialAiContext(it, store, initialMaterialAttachment, audio = { MaterialAudio.Unknown }) }
+        }
+    }
+    val contextLabel = originContext?.title ?: origin?.readerTitle ?: scopeName ?: when {
         contextFilter == "notes" -> "Заметки"
         contextFilter == "selection" -> "Выбрано ${scoped.size}"
         contextFilter.startsWith("topic:") -> contextFilter.removePrefix("topic:")
@@ -274,7 +279,7 @@ internal fun RecoveryAiCenter(
                         ?: (origin ?: dashboardFocus(scoped.filter { it.id !in dismissed }))?.let { AiHistoryRecommendation(it, "Выделить главное") }
                 }
             }
-            focusMaterial?.let { suggestion ->
+            focusMaterial?.takeIf { origin == null }?.let { suggestion ->
                 val item = suggestion.entry
                 val title = recoveryAiPrefix(item.readerTitle, 100)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -292,7 +297,18 @@ internal fun RecoveryAiCenter(
                 DashboardTool("Создать", "edit", "ai-mode-Editor", "Заметка или план") { mode = AiCenterMode.Editor },
                 DashboardTool("Исследовать", "search", "ai-mode-Research", "Ответ с источниками") { mode = AiCenterMode.Research },
                 DashboardTool("Связи", "link", "ai-dashboard-connections", "Похожие материалы") { related = true },
-            ) + listOfNotNull(onImportSettings?.let { DashboardTool("Автообработка", "tune", "ai-dashboard-scenarios", "Правила при импорте", it) })
+            ).filter { tool ->
+                val current = scoped.singleOrNull().takeIf { origin != null } ?: return@filter origin == null
+                when (tool.tag) {
+                    "ai-mode-Recognition" -> current.visualAttachments.any { it.text("mimeType").startsWith("image/") }
+                    "ai-mode-Video" -> centerVideo(current) != null || videoLink(current)
+                    "ai-mode-Editor" -> current.hasResearchEvidence() || originContext?.canAsk == true
+                    "ai-mode-Research" -> current.hasResearchEvidence()
+                    else -> true
+                }
+            } + listOfNotNull(onImportSettings?.takeIf { origin == null }?.let {
+                DashboardTool("Автообработка", "tune", "ai-dashboard-scenarios", "Правила при импорте", it)
+            })
             Text("Инструменты", style = HubType.Section, color = HubPalette.Ink)
             DashboardTools(tools)
             val activeImports = remember(scoped) { scoped.count { it.importAiState in activeImportAiStates } }
@@ -730,10 +746,7 @@ private fun AiCenterWorkspace(
                     performAi("Распознаём карусель", AiJobInput(task, AiJobKind.CarouselOcr, references, recoverLocally = true)) {
                         carouselProgress = CarouselOcrProgress(0, carouselSlides.size)
                         try {
-                            val output = scanAiCarousel(only, carouselSlides, onProgress = { carouselProgress = it }) {
-                                scanAiCenterPhoto(app, it).text
-                            }
-                            AiJobOutcome(output, partial = output.sources.size < carouselSlides.size || output.sources.any(AiCenterSource::truncated))
+                            runCarouselOcrJob(app, store, only, carouselSlides) { carouselProgress = it }
                         } finally { carouselProgress = null }
                     }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-carousel-ocr"),
@@ -896,8 +909,8 @@ private fun AiCenterWorkspace(
                 runPhotoOcrJob(app, store, task, source)
             }
         }, enabled = photo != null && !busy && !editedAnswer, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Распознать на устройстве") }
-        val visionReady = mode != AiCenterMode.Recognition || config.supportsAiCenterVision || session.acrossConnectionsEnabled
-        val needsSetup = !visionReady || !canSend
+        val routeBlocker = session.routeBlocker(mode == AiCenterMode.Recognition)
+        val needsSetup = routeBlocker != null || !canSend
         if (researchMode && showSources) {
             Button(onClick = { studioTab = KnowledgeStudioTab.Dialogue },
                 enabled = !busy && !oversizedResearchSelection && selection.size >= minSources,
@@ -912,14 +925,12 @@ private fun AiCenterWorkspace(
         if (showDialogue) Button(onClick = { if (needsSetup) onSettings() else openRequest() },
             enabled = (needsSetup || enabled && !editedAnswer) && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-run")) {
             Text(when {
-                !visionReady -> "Настроить модель для изображений"
-                !canSend -> "Настроить провайдера"
+                needsSetup -> "Настройки AI"
                 localOcr -> "Распознать с моделью"
                 else -> "Продолжить с моделью"
             })
         }
-        if (!visionReady) Text("Для анализа изображения выберите подключение с поддержкой фото.",
-            color = HubPalette.Muted, fontSize = 13.sp)
+        if (showDialogue && routeBlocker != null) Text(routeBlocker, color = HubPalette.Muted, fontSize = 13.sp)
         if (busy) {
             val progress = carouselProgress
             if (progress == null) {

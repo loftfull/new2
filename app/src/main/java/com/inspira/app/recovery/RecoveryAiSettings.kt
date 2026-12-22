@@ -106,6 +106,34 @@ internal class RecoveryAiSettings(context: Context) {
             .putLong("latency_at_$usedModel", System.currentTimeMillis()).apply()
     }
 
+    fun routeBlocker(config: RecoveryAiConfig, image: Boolean, allowAcrossConnections: Boolean): String? {
+        val policy = rules()
+        val across = allowAcrossConnections && policy.chooseAcrossConnections && !modelPinned(config.provider)
+        val target = if (across) config(RecoveryAiProvider.OpenRouter) else config
+        return try {
+            policy.verifyCloud(target.provider)
+            if (target.error != null) return target.error
+            if (target.provider != RecoveryAiProvider.Custom && !hasCredential(target)) {
+                return "Добавьте ключ ${target.provider.label} в настройках AI."
+            }
+            if (image && !target.supportsChatVision) return "Выберите подключение с поддержкой изображений."
+            if (target.provider == RecoveryAiProvider.OpenRouter && (image || policy.requiresFree || across ||
+                    !modelPinned(target.provider) && (autoOpenRouter() || policy.mode != AiExecutionMode.Automatic))) {
+                val snapshot = catalog.read()
+                if (snapshot?.isFresh(System.currentTimeMillis()) != true) return "Обновите каталог бесплатных моделей в настройках AI."
+                val pinned = modelPinned(target.provider)
+                val compatible = snapshot.models.any { model ->
+                    model.supportsOutputLimit && (!image || model.supportsImages) && model.id.endsWith(":free") &&
+                        (model.contextLength ?: 0) > 0 && (!pinned || target.model == model.id)
+                }
+                if (!compatible) return "В каталоге нет подходящей бесплатной модели. Проверьте настройки AI."
+            }
+            null
+        } catch (failure: RecoveryAiServiceException) {
+            failure.message
+        }
+    }
+
     fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?, imageContext: Long? = null,
         allowAcrossConnections: Boolean = false, qualityScores: Map<String, Int> = emptyMap()): AiModelRoute {
         val revision = connectionRevision()

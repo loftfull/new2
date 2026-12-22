@@ -139,9 +139,7 @@ private fun hitWindow(value: String, terms: List<String>, concepts: List<List<Li
 }
 
 internal fun LibraryEntry.researchScanText(asset: JSONObject): String? =
-    json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))
-        ?.takeIf { it.text("sha256").isNotBlank() && it.text("sha256") == asset.text("sha256") }
-        ?.let { it.text("editedText").ifBlank { it.text("text") } }?.takeIf(String::isNotBlank)
+    activeMediaOcr(asset)?.mediaOcrText()?.takeIf(String::isNotBlank)
 
 private fun LibraryEntry.researchEvidence(): Sequence<ResearchText> = sequence {
     val videos = visualAttachments.filter { it.text("mimeType").startsWith("video/") }

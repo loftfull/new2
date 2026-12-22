@@ -55,12 +55,27 @@ private val materialSubjectSignals = mapOf(
 internal fun detectMaterialAiSubject(text: String, document: Boolean): MaterialAiSubject? {
     if (document) return MaterialAiSubject.Document
     val content = text.lowercase(java.util.Locale.ROOT).take(28_000)
+    if (railTicketFields(content)) return MaterialAiSubject.Document
     val scores = materialSubjectSignals.mapValues { (_, cues) ->
         cues.sumOf { phrase -> if (content.contains(phrase)) (if (' ' in phrase || '/' in phrase || phrase in setOf("windows", "dashboard", "figma", "ринит")) 2 else 1) else 0 }
     }
     val top = scores.maxByOrNull { it.value } ?: return null
     return top.key.takeIf { top.value >= 2 && scores.count { it.value >= top.value } == 1 }
 }
+
+private val railTicketRow = Regex("""(?ium)^[ \t]*поезд[ \t]+вагон[ \t]+место[ \t]*\r?\n[ \t]*([0-9]{2,3}[А-ЯA-Z]?)[ \t]+([0-9]{1,2})[ \t]+([0-9]{1,3})[ \t]*(?:\r?\n|$)""")
+private val railTicketColumn = Regex("""(?ium)^[ \t]*поезд[ \t]*\r?\n[ \t]*вагон[ \t]*\r?\n[ \t]*место[ \t]*\r?\n[ \t]*([0-9]{2,3}[А-ЯA-Z]?)[ \t]*\r?\n[ \t]*([0-9]{1,2})[ \t]*\r?\n[ \t]*([0-9]{1,3})[ \t]*(?:\r?\n|$)""")
+
+internal fun railTicketDetails(text: String): List<Pair<String, String>> {
+    val values = (railTicketRow.find(text) ?: railTicketColumn.find(text))?.groupValues?.drop(1) ?: return emptyList()
+    val rows = listOf("Поезд", "Вагон", "Место").zip(values)
+    val seat = text.lineSequence().map(String::trim).filter {
+        it.equals("Купе", true) || it.equals("Плацкарт", true) || it.equals("Нижнее", true) || it.equals("Верхнее", true)
+    }.distinct().take(2).toList()
+    return if (seat.isEmpty()) rows else rows + ("Тип места" to seat.joinToString(" · "))
+}
+
+internal fun railTicketFields(text: String): Boolean = railTicketDetails(text).isNotEmpty()
 
 internal fun materialAiTitle(title: String, fileNames: List<String>, body: String, type: String): String {
     val candidate = title.trim()
@@ -120,7 +135,7 @@ internal fun contextualMaterialActions(c: MaterialAiCapabilities): List<Material
     if (c.localVideo) action(MaterialAiAction.Frames)
     if (c.localImageCount > 1 && !c.video) action(MaterialAiAction.Slides)
     if (c.localPhoto && !c.existingScan) action(MaterialAiAction.PhotoText)
-    if (c.localPhoto) action(MaterialAiAction.Description)
+    if (c.localPhoto && c.subject != MaterialAiSubject.Document) action(MaterialAiAction.Description)
     if (c.localPdf) action(MaterialAiAction.DocumentText)
     else if (c.document && !c.text && !c.localPhoto) {
         action(MaterialAiAction.DocumentText, "Приложите изображение страницы для локального распознавания.")
@@ -200,8 +215,9 @@ internal fun resolveMaterialAiContext(
         document -> "Сохранённый текст · страницы файла не обрабатываются"
         else -> "Текст материала"
     }
+    val recognizedTitle = if (!ocr.isNullOrBlank() && railTicketFields(ocr)) "Железнодорожный билет" else snippet
     val title = materialAiTitle(entry.title, entry.attachments.flatMap { listOf(it.text("displayName"), it.text("fileName")) },
-        snippet, if (subject == MaterialAiSubject.Document) "Документ" else if (isVideo) "Видео" else if (image != null) "Изображение" else "Материал")
+        recognizedTitle, if (subject == MaterialAiSubject.Document) "Документ" else if (isVideo) "Видео" else if (image != null) "Изображение" else "Материал")
     val capabilities = MaterialAiCapabilities(video = isVideo, document = document, note = entry.authoredNote,
         localPdf = pdf?.let(store::localFile)?.let { it.length() > 0 } == true,
         localPhoto = photoFile != null, localVideo = videoFile != null, localImageCount = localImages,

@@ -39,13 +39,8 @@ internal fun librarySearchHighlights(text: String, query: String): List<IntRange
 
 /** Index and ranking read the same OCR revision. Removed images and superseded drafts are excluded. */
 internal fun LibraryEntry.activeSearchScans(): List<String> {
-    val mediaText = json.optJSONObject("recoveryMediaOcr") ?: return emptyList()
-    if (mediaText.length() == 0) return emptyList()
-    val activeAssets = visualAttachments.mapTo(hashSetOf()) { it.text("id") to it.text("sha256") }
-    return mediaText.keys().asSequence().mapNotNull { id ->
-        mediaText.optJSONObject(id)?.takeIf { (id to it.text("sha256")) in activeAssets }
-            ?.let { it.text("editedText").ifBlank { it.text("text") } }
-    }.toList()
+    if ((json.optJSONObject("recoveryMediaOcr")?.length() ?: 0) == 0) return emptyList()
+    return visualAttachments.mapNotNull(::researchScanText)
 }
 
 internal fun LibraryEntry.indexedReaderSearchText(): List<String> {

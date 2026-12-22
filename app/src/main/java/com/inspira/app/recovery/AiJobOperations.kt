@@ -3,6 +3,7 @@ package com.inspira.app.recovery
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -87,16 +88,57 @@ internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, recor
     CenterRequest(input.task, route, sources, input.parameter, photo)
 }
 
-internal suspend fun runPhotoOcrJob(app: Context, store: LibraryStore, task: AiCenterTask, source: AiCenterSource): AiJobOutcome {
-    val file = withContext(Dispatchers.IO) {
-        val entry = store.find(source.id)
-        checkNotNull(entry?.let { referencedAiAsset(it, source.attachmentId, source.sha256) }?.let(store::localFile)) {
-            "Изображение изменилось или недоступно"
+internal suspend fun recognizeMaterialPhoto(
+    store: LibraryStore, materialId: String, attachmentId: String, digest: String, useEditedText: Boolean = true,
+    recognize: suspend (java.io.File) -> MediaOcrResult,
+): MediaOcrResult = withContext(Dispatchers.IO) {
+    store.materialOcrLock.withLock {
+        fun current(): Pair<LibraryEntry, JSONObject> {
+            val entry = checkNotNull(store.find(materialId)) { "Материал недоступен" }
+            val asset = checkNotNull(entry.visualAttachments.firstOrNull {
+                it.text("id") == attachmentId && digest.isNotBlank() && it.text("sha256") == digest
+            }) { "Изображение изменилось или недоступно" }
+            return entry to asset
+        }
+        val (entry, asset) = current()
+        val file = checkNotNull(store.localFile(asset)) { "Изображение недоступно" }
+        check(file.length() > 0 && hash(file) == digest) { "Файл изображения повреждён" }
+        fun JSONObject.asScan() = MediaOcrResult(if (useEditedText) mediaOcrText() else text("text"), text("model"), text("engine"))
+        val cached = entry.ocrVersions(asset).firstOrNull { !it.has("region") && it.mediaOcrText().isNotBlank() }
+        if (cached != null) {
+            return@withLock cached.asScan()
+        }
+        val result = recognize(file)
+        coroutineContext.ensureActive()
+        synchronized(store) {
+            val (latest, target) = current()
+            val saved = latest.ocrVersions(target).firstOrNull { !it.has("region") && it.mediaOcrText().isNotBlank() }
+            if (saved != null) return@synchronized saved.asScan()
+            if (result.text.isNotBlank()) {
+                store.saveMediaOcr(materialId, target, result.text, model = result.model, engine = result.engine)
+            }
+            result
         }
     }
-    val ocr = scanAiCenterPhoto(app, file)
+}
+
+internal suspend fun runPhotoOcrJob(app: Context, store: LibraryStore, task: AiCenterTask, source: AiCenterSource,
+    recognize: suspend (java.io.File) -> MediaOcrResult = { scanAiCenterPhoto(app, it) },
+): AiJobOutcome {
+    val ocr = recognizeMaterialPhoto(store, source.id, source.attachmentId, source.sha256, recognize = recognize)
     return AiJobOutcome(AiCenterResult(task, ocr.text.ifBlank { "Текст не найден" },
         listOf(source), ocr.engine), partial = ocr.text.isBlank())
+}
+
+internal suspend fun runCarouselOcrJob(app: Context, store: LibraryStore, entry: LibraryEntry,
+    slides: List<CarouselOcrSlide>, onProgress: (CarouselOcrProgress) -> Unit = {},
+): AiJobOutcome {
+    val result = scanAiCarousel(entry, slides, onProgress) { slide ->
+        recognizeMaterialPhoto(store, entry.id, slide.asset.text("id"), slide.asset.text("sha256")) {
+            scanAiCenterPhoto(app, it)
+        }.text
+    }
+    return AiJobOutcome(result, result.sources.size < slides.size || result.sources.any(AiCenterSource::truncated))
 }
 
 internal suspend fun runResearchJob(store: LibraryStore, question: String, ids: Set<String>, task: AiCenterTask): AiJobOutcome =
@@ -123,8 +165,7 @@ internal suspend fun runLocalRetry(app: Context, store: LibraryStore, job: AiJob
                 }
                 entry to current
             }
-            val result = scanAiCarousel(entry, slides) { scanAiCenterPhoto(app, it).text }
-            AiJobOutcome(result, result.sources.size < slides.size || result.sources.any(AiCenterSource::truncated))
+            runCarouselOcrJob(app, store, entry, slides)
         }
         AiJobKind.Research -> runResearchJob(store, input.parameter, input.materialIds.toSet(), input.task)
         AiJobKind.VideoLocal -> {

@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -245,6 +246,7 @@ internal class LibraryStore(
     private val mutableFileJobs = MutableStateFlow<List<ImportFileJob>>(emptyList())
     val fileJobs = mutableFileJobs.asStateFlow()
     val aiJobs by lazy { AiJobStore(this) }
+    val materialOcrLock = Mutex()
     private var hasCatalogSnapshot = false
     private val catalogRowOrder = mutableMapOf<String, Long>()
     private val catalogOrder = compareByDescending<LibraryEntry> { it.savedAt }

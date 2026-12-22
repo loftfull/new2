@@ -546,7 +546,9 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     var checking by remember { mutableStateOf(false) }
     var feedback by rememberSaveable { mutableStateOf<String?>(null) }
     var beforeCheck by rememberSaveable { mutableStateOf<String?>(null) }
+    val ticket = remember(displayed) { railTicketDetails(displayed) }
     var showOriginal by rememberSaveable(displayed, original) { mutableStateOf(false) }
+    var showDocument by rememberSaveable(displayed, original) { mutableStateOf(ticket.isNotEmpty()) }
     var compareWithPhoto by rememberSaveable { mutableStateOf(false) }
     var reviewRevision by rememberSaveable { mutableStateOf<String?>(null) }
     val review = versions.drop(1).firstOrNull { it.ocrRevision() == reviewRevision }
@@ -591,16 +593,20 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             if (stale) Text("Активная версия изменилась. Можно скопировать этот черновик и открыть актуальную версию заново.",
                 color = HubPalette.Danger, fontSize = 13.sp)
             val hasTextVersions = !editing && saved.isNotBlank() && original.isNotBlank() && saved != original
-            if (sourceImage != null || hasTextVersions) Row(
+            if (sourceImage != null || hasTextVersions || ticket.isNotEmpty()) Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (sourceImage != null) CompactChip("Сверить с фото", selected = compareWithPhoto, icon = "image", dense = true) {
                     compareWithPhoto = !compareWithPhoto
                 }
+                if (!editing && ticket.isNotEmpty()) {
+                    CompactChip("Документ", selected = showDocument) { showDocument = true; showOriginal = false }
+                    CompactChip("Текст", selected = !showDocument && !showOriginal) { showDocument = false; showOriginal = false }
+                }
                 if (hasTextVersions) {
-                    CompactChip("Сохранённый текст", selected = !showOriginal) { showOriginal = false }
-                    CompactChip("Исходный OCR", selected = showOriginal) { showOriginal = true }
+                    if (ticket.isEmpty()) CompactChip("Сохранённый текст", selected = !showOriginal) { showOriginal = false }
+                    CompactChip("Исходный OCR", selected = showOriginal) { showDocument = false; showOriginal = true }
                 }
             }
             if (!editing && versions.size > 1) {
@@ -636,7 +642,15 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             } else {
                 Column(Modifier.weight(1f, fill = false).heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                     androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(current, fontSize = 16.sp, lineHeight = 24.sp, color = HubPalette.Ink)
+                        if (showDocument && ticket.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Железнодорожный билет", style = HubType.Section)
+                            ticket.forEach { (field, value) ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(field, Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Muted)
+                                    Text(value, Modifier.weight(1f), style = HubType.Body)
+                                }
+                            }
+                        } else Text(current, fontSize = 16.sp, lineHeight = 24.sp, color = HubPalette.Ink)
                     }
                 }
             }

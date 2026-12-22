@@ -135,6 +135,8 @@ internal class RecoveryAiChatSession(
     val acrossConnectionsEnabled: Boolean
         get() = executionRules.chooseAcrossConnections && executionRules.allowsCloud && !settings.modelPinned(config.provider)
 
+    fun routeBlocker(image: Boolean): String? = settings.routeBlocker(config, image, allowAcrossConnections = true)
+
     fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?,
         retainAttachment: Boolean = false, references: List<AiCenterSource> = emptyList(), indexedSources: Boolean = false,
         action: MaterialAiAction? = null, includeHistory: Boolean = true): RecoveryChatRequest {

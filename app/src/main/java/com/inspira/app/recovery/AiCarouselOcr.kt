@@ -19,7 +19,7 @@ internal suspend fun scanAiCarousel(
     entry: LibraryEntry,
     slides: List<CarouselOcrSlide>,
     onProgress: (CarouselOcrProgress) -> Unit = {},
-    recognize: suspend (File) -> String,
+    recognize: suspend (CarouselOcrSlide) -> String,
 ): AiCenterResult {
     require(slides.isNotEmpty())
     require(slides.size <= AiCarouselReferenceLimit) { "Для одного результата доступно до $AiCarouselReferenceLimit изображений" }
@@ -38,7 +38,7 @@ internal suspend fun scanAiCarousel(
             missing++
             "Файл недоступен"
         } else {
-            val text = try { recognize(file).trim() }
+            val text = try { recognize(slide).trim() }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
             currentCoroutineContext().ensureActive()

@@ -64,6 +64,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -255,7 +256,7 @@ internal fun displayText(raw: String): String =
             .setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), "Поделиться ссылкой")) }
             .onFailure { warning = "Не удалось открыть отправку ссылки" }
     }
-    fun perform(label: String, work: () -> Unit, done: () -> Unit = {}) {
+    fun perform(label: String, work: suspend () -> Unit, done: () -> Unit = {}) {
         if (operation != null) return
         operation = label
         scope.launch {
@@ -1100,19 +1101,32 @@ internal fun displayText(raw: String): String =
         }
     }
     SelectedLocalMedia(mediaEntries, store, scanImage) { target, entry, asset, file ->
-        val saved = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))
-            ?.takeIf { it.text("sha256") == asset.text("sha256") && it.text("text").isNotBlank() }
+        val saved = entry.activeMediaOcr(asset)?.takeIf { it.mediaOcrText().isNotBlank() }
         EditImageSheet(file, operation != null, scan = true, onDismiss = ::returnFromScan,
             onOpenSaved = saved?.let { { scanImage = null; scanResult = target } },
             onRecognize = { region, mode ->
             var result: MediaOcrResult? = null
             perform("Распознавание текста", work = {
-                result = scanLocalText(context, file, region, mode)
+                result = if (!region.changed && mode == OcrMode.Automatic) {
+                    recognizeMaterialPhoto(store, entry.id, asset.text("id"), asset.text("sha256"), useEditedText = false) {
+                        scanLocalText(context, it, region, mode)
+                    }
+                } else store.materialOcrLock.withLock {
+                    val computed = scanLocalText(context, file, region, mode)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (computed.text.isNotBlank()) {
+                        store.saveMediaOcr(entry.id, asset, computed.text, region, computed.model, computed.engine)
+                    }
+                    computed
+                }
             }, done = {
                 val found = result
                 if (found == null || found.text.isBlank()) warning = "В выбранной области текст не найден" else {
-                    freshScan = found to region
-                    freshScanSha = asset.text("sha256")
+                    val current = store.find(entry.id)?.activeMediaOcr(asset)
+                    val useSaved = !region.changed && mode == OcrMode.Automatic &&
+                        current != null && !current.has("region") && current.text("text") == found.text
+                    freshScan = (found to region).takeUnless { useSaved }
+                    freshScanSha = asset.text("sha256").takeUnless { useSaved }
                     scanImage = null
                     scanResult = target
                 }
