@@ -64,3 +64,5 @@ KH_INSTAGRAM_AUDIT_DIR="$capture_dir" ./gradlew :app:testDebugUnitTest --tests '
 ```
 
 Сводка создаётся в `result.json` внутри временной папки. Для обычного CI достаточно автономных тестов `PublicationImportStatusTest`, `InstagramSinglePhotoImportTest`, `ReelImportReliabilityTest`, `ImportImageFidelityTest`, `VideoPlayerInteractionTest`, `PhotoEditorEnhancementsTest` и целевых сценариев `RecoveryRuntimeTest`. Сетевой сценарий пропускается без `KH_INSTAGRAM_AUDIT_DIR`.
+
+Для сравнения прогонов используйте `python3 tools/instagram_audit/summarize.py "$capture_dir/result.json"`. Команда разделяет статусы импорта, проверки случаев и воспроизведение видео. Она выводит только счётчики и подходит для передачи итогов без исходного отчёта. [Зачем добавлена сводка](REVERSE_API_ENGINEER_REVIEW.md)
