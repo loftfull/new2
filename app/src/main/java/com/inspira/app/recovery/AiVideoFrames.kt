@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import java.io.File
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import java.text.Normalizer
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -157,6 +159,7 @@ internal suspend fun scanAiVideoFrames(
             else aiVideoFramePositions(durationMs, if (probeCount == 0) frameLimit else minOf(frameLimit, 3)).map { startMs + it }
         val output = mutableListOf<AiFrameText>()
         val seenText = hashSetOf<String>()
+        val scannedFrames = hashSetOf<String>()
         var failures = 0
         var extracted = 0
         var duplicates = 0
@@ -168,10 +171,20 @@ internal suspend fun scanAiVideoFrames(
                 val bitmap = frameAt(time, 1920, MediaMetadataRetriever.OPTION_CLOSEST)
                     ?: requireNotNull(frameAt(time, 1920, MediaMetadataRetriever.OPTION_CLOSEST_SYNC))
                 extracted++
+                val digest = MessageDigest.getInstance("SHA-256")
                 try {
-                    scratch.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                    DigestOutputStream(scratch.outputStream(), digest).use {
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                    }
                 } finally { bitmap.recycle() }
+                // Exact PNG only. Similar frames may differ by a single important digit.
+                val fingerprint = digest.digest().toString(Charsets.ISO_8859_1)
+                if (fingerprint in scannedFrames) {
+                    duplicates++
+                    continue
+                }
                 val text = scanLocalText(context, scratch).text.trim()
+                scannedFrames.add(fingerprint)
                 ensureActive()
                 if (text.isBlank()) continue
                 if (!seenText.add(aiVideoOcrKey(text))) {

@@ -21,6 +21,12 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk=[35],qualifiers="ru-rRU-w320dp-h569dp-xhdpi")
 class AiEraseRuntimeTest {
+    @org.junit.Before fun allowOneMockRequest() {
+        RecoveryAiSettings(ApplicationProvider.getApplicationContext<android.content.Context>())
+            .save(RecoveryAiConfig(RecoveryAiProvider.OpenAi), "", false,
+                executionRules = AiExecutionRules(paidDaily = 1, paidMonthly = 1))
+    }
+
     @get:Rule val compose=createComposeRule()
 
     @Test fun fingerMaskSupportsUndoClearAndOptionalInstructionWithoutCallingTheApi() {
