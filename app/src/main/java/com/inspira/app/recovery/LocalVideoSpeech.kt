@@ -27,6 +27,24 @@ import kotlin.coroutines.resumeWithException
 
 internal const val LocalSpeechPreviewMs = 180_000L
 
+// A short recording can take longer than a long one on a cold or slow decoder.
+// The absolute deadline still bounds the job, even on a stream of tiny buffers.
+internal class SpeechProgress(private val clock: () -> Long = System::nanoTime) {
+    private var lastAdvance = clock()
+    private var processedUntilUs = -1L
+
+    fun check(endUs: Long? = null) {
+        val now = clock()
+        if (now - lastAdvance >= TimeUnit.MINUTES.toNanos(3)) {
+            throw IOException("Распознавание речи не продвинулось за 3 минуты. Попробуйте более короткий участок.")
+        }
+        if (endUs != null && endUs > processedUntilUs) {
+            processedUntilUs = endUs
+            lastAdvance = now
+        }
+    }
+}
+
 internal enum class LocalSpeechLanguage(val label: String, val model: String, val bytes: Long, val sha: String) {
     Russian("Русский", "vosk-model-small-ru-0.22", 46_236_750L,
         "961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4"),
@@ -121,9 +139,10 @@ internal suspend fun transcribeLocalVideo(
     splitForReview: Boolean = false,
 ): ParsedTranscript = withContext(Dispatchers.IO) {
     speechLock.withLock {
-        // Queue time belongs to the preceding job. Cold startup and a full 3-minute
-        // section can each take longer than two minutes on a slow device.
-        withTimeout(180_000L + 3 * maxDurationMs.coerceIn(1L, LocalSpeechPreviewMs)) {
+        // Waiting for the lock must not consume the next job's deadline.
+        withTimeout(TimeUnit.MINUTES.toMillis(12)) {
+            val progress = SpeechProgress()
+            val speechContext = currentCoroutineContext()
             val directory = speechModel(context, language)
             recoverSpeechModelInstallation(directory, language)
             require(speechModelReady(directory, language)) { "Сначала скачайте модель речи" }
@@ -162,7 +181,9 @@ internal suspend fun transcribeLocalVideo(
                 if (start >= (cues.lastOrNull()?.startMs ?: 0L)) cues += TranscriptCue(start, end, text)
             }
             try {
+                progress.check()
                 readVideoAudio(file, maxDurationMs, startMs) { pcm, rate, presentationTimeUs ->
+                    progress.check()
                     if (recognizer != null && sampleRate == rate &&
                         speechTimestampDiscontinuity(originUs, sampleCount, rate, presentationTimeUs)) {
                         val previous = checkNotNull(recognizer)
@@ -178,12 +199,18 @@ internal suspend fun transcribeLocalVideo(
                     }
                     check(sampleRate == rate) { "Частота аудио изменилась внутри файла" }
                     val active = checkNotNull(recognizer)
-                    if (pcm.isNotEmpty()) onAudioRead(presentationTimeUs, presentationTimeUs + pcm.size * 1_000_000L / rate)
-                    if (pcm.isNotEmpty() && active.acceptWaveForm(pcm, pcm.size)) collect(active.result)
+                    if (pcm.isNotEmpty()) {
+                        if (active.acceptWaveForm(pcm, pcm.size)) collect(active.result)
+                        speechContext.ensureActive()
+                        val endUs = presentationTimeUs + pcm.size * 1_000_000L / rate
+                        progress.check(endUs)
+                        onAudioRead(presentationTimeUs, endUs)
+                    }
                     sampleCount += pcm.size
                     cues.size < 300
                 }
                 recognizer?.let { collect(it.finalResult) }
+                progress.check()
                 require(cues.isNotEmpty()) { "Разборчивая речь не найдена. Проверьте язык и звуковую дорожку." }
                 ParsedTranscript(TranscriptFormat.PLAIN, cues)
             } finally {

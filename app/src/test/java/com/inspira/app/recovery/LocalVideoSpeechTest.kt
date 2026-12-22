@@ -16,6 +16,24 @@ import java.nio.ByteOrder
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class LocalVideoSpeechTest {
+    @Test fun slowContinuousSpeechGetsMoreTimeButRepeatedBuffersDoNotResetTheDeadline() {
+        var nanos = 0L
+        val progress = SpeechProgress { nanos }
+        for (buffer in 1..5) {
+            nanos += 90_000_000_000L
+            progress.check(buffer * 64_000L)
+        }
+        nanos += 100_000_000_000L
+        progress.check(5 * 64_000L)
+        progress.check(4 * 64_000L)
+        progress.check()
+        nanos += 80_000_000_000L
+        assertThrows(java.io.IOException::class.java) { progress.check(6 * 64_000L) }
+        val cold = SpeechProgress { nanos }
+        nanos += 180_000_000_000L
+        assertThrows(java.io.IOException::class.java) { cold.check() }
+    }
+
     @Test fun clipsDecodedAudioAtBothAbsoluteBoundaries() {
         val rate = 16_000
         val samples = 1_600
