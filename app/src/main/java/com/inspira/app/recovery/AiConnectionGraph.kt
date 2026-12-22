@@ -9,6 +9,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
+internal enum class AiGraphFilter(val label: String) { All("Все связи"), References("Исходники"), Catalog("Темы и теги") }
+
 internal data class AiGraphEdge(val entry: LibraryEntry, val reasons: List<String>)
 
 internal class AiConnectionGraph(entries: List<LibraryEntry>, aliases: TagAliases, hidden: Set<String>) {
@@ -27,18 +29,40 @@ internal class AiConnectionGraph(entries: List<LibraryEntry>, aliases: TagAliase
     private val incoming = targets.flatMap { (source, links) -> links.keys.map { it to source } }
         .groupBy(Pair<String, String>::first, Pair<String, String>::second)
 
-    fun neighbors(source: LibraryEntry): List<AiGraphEdge> {
+    fun neighbors(source: LibraryEntry, filter: AiGraphFilter = AiGraphFilter.All): List<AiGraphEdge> {
         val reasons = linkedMapOf<String, MutableSet<String>>()
         fun add(id: String, reason: String) {
             if (id != source.id && id in byId) reasons.getOrPut(id, ::linkedSetOf).add(reason)
         }
-        targets[source.id].orEmpty().forEach { (id, links) -> links.forEach { add(id, it) } }
-        incoming[source.id].orEmpty().forEach { id -> targets[id]?.get(source.id).orEmpty().forEach { add(id, it) } }
-        related.forEntry(source).forEach { match ->
-            match.commonTag?.let { add(match.entry.id, "Общий тег · $it") }
-            if (source.topic == match.entry.topic && source.topic != "Без темы") add(match.entry.id, "Общая тема · ${source.topic}")
+        if (filter != AiGraphFilter.Catalog) {
+            targets[source.id].orEmpty().forEach { (id, links) -> links.forEach { add(id, it) } }
+            incoming[source.id].orEmpty().forEach { id -> targets[id]?.get(source.id).orEmpty().forEach { add(id, it) } }
+        }
+        if (filter != AiGraphFilter.References) {
+            related.forEntry(source, 12).forEach { match ->
+                match.commonTag?.let { add(match.entry.id, "Общий тег · $it") }
+                if (source.topic == match.entry.topic && source.topic != "Без темы") add(match.entry.id, "Общая тема · ${source.topic}")
+            }
         }
         return reasons.entries.take(12).map { (id, reason) -> AiGraphEdge(byId.getValue(id), reason.toList()) }
+    }
+
+    fun referencePath(from: String, to: String): List<LibraryEntry> {
+        if (from !in byId || to !in byId) return emptyList()
+        val parent = hashMapOf(from to from)
+        val queued = ArrayDeque<String>()
+        queued.add(from)
+        while (queued.isNotEmpty()) {
+            val id = queued.removeFirst()
+            if (id == to) return generateSequence(to) { node ->
+                if (node == from) null else parent.getValue(node)
+            }.toList().asReversed().map(byId::getValue)
+            val adjacent = targets[id].orEmpty().keys + incoming[id].orEmpty()
+            for (neighbor in adjacent) {
+                if (neighbor in byId && parent.putIfAbsent(neighbor, id) == null) queued.add(neighbor)
+            }
+        }
+        return emptyList()
     }
 }
 

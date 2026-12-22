@@ -21,7 +21,7 @@ internal class RelatedMaterials(
         groups
     }
 
-    fun forEntry(entry: LibraryEntry): List<RelatedMaterial> {
+    fun forEntry(entry: LibraryEntry, limit: Int = 3): List<RelatedMaterial> {
         data class Match(val entry: LibraryEntry, val tags: MutableList<String> = mutableListOf())
         val matches = mutableMapOf<String, Match>()
         if (entry.topic != "Без темы") {
@@ -37,7 +37,7 @@ internal class RelatedMaterials(
                 .thenByDescending { entry.topic != "Без темы" && it.entry.topic == entry.topic }
                 .thenByDescending { it.entry.savedAt }
                 .thenBy { it.entry.id },
-        ).take(3).map { RelatedMaterial(it.entry, it.tags.firstOrNull()) }
+        ).take(limit).map { RelatedMaterial(it.entry, it.tags.firstOrNull()) }
     }
 
     private fun tags(entry: LibraryEntry): List<String> {

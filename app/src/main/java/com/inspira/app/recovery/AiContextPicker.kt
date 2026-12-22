@@ -93,11 +93,12 @@ internal fun AiContextPicker(entries: List<LibraryEntry>, collections: List<Libr
 internal fun LibraryStore.chatResearchContext(question: String, scope: String, selectedIds: Set<String>,
     explicitSelection: Boolean, orderedSources: List<String> = emptyList(), checkCancelled: () -> Unit = {},
 ): Pair<RecoveryChatAttachment.Source, List<AiCenterSource>>? {
+    if (selectedIds.isEmpty()) return null
     fun source(id: String): AiCenterSource? {
         checkCancelled()
         return find(id)?.defaultResearchSource()
     }
-    val sources = if (orderedSources.isNotEmpty()) {
+    val candidates = if (orderedSources.isNotEmpty()) {
         val center = orderedSources.first()
         if (center !in selectedIds) return null
         val first = source(center) ?: return null
@@ -110,10 +111,19 @@ internal fun LibraryStore.chatResearchContext(question: String, scope: String, s
             if (explicitSelection && selectedIds.size <= 4) selectedIds.mapNotNull(::source) else emptyList()
         }
     }
-    if (sources.isEmpty()) return null
-    val quote = sources.mapIndexed { index, source -> "[${index + 1}] ${source.title} · ${source.kind}\n${source.excerpt}" }
-        .joinToString("\n\n")
-    return RecoveryChatAttachment.Source(RecoveryAiContext(scope, "", quote)) to sources
+    if (candidates.isEmpty()) return null
+    val sources = mutableListOf<AiCenterSource>()
+    val quote = StringBuilder()
+    for (candidate in candidates) {
+        val header = "[${sources.size + 1}] ${candidate.title} · ${candidate.kind}\n"
+        val separator = if (sources.isEmpty()) "" else "\n\n"
+        if (quote.length + separator.length + header.length + candidate.excerpt.length <= AiSourceLimit) {
+            quote.append(separator).append(header).append(candidate.excerpt)
+            sources += candidate
+        }
+    }
+    if (sources.isEmpty() || orderedSources.isNotEmpty() && (sources.size < 2 || sources.first().id != orderedSources.first())) return null
+    return RecoveryChatAttachment.Source(RecoveryAiContext(scope, "", quote.toString())) to sources
 }
 
 internal fun LibraryStore.verifyChatResearchSources(sources: List<AiCenterSource>) {

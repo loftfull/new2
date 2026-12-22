@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -17,6 +18,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiJobStoreTest {
+    @Test fun videoCheckpointsPersistCoverageAndStayBoundToTheJob() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val jobs = AiJobStore(store, Dispatchers.Default)
+            val input = AiJobInput(AiCenterTask.Video, AiJobKind.VideoLocal, emptyList())
+            val output = AiJobOutcome(AiCenterResult(AiCenterTask.Video, "Речь и кадры", emptyList(), "OCR"), partial = true)
+            val running = jobs.startWithId(input) { id ->
+                jobs.saveVideoCheckpoint(id, 0, output)
+                assertNull(jobs.videoCheckpoint("other-job", 0))
+                assertNull(jobs.videoCheckpoint(id, 1))
+                checkNotNull(jobs.videoCheckpoint(id, 0))
+            }
+            assertEquals(output, withTimeout(10_000) { running.completion.await() })
+            assertEquals(output, jobs.videoCheckpoint(running.id, 0))
+            store.writableDatabase.delete("ai_processing_jobs", "id=?", arrayOf(running.id))
+            assertNull(jobs.videoCheckpoint(running.id, 0))
+        }
+    }
+
     @Test fun interruptedCloudJobsDoNotResumeAndHistoryIsProjectScoped() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val profile = "11111111-1111-4111-8111-111111111111"
@@ -37,6 +57,30 @@ class AiJobStoreTest {
         LibraryStore(app, projectId = another).use { store ->
             store.aiJobs.refresh()
             assertTrue(store.aiJobs.records.value.isEmpty())
+        }
+    }
+
+    @Test fun interruptedLocalResearchRestoresTheSameJobWithoutSendingRequests() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val profile = "77777777-7777-4777-8777-777777777777"
+        LibraryStore(app, projectId = profile).use { store ->
+            val material = store.saveSharedContent("Как наносить глазурь на керамику", JSONArray())
+            val input = JSONObject().put("task", AiCenterTask.ResearchAnswer.name).put("kind", AiJobKind.Research.name)
+                .put("materialIds", JSONArray().put(material)).put("parameter", "глазурь").put("recoverLocally", true)
+            store.writableDatabase.execSQL("INSERT INTO ai_processing_jobs(id,state,input,updated_at) VALUES(?,?,?,?)",
+                arrayOf<Any>("local-orphan", AiJobState.Running.name, input.toString(), 1L))
+        }
+        LibraryStore(app, projectId = profile).use { store ->
+            val jobs = AiJobStore(store, Dispatchers.Default)
+            jobs.restoreLocalJobs(app)
+            val restored = withTimeout(10_000) {
+                jobs.records.first { records -> records.singleOrNull()?.state?.active == false && records.singleOrNull()?.state != AiJobState.Interrupted }.single()
+            }
+            assertEquals("local-orphan", restored.id)
+            assertEquals(restored.diagnostic, AiJobState.Done, restored.state)
+            assertEquals(1, restored.result?.sources?.size)
+            jobs.restoreLocalJobs(app)
+            assertEquals(AiJobState.Done, jobs.records.value.single().state)
         }
     }
 

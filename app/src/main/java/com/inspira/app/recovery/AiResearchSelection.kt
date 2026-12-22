@@ -164,16 +164,38 @@ internal fun LibraryEntry.defaultResearchSource(): AiCenterSource? = researchEvi
     }
 
 private val numericCitation = Regex("""(?<![!\[])\[(\d{1,4})\](?![\[(])""")
+private val explicitResearchQuote = Regex(
+    """(«[^»]+»|“[^”]+”|(?<![\p{L}\p{N}])"[^"]+"|„[^“]+“)\s*(?:\(\s*\[(\d{1,4})\]\s*\)|\[(\d{1,4})\](?![\[(]))""",
+)
+private val quoteWhitespace = Regex("""[\p{Z}\s]+""")
 
 internal fun verifiedResearchAnswer(text: String, sources: List<AiCenterSource>): String {
     var invalid = false
-    val verified = numericCitation.replace(text) { match ->
+    var unverifiedQuote = false
+    val quotesChecked = explicitResearchQuote.replace(text) { match ->
+        val source = sources.getOrNull(match.groupValues[2].ifEmpty { match.groupValues[3] }.toInt() - 1)
+        val quotedText = match.groupValues[1]
+        val quote = quotedText.drop(1).dropLast(1).replace(quoteWhitespace, " ").trim()
+        if (source != null && quote.isNotBlank() && source.excerpt.replace(quoteWhitespace, " ").contains(quote)) match.value
+        else {
+            unverifiedQuote = true
+            "$quotedText (дословность не подтверждена)"
+        }
+    }
+    val verified = numericCitation.replace(quotesChecked) { match ->
         if (match.groupValues[1].toInt() in 1..sources.size) match.value else {
             invalid = true
             "[источник не подтверждён]"
         }
     }
-    return if (invalid) verified.trim() + "\n\nНекоторые ссылки модели не соответствовали выбранным источникам." else verified
+    return buildString {
+        append(verified.trim())
+        if (invalid) append("\n\nНекоторые ссылки модели не соответствовали выбранным источникам.")
+        if (unverifiedQuote) append("\n\nНекоторые прямые цитаты отсутствуют в указанных фрагментах.")
+        if (sources.isNotEmpty() && usedResearchCitations(verified, sources.size).isEmpty()) {
+            append("\n\nОтвет не содержит ссылок на приложенные источники.")
+        }
+    }
 }
 
 internal fun usedResearchCitations(text: String, sourceCount: Int): Set<Int> = numericCitation.findAll(text)

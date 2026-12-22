@@ -101,6 +101,7 @@ private fun RecoveryLibrary(
     val context = LocalContext.current
     val store = remember(context, project.id) { LibraryStore.get(context, project.id) }
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
+    LaunchedEffect(store) { store.aiJobs.restoreLocalJobs(context.applicationContext) }
     val fileJobs by store.fileJobs.collectAsState()
     val pendingImportCount = remember(all, fileJobs) {
         all.pendingPublicationImports().size + fileJobs.count(ImportFileJob::pending)

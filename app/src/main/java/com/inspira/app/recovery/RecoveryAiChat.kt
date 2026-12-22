@@ -58,6 +58,14 @@ internal class RecoveryAiChatSession(
         private set
     var historyRecommendationsEnabled by mutableStateOf(historyStore?.recommendationsEnabled ?: true)
         private set
+    var dismissedRecommendations by mutableStateOf(historyStore?.dismissedRecommendations.orEmpty())
+        private set
+
+    fun dismissRecommendation(id: String) {
+        dismissedRecommendations = (dismissedRecommendations - id + id).toList().takeLast(100).toSet()
+        historyStore?.dismissedRecommendations = dismissedRecommendations
+    }
+
     var history by mutableStateOf(emptyList<AiChatHistoryEntry>())
         private set
     var historyError by mutableStateOf(false)
@@ -92,6 +100,12 @@ internal class RecoveryAiChatSession(
         }
     }
 
+    fun rateTurn(id: String, helpful: Boolean?) {
+        if (turns.none { it.id == id && it.provider == RecoveryAiProvider.OpenRouter && it.requestedModel != null }) return
+        turns = turns.map { if (it.id == id) it.copy(helpful = helpful) else it }
+        recordConversation(history.firstOrNull { it.scope == conversationScope }?.title)
+    }
+
     fun isConversationScope(scope: String): Boolean = conversationScope == scope
 
     fun toggleHistoryRecommendations() {
@@ -122,8 +136,8 @@ internal class RecoveryAiChatSession(
 
     fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?,
         retainAttachment: Boolean = false, references: List<AiCenterSource> = emptyList(), indexedSources: Boolean = false,
-        action: MaterialAiAction? = null): RecoveryChatRequest {
-        val history = aiChatHistory(turns)
+        action: MaterialAiAction? = null, includeHistory: Boolean = true): RecoveryChatRequest {
+        val history = if (includeHistory) aiChatHistory(turns) else emptyList()
         val text = if (attached is RecoveryChatAttachment.Photo) null else {
             aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context, action = action)
         }
@@ -133,8 +147,9 @@ internal class RecoveryAiChatSession(
             } + question.toByteArray(Charsets.UTF_8).size
             conversationBytes + AiReplyTokenLimit + 8_192
         } else null
-        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext, allowAcrossConnections = true),
-            question, attached, history, retainAttachment, references, indexedSources, action)
+        val ratings = aiChatQualityScores(this.history, attached is RecoveryChatAttachment.Photo, action)
+        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext, allowAcrossConnections = true, qualityScores = ratings),
+            question, attached, history, retainAttachment, references, indexedSources, action, includeHistory)
     }
 
     fun reloadSettings() {
@@ -223,7 +238,8 @@ internal class RecoveryAiChatSession(
                 }
                 val verified = if (request.indexedSources) verifiedResearchAnswer(answer.text, request.references) else answer.text
                 turns = (turns + RecoveryAiTurn(question, verified, source?.copy(text = ""), photo?.title,
-                    answer.requestedModel, request.references.map { it.copy(excerpt = "") }, request.indexedSources, action = request.action)).takeLast(50)
+                    answer.requestedModel, request.references.map { it.copy(excerpt = "") }, request.indexedSources,
+                    action = request.action, provider = chosen.provider)).takeLast(50)
                 recordConversation(request.attachment?.title)
                 draft = TextFieldValue()
                 if (!request.retainAttachment) attachment = null
@@ -255,6 +271,7 @@ internal data class RecoveryChatRequest(
     val references: List<AiCenterSource> = emptyList(),
     val indexedSources: Boolean = false,
     val action: MaterialAiAction? = null,
+    val includesHistory: Boolean = true,
 ) {
     val config: RecoveryAiConfig get() = route.base
 }

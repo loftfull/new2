@@ -38,6 +38,7 @@ internal fun planAiModelRoute(
     rules: AiExecutionRules = AiExecutionRules(), pinned: Boolean = false,
     observedLatency: Map<String, Long> = emptyMap(),
     imageContext: Long? = null,
+    benchmarkQuality: Map<String, Int> = emptyMap(),
 ): AiModelRoute {
     rules.verifyCloud(base.provider)
     val frozenText = textPayload?.toString()
@@ -54,7 +55,8 @@ internal fun planAiModelRoute(
     }
     val eligible = catalog.models.filter { it.fits(context, imageContext != null) && (!pinned || it.id == base.model) }.distinctBy { it.id }
     val models = when (rules.mode) {
-        AiExecutionMode.Quality -> eligible.sortedWith(compareByDescending<OpenRouterModel> { it.contextLength }.thenBy { it.id })
+        AiExecutionMode.Quality -> eligible.sortedWith(compareByDescending<OpenRouterModel> { benchmarkQuality[it.id] ?: -1 }
+            .thenBy { it.contextLength }.thenBy { it.id })
         AiExecutionMode.Fast -> eligible.sortedWith(compareBy<OpenRouterModel> {
             observedLatency[it.id] ?: Long.MAX_VALUE
         }.thenBy { it.contextLength }.thenBy { it.id })

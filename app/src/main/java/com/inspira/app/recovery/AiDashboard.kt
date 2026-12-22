@@ -1,6 +1,8 @@
 package com.inspira.app.recovery
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -135,15 +137,23 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
 ) {
     var sourceId by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
     var selecting by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(AiGraphFilter.All) }
+    var choosingPath by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var destinationId by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val source = entries.find { it.id == sourceId }
     val aliases by store.tagAliases.collectAsState()
     val hidden by store.hiddenLegacyTagKeys.collectAsState()
     val graph by produceState<AiConnectionGraph?>(null, entries, aliases, hidden) {
         value = withContext(Dispatchers.Default) { AiConnectionGraph(entries, aliases, hidden) }
     }
-    val matches by produceState<List<AiGraphEdge>?>(null, source, graph) {
+    val matches by produceState<List<AiGraphEdge>?>(null, source, graph, filter) {
         value = null
-        if (source != null) value = withContext(Dispatchers.Default) { graph?.neighbors(source) }
+        if (source != null) value = withContext(Dispatchers.Default) { graph?.neighbors(source, filter) }
+    }
+    val path by produceState<List<LibraryEntry>?>(null, source, graph, destinationId) {
+        value = null
+        val target = destinationId
+        if (source != null && target != null) value = withContext(Dispatchers.Default) { graph?.referencePath(source.id, target) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding)) {
         HubPageHeader("Связи", back = onBack, backLabel = "К AI-центру") {
@@ -155,6 +165,13 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
                 if (entries.isEmpty()) HubScreenState("link", "В этой области нет материалов")
                 else if (source == null) HubPrimaryButton("Выбрать материал", { selecting = true }, glyph = "link")
                 else DashboardResult(source.readerTitle, "В центре графа", source, store, "document") { onOpen(source.id) }
+            }
+            if (source != null) item {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                    AiGraphFilter.entries.forEach { option ->
+                        CompactChip(option.label, option == filter) { filter = option }
+                    }
+                }
             }
             if (source != null && matches?.isEmpty() == true) item {
                 HubScreenState("link", "Связей в этой области пока нет")
@@ -168,10 +185,19 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
                         .filter(LibraryEntry::hasResearchEvidence).take(3).map(LibraryEntry::id).toList())
                 }
             }
+            if (source != null && entries.size > 1) item { PostAction("search", "Найти путь по ссылкам") { choosingPath = true } }
+            path?.let { chain ->
+                if (chain.isEmpty()) item { Text("Путь по сохранённым ссылкам не найден", style = HubType.Body) }
+                else chain.forEachIndexed { index, entry ->
+                    item("path-$index") { DashboardResult(entry.readerTitle, "Шаг ${index + 1} из ${chain.size}", entry, store, "link") { onOpen(entry.id) } }
+                }
+            }
         }
     }
     if (selecting) CenterSourcePicker(entries, listOfNotNull(sourceId), 1, { selecting = false }) { selected ->
         sourceId = selected.singleOrNull()
         selecting = false
     }
+    if (choosingPath) CenterSourcePicker(entries.filterNot { it.id == sourceId }, listOfNotNull(destinationId), 1,
+        { choosingPath = false }) { selected -> destinationId = selected.singleOrNull(); choosingPath = false }
 }

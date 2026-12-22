@@ -107,7 +107,7 @@ internal class RecoveryAiSettings(context: Context) {
     }
 
     fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?, imageContext: Long? = null,
-        allowAcrossConnections: Boolean = false): AiModelRoute {
+        allowAcrossConnections: Boolean = false, qualityScores: Map<String, Int> = emptyMap()): AiModelRoute {
         val revision = connectionRevision()
         verifyConnection(config, revision)
         val policy = routePolicyRevision()
@@ -127,7 +127,7 @@ internal class RecoveryAiSettings(context: Context) {
                 put("model", openRouter.model).put("max_tokens", output)
             } }
             val route = planAiModelRoute(openRouter, revision, true, snapshot, now, compatiblePayload, policy, rules,
-                pinned = modelPinned(openRouter.provider), observedLatency = recentOpenRouterLatency(snapshot, now), imageContext = imageContext)
+                pinned = modelPinned(openRouter.provider), observedLatency = recentOpenRouterLatency(snapshot, now), imageContext = imageContext, benchmarkQuality = qualityScores)
             return route.copy(base = config, selectedConnection = openRouter,
                 selectedConnectionRevision = catalogRevision(openRouter.provider)).also(::verifyRoute)
         }
@@ -138,7 +138,7 @@ internal class RecoveryAiSettings(context: Context) {
         val now = System.currentTimeMillis()
         return planAiModelRoute(config, revision, auto, snapshot, now, textPayload, policy, rules, pinned,
             observedLatency = if (rules.mode == AiExecutionMode.Fast) recentOpenRouterLatency(snapshot, now) else emptyMap(),
-            imageContext = imageContext,
+            imageContext = imageContext, benchmarkQuality = qualityScores,
         ).also(::verifyRoute)
     }
 

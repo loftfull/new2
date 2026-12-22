@@ -126,7 +126,7 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
     val hasCredential = session.hasSavedCredential(candidate)
     val draftChanged = candidate != session.savedConfig(selected) || key.isNotEmpty() || removeKey ||
         pinned != session.modelPinned(selected) || (selected == RecoveryAiProvider.OpenRouter && autoText != session.automaticTextModel)
-    val dirty = candidate != session.config || draftChanged || executionRules != session.executionRules
+    val dirty = draftChanged || makeActive && selected != session.config.provider || executionRules != session.executionRules
     val ready = candidate.error == null && (hasCredential || selected == RecoveryAiProvider.Custom)
     var probe by remember { mutableStateOf<RecoveryAiConfig?>(null) }
     var probeJob by remember { mutableStateOf<Job?>(null) }
@@ -274,7 +274,7 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                         }
                         if (removeKey) Text("Ключ будет удалён после сохранения.", color = HubPalette.Muted, style = HubType.Metadata)
                         if (!checking && selected == RecoveryAiProvider.OpenRouter) {
-                            OutlinedButton(onClick = { probe = candidate }, enabled = ready && !busy && !dirty,
+                            OutlinedButton(onClick = { probe = candidate }, enabled = selected == session.config.provider && ready && !busy && !dirty,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Проверить подключение") }
                             if (dirty) Text("Для проверки сначала сохраните изменения.", color = HubPalette.Muted, style = HubType.Metadata)
                         } else if (selected != RecoveryAiProvider.OpenRouter) {
@@ -405,7 +405,7 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                         Text(when (executionMode) {
                             AiExecutionMode.Private -> "Облачные запросы выключены. Локальные инструменты остаются доступны."
                             AiExecutionMode.Free -> "Выполнение разрешено через OpenRouter с пределом цены 0."
-                            AiExecutionMode.Quality -> "При автовыборе учитывается запас контекста. Оценка качества модели показывается только при наличии сравнимых измерений."
+                            AiExecutionMode.Quality -> "В чате учитываются ваши оценки похожих ответов за 30 дней. Для ранжирования нужны три оценки на модель. Без оценок учитывается достаточный контекст."
                             AiExecutionMode.Fast -> "При автовыборе учитывается измеренное время успешных запросов. Без измерений используется достаточный контекст."
                             AiExecutionMode.Automatic -> "Для каждого запроса показываются модель, подключение и данные перед отправкой."
                         }, style = HubType.Metadata, color = HubPalette.Muted)
@@ -445,7 +445,7 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                         catch (_: Exception) { failure = "Не удалось сохранить ключ на устройстве. Повторите попытку." }
                         finally { saving = false }
                     }
-                }, enabled = !busy && candidate.error == null && validAiCredential(key.trim()), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                }, enabled = dirty && !busy && candidate.error == null && validAiCredential(key.trim()), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(if (saving) "Сохраняем…" else "Сохранить")
                 }
             }

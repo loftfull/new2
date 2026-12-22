@@ -25,7 +25,7 @@ internal typealias OpenAiCitation = (String, String?, Long?) -> Unit
 
 @Composable
 internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBack: () -> Unit,
-    onImports: () -> Unit, onOpen: (String) -> Unit, onCitation: OpenAiCitation?,
+    onOpen: (String) -> Unit, onCitation: OpenAiCitation?,
     onReview: (List<AiJobRecord>) -> Unit,
 ) {
     val jobs by store.aiJobs.records.collectAsState()
@@ -57,7 +57,7 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                     Text(detail.diagnostic, Modifier.testTag("ai-job-diagnostic"), style = HubType.Body, color = HubPalette.Danger)
                 }
                 detail.result?.let { output ->
-                    item { SelectionContainer { Text(output.text, Modifier.testTag("ai-job-result"), style = HubType.Body) } }
+                    item { AiResultDocument(output.text, Modifier.testTag("ai-job-result")) { openAiResultLink(context, it) } }
                     if (output.sources.isNotEmpty()) item {
                         AiResultCitations(output, output.text, entries, onOpen, onCitation)
                     }
@@ -102,7 +102,6 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onImports, modifier = Modifier.testTag("ai-job-imports")) { Text("AI при импорте") }
                 if (availableRetries.size > 1) TextButton(onClick = {
                     selecting = !selecting
                     selected = emptyList()
@@ -219,7 +218,7 @@ internal fun CenterRetryReview(records: List<AiJobRecord>, store: LibraryStore, 
                     busy = true
                     scope.launch {
                         try {
-                            if (approved == null) store.aiJobs.start(next.input) { runLocalRetry(app, store, next, ids) }
+                            if (approved == null) store.aiJobs.startWithId(next.input) { id -> runLocalRetry(app, store, next.copy(id = id), ids) }
                             else store.aiJobs.start(approved.jobInput()) { executeCenterRequest(app, store, approved) }
                             advance()
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -245,7 +244,7 @@ internal fun AiResultCitations(output: AiCenterResult, text: String, entries: Li
             Triple(source, target, aiVideoReferenceMarks(ref, asset))
         }
     }
-    if (output.task == AiCenterTask.Compare && cited.isEmpty()) {
+    if (output.task.usesResearchCitations && cited.isEmpty()) {
         Text("В выводе нет проверяемых ссылок на источники", style = HubType.Metadata, color = HubPalette.Muted)
     }
     references.forEachIndexed { index, (source, target, marks) ->

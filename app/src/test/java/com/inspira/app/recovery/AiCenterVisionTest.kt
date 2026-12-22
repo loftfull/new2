@@ -80,7 +80,7 @@ class AiCenterVisionTest {
         assertTrue(openAi.supportsAiCenterVision)
         assertTrue(custom.supportsAiCenterVision)
         assertFalse(custom.copy(customUrl = "http://localhost/v1/chat/completions").supportsAiCenterVision)
-        RecoveryAiProvider.entries.filter { it != RecoveryAiProvider.OpenAi && it != RecoveryAiProvider.Custom }.forEach { provider ->
+        RecoveryAiProvider.entries.filter { it != RecoveryAiProvider.OpenAi && it != RecoveryAiProvider.Custom && it != RecoveryAiProvider.OpenRouter }.forEach { provider ->
             val config = RecoveryAiConfig(provider)
             assertFalse(config.supportsAiCenterVision)
             assertThrows(IllegalArgumentException::class.java) { aiCenterVisionPayload(config, image) }

@@ -737,7 +737,12 @@ internal class LibraryStore(
             for (proposal in proposals.distinctBy(LibrarianBatchProposal::id)) {
                 val current = find(proposal.id) ?: continue
                 if (!current.canApplyLibrarianSuggestion || current.json.toString() != proposal.expectedPayload) continue
+                val section = proposal.section
+                if (section != null && topicSections(entries.value, proposal.topic).none {
+                        topicSectionKey(it.name) == topicSectionKey(section)
+                    }) continue
                 if (!applyLibrarianTopic(proposal.id, proposal.topic)) continue
+                if (section != null) setMaterialTopicAndSection(proposal.id, proposal.topic, section)
                 applied[proposal.id] = checkNotNull(find(proposal.id)).json.toString()
             }
             db.setTransactionSuccessful()

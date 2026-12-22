@@ -12,6 +12,10 @@ internal class AiChatHistoryStore(context: Context, projectId: String) {
     private val file = AtomicFile(context.noBackupFilesDir.resolve("ai-chat-${projectId.ifBlank { "home" }}.json"))
     private val preferences = context.getSharedPreferences("ai-recommendation-settings", Context.MODE_PRIVATE)
     private val recommendationsKey = "history-recommendations:$projectId"
+    var dismissedRecommendations: Set<String>
+        get() = preferences.getStringSet("$recommendationsKey:dismissed", null).orEmpty().toSet()
+        set(value) { preferences.edit().putStringSet("$recommendationsKey:dismissed", value).apply() }
+
     var recommendationsEnabled: Boolean
         get() = preferences.getBoolean(recommendationsKey, true)
         set(value) { preferences.edit().putBoolean(recommendationsKey, value).apply() }
@@ -31,7 +35,9 @@ internal class AiChatHistoryStore(context: Context, projectId: String) {
                     requestedModel = raw.text("model").ifBlank { null }, id = id,
                     references = raw.optJSONArray("references")?.objects().orEmpty().take(4).map { aiSourceFromReference(it) },
                     indexedSources = raw.optBoolean("indexedSources"), action = MaterialAiAction.entries.firstOrNull { it.name == raw.text("action") },
-                    completedAt = raw.optLong("completedAt"))
+                    completedAt = raw.optLong("completedAt"),
+                    provider = RecoveryAiProvider.entries.firstOrNull { it.name == raw.text("provider") },
+                    helpful = if (raw.has("helpful")) raw.optBoolean("helpful") else null)
             }
             item.text("title").takeIf { it.isNotBlank() && turns.isNotEmpty() }?.let { AiChatHistoryEntry(key, it, turns) }
         }
@@ -45,7 +51,8 @@ internal class AiChatHistoryStore(context: Context, projectId: String) {
                         .put("answer", turn.answer).put("photoTitle", turn.photoTitle).put("model", turn.requestedModel)
                         .put("indexedSources", turn.indexedSources)
                         .put("action", turn.action?.name)
-                        .put("completedAt", turn.completedAt)
+                        .put("completedAt", turn.completedAt).put("provider", turn.provider?.name)
+                        .put("helpful", turn.helpful)
                         .put("references", JSONArray(turn.references.take(4).map(AiCenterSource::reference)))
                 }))
         }).toString().toByteArray(Charsets.UTF_8)

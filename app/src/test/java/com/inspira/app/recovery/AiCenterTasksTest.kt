@@ -14,6 +14,16 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiCenterTasksTest {
+    @Test fun directQuotesRequireExactWordsFromTheNumberedExcerpt() {
+        val source = AiCenterSource("1", "Инструкция", "", "Текст", "Покройте\nглазурью и обожгите.")
+        val answer = verifiedResearchAnswer(
+            "«Покройте глазурью» ([1]). \"Выдуманное действие\" [1]. “Изменённый текст” [1].", listOf(source))
+        assertTrue(answer.contains("«Покройте глазурью» ([1])"))
+        assertTrue(answer.contains("\"Выдуманное действие\" (дословность не подтверждена)"))
+        assertTrue(answer.contains("“Изменённый текст” (дословность не подтверждена)"))
+        assertEquals(setOf(1), usedResearchCitations(answer, 1))
+    }
+
     @Test fun videoFrameSamplingUsesBoundedDistinctPositionsWithoutOverflow() {
         assertEquals(emptyList<Long>(), aiVideoFramePositions(0))
         assertEquals(listOf(0L), aiVideoFramePositions(1))

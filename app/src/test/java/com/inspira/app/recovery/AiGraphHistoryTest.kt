@@ -17,6 +17,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiGraphHistoryTest {
+    @Test fun ratingsAreGroupedByTaskAndIgnoreDuplicateStaleAndUnrelatedVotes() {
+        val now = 2_000_000_000_000L
+        val helpful = RecoveryAiTurn("Вопрос", "Ответ", requestedModel = "sample/model:free", completedAt = now,
+            provider = RecoveryAiProvider.OpenRouter, helpful = true)
+        val history = AiChatHistoryEntry("library", "Оценки", listOf(helpful, helpful,
+            helpful.copy(id = "2"), helpful.copy(id = "3", helpful = false), helpful.copy(id = "4", photoTitle = "Фото"),
+            helpful.copy(id = "5", completedAt = now - 31L * 86_400_000L),
+            helpful.copy(id = "6", provider = RecoveryAiProvider.Custom)))
+        assertEquals(mapOf("sample/model:free" to 66), aiChatQualityScores(listOf(history), false, null, now))
+        assertTrue(aiChatQualityScores(listOf(history), true, null, now).isEmpty())
+    }
+
     @Test fun graphPlanAlwaysUsesTheCenterAndOnlyItsAvailableNeighbors() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(app).use { store ->
@@ -47,6 +59,9 @@ class AiGraphHistoryTest {
         settings.recommendationsEnabled = false
         assertFalse(AiChatHistoryStore(app, profile).recommendationsEnabled)
         assertTrue(AiChatHistoryStore(app, "").recommendationsEnabled)
+        settings.dismissedRecommendations = setOf("hidden-material")
+        assertEquals(setOf("hidden-material"), AiChatHistoryStore(app, profile).dismissedRecommendations)
+        assertTrue(AiChatHistoryStore(app, "").dismissedRecommendations.isEmpty())
     }
 
     @Test fun voiceContractUsesAndroidResultAndRejectsCancellationOrEmptyText() {
@@ -70,6 +85,11 @@ class AiGraphHistoryTest {
             val graph = AiConnectionGraph(listOf(result, source), TagAliases(), emptySet())
             assertTrue(graph.neighbors(result).single().reasons.contains("Исходник результата AI"))
             assertEquals(result.id, graph.neighbors(source).single().entry.id)
+            val next = checkNotNull(store.find(store.saveContextualAiTurn(RecoveryAiTurn("Следующий вопрос", "Следующий ответ",
+                references = listOf(checkNotNull(result.defaultResearchSource()))))))
+            val connected = AiConnectionGraph(listOf(result, source, next), TagAliases(), emptySet())
+            assertEquals(listOf(source.id, result.id, next.id), connected.referencePath(source.id, next.id).map(LibraryEntry::id))
+            assertTrue(graph.referencePath(source.id, next.id).isEmpty())
             assertTrue(AiConnectionGraph(listOf(result), TagAliases(), emptySet()).neighbors(result).isEmpty())
         }
     }
@@ -84,9 +104,11 @@ class AiGraphHistoryTest {
             val now = 2_000_000_000_000L
             val turn = RecoveryAiTurn("Вопрос", "Ответ", references = listOf(checkNotNull(entries.first().defaultResearchSource())),
                 completedAt = now - 86_400_000)
-            fun result(values: List<LibraryEntry>, request: RecoveryAiTurn) = historyRecommendation(values,
-                listOf(AiChatHistoryEntry("library", "Керамика", listOf(request))), TagAliases(), emptySet(), now)
+            fun result(values: List<LibraryEntry>, request: RecoveryAiTurn, dismissed: Set<String> = emptySet()) = historyRecommendation(values,
+                listOf(AiChatHistoryEntry("library", "Керамика", listOf(request))), TagAliases(), emptySet(), now, dismissed)
             assertEquals(related, result(entries, turn)?.entry?.id)
+            assertEquals(focus, result(entries, turn, setOf(related))?.entry?.id)
+            assertNull(result(entries, turn, setOf(related, focus)))
             assertEquals(focus, result(entries.take(1), turn)?.entry?.id)
             assertNull(result(entries.drop(1), turn))
             assertNull(result(entries, turn.copy(completedAt = now - 31L * 86_400_000)))

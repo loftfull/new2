@@ -72,6 +72,7 @@ internal fun RecoveryAiChat(
     referencesFor: (RecoveryChatAttachment?) -> List<AiCenterSource> = { emptyList() },
     researchSources: (suspend (String) -> Pair<RecoveryChatAttachment.Source, List<AiCenterSource>>?)? = null,
     requiresResearchSources: Boolean = false,
+    libraryScope: Boolean = false,
     verifyMaterialSource: () -> Unit = {},
 ) {
     val app = LocalContext.current
@@ -91,6 +92,7 @@ internal fun RecoveryAiChat(
     var sourcePicker by rememberSaveable { mutableStateOf(false) }
     var notePicker by rememberSaveable { mutableStateOf(false) }
     var consent by remember { mutableStateOf<RecoveryChatRequest?>(null) }
+    var missingSources by remember { mutableStateOf<String?>(null) }
     var reading by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
     var mentionIndex by remember { mutableIntStateOf(0) }
@@ -176,8 +178,12 @@ internal fun RecoveryAiChat(
                 try {
                     val pack = researchSources(question)
                     if (session.config == config && session.draft.text.trim() == draftText && session.attachment == attached && chosenAction == action) {
-                        if (pack == null && requiresResearchSources) feedback = "Материалы для плана больше недоступны. Проверьте связи."
-                        else prepare(pack?.first, pack?.second.orEmpty(), pack != null)
+                        when {
+                            pack != null -> prepare(pack.first, pack.second, true)
+                            requiresResearchSources -> feedback = "Материалы для плана больше недоступны. Проверьте связи."
+                            libraryScope -> missingSources = question
+                            else -> prepare(null, emptyList(), false)
+                        }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { feedback = "Не удалось подобрать источники. Повторите попытку." }
@@ -248,7 +254,8 @@ internal fun RecoveryAiChat(
                         ChatQuestion(turn.question, turn.source?.displayTitle ?: turn.photoTitle,
                             turn.photoTitle != null, Modifier.align(Alignment.End))
                         AiChatAnswer(turn, resultStore, onOpenResultNote, onOpenResultSource, onOpenVideoMark,
-                            canRepeat = !busy && turn == turns.lastOrNull()) {
+                            canRepeat = !busy && turn == turns.lastOrNull(),
+                            onRate = { session.rateTurn(turn.id, it) }) {
                             action = turn.action
                             changeDraft(TextFieldValue(turn.question, TextRange(turn.question.length)))
                         }
@@ -465,6 +472,16 @@ internal fun RecoveryAiChat(
         text = { Text("Текущая переписка останется в истории.") }, confirmButton = {
             TextButton(onClick = { session.startNewConversation(); clear = false }) { Text("Начать") }
         }, dismissButton = { TextButton(onClick = { clear = false }) { Text("Отмена") } })
+    missingSources?.let { question ->
+        AlertDialog(onDismissRequest = { missingSources = null }, title = { Text("Источники не найдены") },
+            text = { Text("В выбранной области нет подходящих фрагментов. Можно изменить вопрос, добавить материал или задать общий вопрос без данных медиатеки.") },
+            confirmButton = { TextButton(onClick = {
+                missingSources = null
+                try { consent = session.prepareRequest(config, question, null, action = action, includeHistory = false) }
+                catch (problem: RecoveryAiServiceException) { feedback = problem.message }
+            }) { Text("Задать общий вопрос") } },
+            dismissButton = { TextButton(onClick = { missingSources = null }) { Text("Вернуться к вопросу") } })
+    }
     consent?.let { request ->
         AlertDialog(onDismissRequest = { consent = null }, title = { Text("Отправить в ${request.route.primary.provider.label}?") },
             text = {
@@ -472,6 +489,12 @@ internal fun RecoveryAiChat(
                     AiModelRouteConsent(request.route)
                     request.action?.let { Text("Инструмент · ${it.label}", style = HubType.Metadata, color = HubPalette.Muted) }
                     ChatConsentHistory(request.history)
+                    if (!request.includesHistory) Text("Общий вопрос без переписки и материалов медиатеки.", style = HubType.Metadata)
+                    if (request.indexedSources) {
+                        request.references.forEachIndexed { index, source ->
+                            Text("[${index + 1}] ${source.label}", style = HubType.Metadata)
+                        }
+                    }
                     SelectionContainer {
                         Text(aiChatQuestion(request.question, (request.attachment as? RecoveryChatAttachment.Source)?.context),
                             style = HubType.Body)
@@ -521,7 +544,7 @@ internal fun RecoveryAiChat(
 @Composable
 private fun AiChatAnswer(turn: RecoveryAiTurn, store: LibraryStore?, onOpenNote: ((String) -> Unit)?,
     onOpenSource: ((AiCenterSource) -> Unit)?, onOpenVideoMark: ((String, String, Long) -> Unit)?,
-    canRepeat: Boolean, onRepeat: () -> Unit,
+    canRepeat: Boolean, onRate: (Boolean?) -> Unit, onRepeat: () -> Unit,
 ) {
     val app = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -577,6 +600,15 @@ private fun AiChatAnswer(turn: RecoveryAiTurn, store: LibraryStore?, onOpenNote:
         }
         if (saved != null) Text("Ответ сохранён в заметки", style = HubType.Metadata, color = HubPalette.Accent)
         error?.let { Text(it, style = HubType.Metadata, color = HubPalette.Danger) }
+        if (turn.provider == RecoveryAiProvider.OpenRouter && turn.requestedModel != null) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                FilterChip(turn.helpful == true, { onRate(if (turn.helpful == true) null else true) },
+                    label = { Text("Полезно") })
+                FilterChip(turn.helpful == false, { onRate(if (turn.helpful == false) null else false) },
+                    label = { Text("Есть ошибка") })
+            }
+        }
         AiResultDetails(turn.requestedModel)
     }
     if (destination && noteId != null && store != null) {

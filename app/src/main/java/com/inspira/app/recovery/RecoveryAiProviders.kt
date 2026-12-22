@@ -155,6 +155,8 @@ internal data class RecoveryAiTurn(
     val id: String = java.util.UUID.randomUUID().toString(),
     val action: MaterialAiAction? = null,
     val completedAt: Long = System.currentTimeMillis(),
+    val provider: RecoveryAiProvider? = null,
+    val helpful: Boolean? = null,
 )
 
 internal const val AiProbeQuestion = "Ответь одним словом OK."

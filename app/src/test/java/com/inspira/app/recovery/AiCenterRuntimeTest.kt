@@ -216,6 +216,8 @@ class AiCenterRuntimeTest {
             compose.onNodeWithTag("ai-center-chat").performClick()
             compose.onNodeWithContentDescription("Автовыбор модели").assertExists()
             compose.onNodeWithTag("ai-chat-send").performClick()
+            compose.onNodeWithText("Источники не найдены").assertIsDisplayed()
+            compose.onNodeWithText("Задать общий вопрос").performClick()
             val dialog = hasAnyAncestor(isDialog())
             compose.waitUntil(5_000) { compose.onAllNodes(hasText(primary.id + " · openrouter.ai") and dialog).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(primary.id + " · openrouter.ai") and dialog).assertExists()
@@ -370,6 +372,7 @@ class AiCenterRuntimeTest {
                 }
             }
             compose.onNodeWithTag("ai-mode-Research").performScrollTo().performClick()
+            compose.onNodeWithText(AiCenterTask.Compare.label).performClick()
             compose.onNodeWithTag("ai-center-run").assertIsNotEnabled()
             compose.onNodeWithTag("ai-center-select").performClick()
             compose.onNodeWithText("Второй источник").performClick()

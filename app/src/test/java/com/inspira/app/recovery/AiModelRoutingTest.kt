@@ -260,10 +260,13 @@ class AiModelRoutingTest {
         settings.verifyRoute(pending)
     }
 
-    @Test fun `quality prefers more context and pinning and reserve rules constrain the route`() {
+    @Test fun `quality does not treat larger context as a quality score and honors measured ranking`() {
         val quality = AiExecutionRules(mode = AiExecutionMode.Quality, reserveAllowed = false)
         val route = planAiModelRoute(config, "rev", true, cache, now, payload, rules = quality)
-        assertEquals(second.id, route.primary.model)
+        assertEquals(first.id, route.primary.model)
+        val measured = planAiModelRoute(config, "rev", true, cache, now, payload, rules = quality,
+            benchmarkQuality = mapOf(first.id to 30, second.id to 80))
+        assertEquals(second.id, measured.primary.model)
         assertNull(route.reserve)
         val pin = config.copy(model = first.id)
         val pinned = planAiModelRoute(pin, "rev", true, cache, now, payload, rules = quality, pinned = true)
