@@ -123,6 +123,8 @@ private fun RecoveryLibrary(
     var aiMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialPage by rememberSaveable { mutableIntStateOf(0) }
+    var aiPdfOpenRequest by rememberSaveable { mutableIntStateOf(0) }
+    var materialQuestion by remember { mutableStateOf("") }
     var aiMaterialAction by rememberSaveable { mutableStateOf<MaterialAiAction?>(null) }
     var contextualAi by rememberSaveable { mutableStateOf(false) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
@@ -457,6 +459,7 @@ private fun RecoveryLibrary(
         aiMaterialId = null
         aiMaterialAttachment = null
         aiMaterialPage = 0
+        materialQuestion = ""
         aiMaterialAction = null
         contextualAi = false
     }
@@ -493,7 +496,8 @@ private fun RecoveryLibrary(
     }
     fun openReferencedMaterial(id: String) = openReferencedMaterial(id, null)
     fun openReferencedPage(material: String, attachment: String, page: Int) {
-        aiMaterialPage = page - 1
+        aiPdfOpenRequest++
+        aiMaterialPage = (page - 1).coerceAtLeast(0)
         aiMaterialAttachment = attachment
         aiMaterialAction = MaterialAiAction.DocumentText
         contextualAi = true
@@ -781,10 +785,19 @@ private fun RecoveryLibrary(
         val entries = remember(ids, materialById) { ids.mapNotNull(materialById::get) }
         if (entries.isNotEmpty()) stateHolder.SaveableStateProvider(key) {
             RecoveryDetail(
-                entries, id, store, onBack = ::closeDetail,
+                entries, id, store, onBack = ::closeDetail, chat = aiChatSession,
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
                 onAnalyze = { id, attachment -> returnFromAi(); aiMaterialId = id; aiMaterialAttachment = attachment },
+                onMaterialQuestion = { id, attachment, question ->
+                    returnFromAi()
+                    materialQuestion = question
+                    aiMaterialAttachment = attachment
+                    contextualAi = true
+                    aiMaterialId = id
+                },
                 onContextualAi = { id, attachment, action ->
+                    materialQuestion = ""
+                    if (action == MaterialAiAction.DocumentText) aiPdfOpenRequest++
                     aiMaterialPage = 0
                     aiMaterialAttachment = attachment
                     aiMaterialAction = action
@@ -1083,8 +1096,8 @@ private fun RecoveryLibrary(
                     transitionSpec = {
                         if ((initialState == CatalogHomeScreen && targetState is CatalogMaterialScreen) ||
                             (initialState is CatalogMaterialScreen && targetState == CatalogHomeScreen)) {
-                            (fadeIn(tween(CoverMotionMs / 2, delayMillis = CoverMotionMs / 2, easing = LinearEasing))
-                                togetherWith fadeOut(tween(CoverMotionMs / 2, easing = LinearEasing))).using(null)
+                            (fadeIn(tween(CoverMotionMs, easing = LinearEasing))
+                                togetherWith fadeOut(tween(CoverMotionMs, easing = LinearEasing))).using(null)
                         } else (EnterTransition.None togetherWith ExitTransition.None).using(null)
                     },
                     contentKey = { if (it is CatalogMaterialScreen) it.readerKey else it },
@@ -1119,9 +1132,17 @@ private fun RecoveryLibrary(
                                     OtherLibraryScreen -> Unit
                                 }
                             }
-                        } else if (foreground) Box(Modifier.fillMaxSize().screenEntrance(
-                            if (loading) "loading" else if (aiMaterialId != null) "ai-material"
-                            else if (selected != null) "detail" else management?.name ?: nav)) {
+                        } else if (foreground) Box(Modifier.fillMaxSize().screenEntrance(when {
+                            loading -> "loading"
+                            noteEditorOpen -> "note-editor:${noteEditorId ?: newNoteFolder}"
+                            aiMaterialId != null -> "ai-material:$aiMaterialId:$aiMaterialAttachment:$aiMaterialAction"
+                            selected != null -> "detail:$selected"
+                            reelsOpen -> "reels"
+                            management != null -> management?.name.orEmpty()
+                            collectionAnalysis != null -> "collection-analysis:$collectionAnalysis"
+                            collection != null -> "collection:$collection"
+                            else -> nav
+                        })) {
                             if(loading)Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator();Spacer(Modifier.height(12.dp));Text("Восстановление локальной библиотеки…",fontSize=14.sp)}
                             else if (noteEditorOpen) key(noteEditorId, newNoteFolder) {
                                 val current = materialById[noteEditorId]
@@ -1144,7 +1165,7 @@ private fun RecoveryLibrary(
                                 val material = materialById[aiMaterialId]
                                 val action = aiMaterialAction
                                 val mode = when (action) {
-                                    MaterialAiAction.Frames, MaterialAiAction.Speech -> AiCenterMode.Video
+                                    MaterialAiAction.Frames, MaterialAiAction.Speech, MaterialAiAction.AnalyzeVideo -> AiCenterMode.Video
                                     MaterialAiAction.Slides -> AiCenterMode.Recognition
                                     else -> null
                                 }
@@ -1154,10 +1175,12 @@ private fun RecoveryLibrary(
                                 }
                                 else if (contextualAi && action == MaterialAiAction.DocumentText) {
                                     AiPdfWorkspace(material, aiMaterialAttachment, store, ::returnFromAi,
-                                        onOpenNote = { id -> openReferencedMaterial(id) }, initialPage = aiMaterialPage)
+                                        onOpenNote = { id -> openReferencedMaterial(id) }, initialPage = aiMaterialPage,
+                                        openRequest = aiPdfOpenRequest)
                                 }
                                 else if (contextualAi && mode == null) {
                                     MaterialAiChat(material, aiMaterialAttachment, action, store, aiChatSession, all,
+                                        initialQuestion = materialQuestion, onQuestionConsumed = { materialQuestion = "" },
                                         onOpenNote = { id -> openReferencedMaterial(id) }, onOpenVideoMark = ::openReferencedMaterial,
                                         onBack = ::returnFromAi)
                                 } else key(aiMaterialAttachment, action) {

@@ -16,6 +16,24 @@ import java.nio.ByteOrder
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class LocalVideoSpeechTest {
+    @Test fun slowContinuousSpeechGetsMoreTimeButRepeatedBuffersDoNotResetTheDeadline() {
+        var nanos = 0L
+        val progress = SpeechProgress { nanos }
+        for (buffer in 1..5) {
+            nanos += 90_000_000_000L
+            progress.check(buffer * 64_000L)
+        }
+        nanos += 100_000_000_000L
+        progress.check(5 * 64_000L)
+        progress.check(4 * 64_000L)
+        progress.check()
+        nanos += 80_000_000_000L
+        assertThrows(java.io.IOException::class.java) { progress.check(6 * 64_000L) }
+        val cold = SpeechProgress { nanos }
+        nanos += 180_000_000_000L
+        assertThrows(java.io.IOException::class.java) { cold.check() }
+    }
+
     @Test fun clipsDecodedAudioAtBothAbsoluteBoundaries() {
         val rate = 16_000
         val samples = 1_600
@@ -57,6 +75,18 @@ class LocalVideoSpeechTest {
     @Test fun editableDraftPreservesBothMillisecondTimestamps() {
         val result = ParsedTranscript(TranscriptFormat.PLAIN, listOf(TranscriptCue(1_234L, 3_908L, "Подготовьте тесто")))
         assertEquals(result.cues, parseAiTranscript(result.asWebVtt()).cues)
+    }
+
+    @Test fun splitsSpeechAtActualWordBoundariesForReview() {
+        val words = (0 until 27).map { index ->
+            JSONObject().put("word", "слово$index").put("start", index * .5 + .125).put("end", index * .5 + .40)
+        }
+        val cues = speechReviewCues(words, 180_000, 180_000, 196_000)
+        assertEquals(3, cues.size)
+        assertEquals(180_125L, cues.first().startMs)
+        assertEquals(193_400L, cues.last().endMs)
+        assertEquals("слово26", cues.last().text)
+        assertTrue(cues.all { it.endMs!! - it.startMs!! <= 7_000 })
     }
 
     @Test fun savedSpeechReclassifiesTheBoundVideoAndRespectsManualTopic() {

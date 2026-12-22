@@ -1,0 +1,4 @@
+package: name='com.inspira.app.recovery' versionCode='158' versionName='0.101.31-recovery' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+native-code: 'arm64-v8a' 'armeabi-v7a'
+Knowledge-Hub-0.101.31.apk: OCR present, delivery archives excluded, ZIP integrity verified
+69f83337d9a5b063b885196f6b8cf0a974d92f852f2f1a82c16ab2403160ba9e  Knowledge-Hub-0.101.31.apk

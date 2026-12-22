@@ -9,6 +9,7 @@ on:
       - 'gradle.properties'
       - 'gradlew'
       - 'tools/verify_recovery_apk.py'
+      - 'tools/instagram_audit/*.py'
       - '.github/workflows/recovery-android.yml'
   workflow_dispatch:
 
@@ -25,6 +26,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+      - name: Check import audit summaries
+        run: python3 -m unittest discover -s tools/instagram_audit -v
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

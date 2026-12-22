@@ -88,8 +88,9 @@ internal fun NoteAiEditSheet(
                         var replacement: AnnotatedString? = null
                         store.aiJobs.execute(AiJobInput(AiCenterTask.Text, AiJobKind.NoteEdit, emptyList(),
                             destination = approved.primary.provider.label, materialIds = listOfNotNull(noteId))) {
-                            replacement = reviseNoteWithAi(settings, RecoveryAiClient(context), approved, action, target, instruction)
-                            AiJobOutcome(AiCenterResult(AiCenterTask.Text, "", emptyList(), ""))
+                            val (edited, executionInfo) = reviseNoteWithAi(settings, RecoveryAiClient(context), approved, action, target, instruction)
+                            replacement = edited
+                            AiJobOutcome(AiCenterResult(AiCenterTask.Text, "", emptyList(), ""), executionInfo = executionInfo)
                         }
                         onResult(checkNotNull(replacement))
                     } catch (cancelled: CancellationException) { throw cancelled }

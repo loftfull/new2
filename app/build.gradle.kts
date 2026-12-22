@@ -14,6 +14,7 @@ android {
 
     // Only OCR ships by default. A private seed is available to local debug builds.
     sourceSets.getByName("main").assets.setSrcDirs(listOf(file("src/main/ocr-assets")))
+    sourceSets.getByName("androidTest").assets.srcDir("src/test/resources/social-api")
     val privateAssets = providers.gradleProperty("recoveryPrivateAssetsDir").orNull
     if (privateAssets != null && providers.gradleProperty("excludeRecoveryArchives").orNull != "true") {
         val supplied = File(privateAssets)
@@ -36,11 +37,13 @@ android {
         applicationId = "com.inspira.app.recovery"
         minSdk = 26
         targetSdk = 37
-        versionCode = 145
-        versionName = "0.101.18-recovery"
+        versionCode = 158
+        versionName = "0.101.31-recovery"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (providers.gradleProperty("recoveryArmOnly").orNull == "true") {
             ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        } else if (providers.gradleProperty("recoveryTestX86Only").orNull == "true") {
+            ndk.abiFilters += "x86_64"
         }
     }
 

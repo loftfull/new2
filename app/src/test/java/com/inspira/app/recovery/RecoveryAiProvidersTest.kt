@@ -103,5 +103,18 @@ class RecoveryAiProvidersTest {
         assertTrue(aiChatHttpError(302).contains("перенаправил"))
     }
 
+    @Test fun partialOrRefusedRepliesNeverCountAsSuccessfulText() {
+        for (reason in listOf("length", "tool_calls", "content_filter", "error")) {
+            val response = reply(JSONObject().put("content", "partial"))
+            response.getJSONArray("choices").getJSONObject(0).put("finish_reason", reason)
+            assertThrows(RecoveryAiServiceException::class.java) { parseAiChatReply(response) }
+        }
+        val reasoning = JSONArray().put(JSONObject().put("type", "reasoning").put("text", "private"))
+        assertThrows(RecoveryAiServiceException::class.java) { parseAiChatReply(reply(JSONObject().put("content", reasoning))) }
+        assertThrows(RecoveryAiServiceException::class.java) {
+            parseAiChatReply(reply(JSONObject().put("content", "reply").put("refusal", "refused")))
+        }
+    }
+
     private fun reply(message: JSONObject) = JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message)))
 }

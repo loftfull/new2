@@ -1,0 +1,4 @@
+SEMANTIC size=100 buildMs=6 queryMs=0
+SEMANTIC size=1000 buildMs=40 queryMs=1
+SEMANTIC size=10000 buildMs=320 queryMs=5
+SEMANTIC size=50000 buildMs=1270 queryMs=10

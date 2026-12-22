@@ -1,0 +1,18 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+V2 Signer: certificate DN: CN=Knowledge Hub Recovery Local, OU=Development
+V2 Signer: certificate SHA-256 digest: cebd6b332f1b14eb0608a2a2c3dc38da89369fc29098d2fbbb6683a18ed88ada
+V2 Signer: certificate SHA-1 digest: ea589acdaaa087a0ca543c22062c0764f321710d
+V2 Signer: certificate MD5 digest: 30bf55c83a6a8abf0c86a1a574457934
+V2 Signer: key algorithm: RSA
+V2 Signer: key size (bits): 3072
+V2 Signer: public key SHA-256 digest: 504f338225763f60b8b17f7907774e0bd1259989697b198ba3dec6976fdc44f9
+V2 Signer: public key SHA-1 digest: 2fc950cd88d5fa25e9abce33b89d006016f499ec
+V2 Signer: public key MD5 digest: 7496e258c984ca0400035de3fc83fab3

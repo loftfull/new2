@@ -11,6 +11,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +43,10 @@ internal fun aiResultLink(address: String): String? = address.toHttpUrlOrNull()
 @Composable
 internal fun AiResultDocument(body: String, modifier: Modifier = Modifier, onLink: ((String) -> Unit)? = null) {
     val document = remember(body) { parseAiResultDocument(body) }
+    val links = remember(body, onLink != null) {
+        if (onLink == null || "http" !in body.lowercase()) emptyList()
+        else linksFromText(recoveryAiPrefix(body, AiCenterAnswerLimit)).mapNotNull(::aiResultLink).distinct()
+    }
     SelectionContainer(modifier.fillMaxWidth().testTag("ai-result-document")) {
         var limit by remember(body) { mutableIntStateOf(32) }
         val count = remember(document) { document.children().count() }
@@ -47,6 +54,17 @@ internal fun AiResultDocument(body: String, modifier: Modifier = Modifier, onLin
             ResultBlocks(document, onLink, depth = 0, limit = limit)
             if (count > limit) TextButton(onClick = { limit += 32 }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
                 Text("Показать ещё")
+            }
+            if (links.isNotEmpty() && onLink != null) {
+                var showLinks by remember(body) { mutableStateOf(false) }
+                TextButton(onClick = { showLinks = !showLinks }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                    Text(if (showLinks) "Скрыть ссылки" else "Ссылки · ${links.size}")
+                }
+                if (showLinks) links.forEach { address ->
+                    TextButton(onClick = { onLink(address) }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget)) {
+                        Text(address, Modifier.fillMaxWidth(), style = HubType.Body, color = HubPalette.Accent)
+                    }
+                }
             }
         }
     }
@@ -73,7 +91,7 @@ private fun ResultBlocks(parent: Node, onLink: ((String) -> Unit)?, depth: Int, 
                 is BlockQuote -> Row(Modifier.fillMaxWidth().background(HubPalette.Soft, RoundedCornerShape(8.dp)).padding(8.dp)) {
                     Box(Modifier.weight(1f)) { ResultBlocks(node, onLink, depth + 1) }
                 }
-                is FencedCodeBlock -> ResultCode(node.literal)
+                is FencedCodeBlock -> ResultCode(node.literal, node.info.orEmpty().substringBefore(' ').take(24))
                 is IndentedCodeBlock -> ResultCode(node.literal)
                 is TableBlock -> ResultTable(node, onLink)
                 is ThematicBreak -> HorizontalDivider(color = HubPalette.Border)
@@ -85,24 +103,44 @@ private fun ResultBlocks(parent: Node, onLink: ((String) -> Unit)?, depth: Int, 
 }
 
 @Composable
-private fun ResultCode(code: String) {
-    Box(Modifier.fillMaxWidth().background(HubPalette.Soft, RoundedCornerShape(8.dp))
-        .horizontalScroll(rememberScrollState()).padding(8.dp).testTag("ai-result-code")) {
-        Text(code.trimEnd('\n'), style = HubType.Body.copy(fontFamily = FontFamily.Monospace),
-            color = HubPalette.Ink, softWrap = false)
+private fun ResultCode(code: String, language: String = "") {
+    val app = LocalContext.current
+    Column(Modifier.fillMaxWidth().background(HubPalette.Soft, RoundedCornerShape(HubDimensions.FieldRadius))
+        .testTag("ai-result-code")) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(language.ifBlank { "Код" }, Modifier.weight(1f), style = HubType.Metadata, color = HubPalette.Muted)
+            HubIcon("copy", "Копировать код", { copyAiResult(app, code) })
+        }
+        Text(code.trimEnd('\n'), Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            style = HubType.Body.copy(fontFamily = FontFamily.Monospace), color = HubPalette.Ink, softWrap = false)
     }
 }
 
 @Composable
 private fun ResultTable(table: TableBlock, onLink: ((String) -> Unit)?) {
-    val columns = remember(table) { table.children().firstOrNull()?.firstChild?.children()?.count() ?: 1 }
-    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("ai-result-table")) {
-        Column(Modifier.width((134 * columns).dp)) {
+    val headers = remember(table) { table.firstChild?.firstChild?.children()?.map {
+        ResultInline(it, null).text
+    }?.toList().orEmpty() }
+    if (headers.isEmpty()) return
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("ai-result-table")) {
+        val density = LocalDensity.current
+        // Reserve room for the headings, then share any space left among the columns.
+        val widths = remember(headers, measurer, density, maxWidth) {
+            val minimum = headers.map { label ->
+                val title = measurer.measure(AnnotatedString(label.take(80)), HubType.CardTitle).size.width
+                maxOf(64.dp * density.fontScale, with(density) { title.toDp() } + HubDimensions.ItemGap * 2 + 1.dp)
+                    .coerceAtMost(180.dp * density.fontScale)
+            }
+            val extra = (maxWidth - minimum.reduce { a, b -> a + b }).coerceAtLeast(0.dp) / headers.size
+            minimum.map { it + extra }
+        }
+        Column(Modifier.horizontalScroll(rememberScrollState())) {
             for (section in table.children()) {
                 for (row in section.children()) {
                     Row(Modifier.background(if (section is TableHead) HubPalette.Soft else HubPalette.Surface)) {
-                        for (cell in row.children()) {
-                            Text(ResultInline(cell, onLink), Modifier.width(134.dp).padding(8.dp),
+                        for ((index, cell) in row.children().withIndex()) {
+                            Text(ResultInline(cell, onLink), Modifier.width(widths.getOrElse(index) { 134.dp }).padding(HubDimensions.ItemGap),
                                 style = if (section is TableHead) HubType.CardTitle else HubType.Body, color = HubPalette.Ink)
                         }
                     }

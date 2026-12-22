@@ -135,9 +135,12 @@ internal class RecoveryAiChatSession(
     val acrossConnectionsEnabled: Boolean
         get() = executionRules.chooseAcrossConnections && executionRules.allowsCloud && !settings.modelPinned(config.provider)
 
+    fun routeBlocker(image: Boolean, requireZeroPrice: Boolean = false): String? =
+        settings.routeBlocker(config, image, allowAcrossConnections = true, requireZeroPrice = requireZeroPrice)
+
     fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?,
         retainAttachment: Boolean = false, references: List<AiCenterSource> = emptyList(), indexedSources: Boolean = false,
-        action: MaterialAiAction? = null, includeHistory: Boolean = true): RecoveryChatRequest {
+        action: MaterialAiAction? = null, includeHistory: Boolean = true, requireZeroPrice: Boolean = false): RecoveryChatRequest {
         val history = if (includeHistory) aiChatHistory(turns) else emptyList()
         val text = if (attached is RecoveryChatAttachment.Photo) null else {
             aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context,
@@ -147,10 +150,11 @@ internal class RecoveryAiChatSession(
             val conversationBytes = history.sumOf {
                 it.question.toByteArray(Charsets.UTF_8).size.toLong() + it.answer.toByteArray(Charsets.UTF_8).size
             } + question.toByteArray(Charsets.UTF_8).size
-            conversationBytes + AiReplyTokenLimit + 8_192
+            conversationBytes + (attached.evidence?.excerpt()?.toByteArray()?.size ?: 0) + AiReplyTokenLimit + 8_192
         } else null
         val ratings = aiChatQualityScores(this.history, attached is RecoveryChatAttachment.Photo, action)
-        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext, allowAcrossConnections = true, qualityScores = ratings),
+        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext, allowAcrossConnections = true,
+            qualityScores = ratings, requireZeroPrice = requireZeroPrice),
             question, attached, history, retainAttachment, references, indexedSources, action, includeHistory)
     }
 
@@ -226,7 +230,7 @@ internal class RecoveryAiChatSession(
         val chosen = request.route.primary
         val question = request.question
         val attached = request.attachment
-        val source = (attached as? RecoveryChatAttachment.Source)?.context
+        val source = (attached as? RecoveryChatAttachment.Source)?.context ?: (attached as? RecoveryChatAttachment.Photo)?.evidence
         val photo = attached as? RecoveryChatAttachment.Photo
         if (photo != null && (!chosen.supportsChatVision || chosen.provider == RecoveryAiProvider.OpenRouter && !request.route.requiresImage)) return
         pending = request
@@ -242,7 +246,8 @@ internal class RecoveryAiChatSession(
                             verifyOwner = verifySource)
                     }
                     answer = response
-                    AiJobOutcome(AiCenterResult(AiCenterTask.ResearchAnswer, "", emptyList(), ""))
+                    AiJobOutcome(AiCenterResult(AiCenterTask.ResearchAnswer, "", emptyList(), ""),
+                        executionInfo = request.route.jobExecutionInfo(response))
                 }
                 val input = AiJobInput(AiCenterTask.ResearchAnswer, AiJobKind.Chat, request.references.map(AiCenterSource::reference),
                     destination = chosen.provider.label)

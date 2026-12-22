@@ -1,0 +1,1 @@
+12-22 21:49:35.181  7186  7309 I KnowledgeNeural: finance/weather/hair = [0.61954546, 0.33632296, 0.4343302]

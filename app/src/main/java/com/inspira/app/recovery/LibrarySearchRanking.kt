@@ -9,6 +9,7 @@ internal enum class LibrarySearchField(val label: String) {
     Note("В заметке"),
     Tag("В тегах"),
     Topic("В теме"),
+    Video("Речь и кадры"),
     Ocr("В распознанном тексте"),
     Text("В тексте"),
     Source("Источник"),
@@ -39,13 +40,8 @@ internal fun librarySearchHighlights(text: String, query: String): List<IntRange
 
 /** Index and ranking read the same OCR revision. Removed images and superseded drafts are excluded. */
 internal fun LibraryEntry.activeSearchScans(): List<String> {
-    val mediaText = json.optJSONObject("recoveryMediaOcr") ?: return emptyList()
-    if (mediaText.length() == 0) return emptyList()
-    val activeAssets = visualAttachments.mapTo(hashSetOf()) { it.text("id") to it.text("sha256") }
-    return mediaText.keys().asSequence().mapNotNull { id ->
-        mediaText.optJSONObject(id)?.takeIf { (id to it.text("sha256")) in activeAssets }
-            ?.let { it.text("editedText").ifBlank { it.text("text") } }
-    }.toList()
+    if ((json.optJSONObject("recoveryMediaOcr")?.length() ?: 0) == 0) return emptyList()
+    return MaterialIntelligence(this).scans.map { it.text }
 }
 
 internal fun LibraryEntry.indexedReaderSearchText(): List<String> {
@@ -119,6 +115,7 @@ private fun rankLibraryHit(entry: LibraryEntry, terms: List<String>, tags: List<
     tags.forEach { consider(LibrarySearchField.Tag, it) }
     val topic = listOfNotNull(entry.topic, entry.topicSection).joinToString(" › ")
     consider(LibrarySearchField.Topic, topic)
+    entry.searchableVideoText().forEach { consider(LibrarySearchField.Video, it) }
     entry.activeSearchScans().forEach { consider(LibrarySearchField.Ocr, it) }
     val readerField = if (entry.json.text("recoveryPartKind") == "Скан") LibrarySearchField.Ocr else LibrarySearchField.Text
     entry.indexedReaderSearchText().forEach { consider(readerField, it) }
@@ -137,6 +134,7 @@ private val LibrarySearchField.priority: Int
         LibrarySearchField.Note -> 56
         LibrarySearchField.Tag -> 48
         LibrarySearchField.Topic -> 42
+        LibrarySearchField.Video -> 35
         LibrarySearchField.Ocr -> 36
         LibrarySearchField.Text -> 28
         LibrarySearchField.Source -> 20

@@ -122,7 +122,7 @@ class AiCenterVisionTest {
         val photo = testPhoto("requires-key.png")
         val context = RuntimeEnvironment.getApplication()
         val settings = RecoveryAiSettings(context)
-        settings.save(openAi, "", false)
+        settings.save(openAi, "", false, executionRules = AiExecutionRules(paidDaily = 1, paidMonthly = 1))
         val route = settings.prepareRoute(openAi, null)
         val consent = confirmAiCenterVision(openAi, photo)
         val error = assertThrows(RecoveryAiServiceException::class.java) {

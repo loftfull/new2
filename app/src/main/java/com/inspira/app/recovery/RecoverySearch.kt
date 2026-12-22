@@ -246,9 +246,11 @@ internal fun LibrarySearchSheet(
         focusManager.clearFocus()
         update()
     }
-    LaunchedEffect(searchKey, result, computingFormat) {
-        if ((!computingFormat || !showsMaterials) && (query.isEmpty() || !showsMaterials || result != null) && settledSearch != searchKey) {
-            list.scrollToItem(0)
+    // A late insertion before a keyed material preserves its position, hiding the new sections.
+    val waitingForDestinations = onOpenDestination != null && showsDestinations && foundDestinations == null
+    LaunchedEffect(searchKey, result, computingFormat, waitingForDestinations) {
+        if (!waitingForDestinations && (!computingFormat || !showsMaterials) && (query.isEmpty() || !showsMaterials || result != null) && settledSearch != searchKey) {
+            list.requestScrollToItem(0)
             settledSearch = searchKey
         }
     }
@@ -305,8 +307,7 @@ internal fun LibrarySearchSheet(
                 if (result.failed) TextButton(onClick = { retry++ }) { Text("Повторить поиск") }
                 else LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            if (restoringScroll && ((onOpenDestination != null && showsDestinations && foundDestinations == null) ||
-                    (result == null && query.isNotBlank() && showsMaterials))) {
+            if (waitingForDestinations || (restoringScroll && result == null && query.isNotBlank() && showsMaterials)) {
                 HubLoadingState("Ищем в библиотеке", Modifier.weight(1f))
             } else LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("search-results"), state = list,
                 contentPadding = PaddingValues(bottom = 10.dp),

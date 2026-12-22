@@ -1,0 +1,6 @@
+catalog: 10000 rows, 8 smart rules; median write + targeted projection 2.62 ms; full projection only 90.91 ms
+SEMANTIC size=100 buildMs=11 queryMs=0
+SEMANTIC size=1000 buildMs=97 queryMs=1
+SEMANTIC size=10000 buildMs=877 queryMs=8
+SEMANTIC size=50000 buildMs=1611 queryMs=16
+search: 10000 matches; median title preview 6.01 ms, snapshot rank 3426.04 ms, cold payload rank 3337.59 ms

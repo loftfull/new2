@@ -155,3 +155,61 @@ internal fun arrangeOcrTable(fragments: List<OcrFragment>): String? {
         }
     }
 }
+
+// Wide gutters and recurring column starts are required before presenting a grid.
+internal fun detectOcrGrid(fragments: List<OcrFragment>): List<List<String>>? =
+    detectOcrGridCells(fragments)?.map { row -> row.map { it.text } }
+
+internal fun detectOcrGridCells(fragments: List<OcrFragment>): List<List<OcrFragment>>? {
+    val boxes = fragments.filter { it.height > 0 && it.text.isNotBlank() }
+    if (boxes.size !in 6..2_000) return null
+    val rowHeight = boxes.map(OcrFragment::height).sorted()[boxes.size / 2]
+    val rows = mutableListOf<MutableList<OcrFragment>>()
+    boxes.sortedBy(OcrFragment::center).forEach { box ->
+        val row = rows.lastOrNull()
+        if (row == null || box.center - row.first().center > rowHeight * .56f) rows += mutableListOf(box)
+        else row += box
+    }
+    val cells = rows.map { row ->
+        val columns = mutableListOf<MutableList<OcrFragment>>()
+        for (word in row.sortedBy(OcrFragment::left)) {
+            val cell = columns.lastOrNull()
+            if (cell == null || word.left - cell.maxOf { it.right } > rowHeight * 1.8f) columns += mutableListOf(word)
+            else cell += word
+        }
+        columns
+    }
+    for ((start, header) in cells.withIndex()) {
+        if (header.size !in 2..8 || header.any { cell -> cell.none { word -> word.text.any(Char::isLetter) } }) continue
+        val block = cells.drop(start + 1).take(59).takeWhile { row ->
+            row.size == header.size && row.zip(header).all { (value, heading) ->
+                abs(value.first().left - heading.first().left) <= rowHeight * 1.25f ||
+                    abs(value.last().right - heading.last().right) <= rowHeight * 1.25f
+            }
+        }
+        if (block.size < 2) continue
+        val numericColumn = header.indices.any { column ->
+            block.count { row -> row[column].joinToString(" ", transform = OcrFragment::text)
+                .let { it.count(Char::isDigit) > it.count(Char::isLetter) } } * 4 >= block.size * 3
+        }
+        if (!numericColumn && (header.size < 3 || block.size < 3)) continue
+        return (listOf(header) + block).map { row ->
+            row.map { cell ->
+                OcrFragment(cell.first().left, cell.minOf(OcrFragment::top), cell.maxOf(OcrFragment::right),
+                    cell.maxOf(OcrFragment::bottom), cell.joinToString(" ", transform = OcrFragment::text).take(120))
+            }
+        }
+    }
+    return null
+}
+
+internal fun ocrGridMarkdown(table: List<List<String>>): String = buildString {
+    val cellLimit = (12_000 / (table.size * table.first().size)).coerceAtMost(120)
+    fun row(values: List<String>) = appendLine(values.joinToString(" | ", "| ", " |") { cell ->
+        cell.take(cellLimit).replace(Regex("[\\\\|`*_~<>\\[\\]!]")) { "\\" + it.value }
+    })
+    val header = table.first()
+    row(header)
+    row(List(header.size) { "---" })
+    table.drop(1).forEach { row(it) }
+}.trimEnd()

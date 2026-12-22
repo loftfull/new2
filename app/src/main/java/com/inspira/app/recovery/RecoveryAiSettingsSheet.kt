@@ -94,9 +94,12 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
     var zeroCost by rememberSaveable { mutableStateOf(session.executionRules.zeroCost) }
     var reserveAllowed by rememberSaveable { mutableStateOf(session.executionRules.reserveAllowed) }
     var acrossConnections by rememberSaveable { mutableStateOf(session.executionRules.chooseAcrossConnections) }
+    var daily by rememberSaveable { mutableStateOf(session.executionRules.paidDaily.toString()) }
+    var monthly by rememberSaveable { mutableStateOf(session.executionRules.paidMonthly.toString()) }
     var pinned by rememberSaveable { mutableStateOf(session.modelPinned(selected)) }
     var makeActive by rememberSaveable { mutableStateOf(selected == session.config.provider) }
-    val executionRules = AiExecutionRules(executionMode, cloudAllowed, zeroCost, reserveAllowed, acrossConnections)
+    val executionRules = AiExecutionRules(executionMode, cloudAllowed, zeroCost, reserveAllowed, acrossConnections,
+        daily.toIntOrNull() ?: 0, monthly.toIntOrNull() ?: 0)
     var model by rememberSaveable { mutableStateOf(session.config.model) }
     var endpoint by rememberSaveable { mutableStateOf(session.config.customUrl) }
     var key by remember { mutableStateOf("") }
@@ -216,8 +219,14 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                                 style = HubType.Metadata, color = HubPalette.Muted,
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         }
-                        Text(if (candidate.supportsChatVision) "Текст и изображения в чате" else "Текст",
-                            color = HubPalette.Muted, style = HubType.Metadata)
+                        val listed = catalog?.takeIf { selected == RecoveryAiProvider.OpenRouter && it.isFresh(System.currentTimeMillis()) }
+                            ?.models?.find { it.id == candidate.model }
+                        Text(when {
+                            listed?.supportsImages == true -> "По каталогу · текст и изображения"
+                            listed != null -> "По каталогу · текст"
+                            candidate.supportsChatVision -> "Поддержка изображений у модели не подтверждена"
+                            else -> "Текст"
+                        }, color = HubPalette.Muted, style = HubType.Metadata)
                         if (selected.keyConsoleUrl.isNotEmpty()) {
                             OutlinedButton(onClick = { openPage(selected.keyConsoleUrl) }, enabled = !busy,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-provider-console")) {
@@ -283,18 +292,21 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                         }
                     }
                     AiSettingsTab.Models -> {
+                        NeuralSearchSettings()
                         Text(selected.label, style = HubType.Section)
                         val public = selected == RecoveryAiProvider.OpenRouter
                         val snapshot = selectedModels[selected]
-                        val options = if (public) catalog?.models.orEmpty().map {
-                            ProviderModel(it.id, it.name, it.contextLength, setOf("text"), setOf("text"), zeroPrice = true)
-                        } else snapshot?.models.orEmpty()
                         val fetchedAt = if (public) catalog?.updatedAt else snapshot?.updatedAt
                         val fresh = if (public) catalog?.isFresh(System.currentTimeMillis()) else snapshot?.isFresh(System.currentTimeMillis())
+                        val options = if (public) catalog?.models.orEmpty().map {
+                            val inputs = if (it.supportsImages) setOf("text", "image") else setOf("text")
+                            ProviderModel(it.id, it.name, it.contextLength, inputs, setOf("text"), zeroPrice = fresh == true)
+                        } else snapshot?.models.orEmpty()
                         OutlinedTextField(model, { model = recoveryAiPrefix(it, 160) },
                             Modifier.fillMaxWidth().testTag("ai-model-id"), enabled = !busy, label = { Text("ID модели") },
                             singleLine = true, shape = fieldShape, colors = fieldColors)
-                        HubSelectionRow("Закрепить модель", pinned, { pinned = !pinned }, enabled = !busy, multiple = true)
+                        HubSelectionRow("Закрепить модель", pinned && candidate.canPinModel, { pinned = !pinned },
+                            enabled = !busy && candidate.canPinModel, multiple = true)
                         TextButton(onClick = {
                             catalogLoading = true
                             catalogError = null
@@ -341,7 +353,9 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                             matches.take(limit).forEach { option ->
                                 val supporting = buildList {
                                     if (option.name != option.id) add(option.id)
-                                    if (option.input.isNotEmpty() && option.output.isNotEmpty()) add("Текст")
+                                    if (fresh == true && option.input.isNotEmpty() && option.output.isNotEmpty()) {
+                                        add(if ("image" in option.input) "Текст и изображения" else "Текст")
+                                    }
                                     option.contextWindow?.let { add("$it токенов") }
                                     add(if (option.zeroPrice) "Нулевая цена" else "Тариф и возможности не указаны")
                                 }.joinToString(" · ")
@@ -367,6 +381,20 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                             enabled = !busy, multiple = true)
                         HubSelectionRow("Только запросы с пределом цены 0", zeroCost, { zeroCost = !zeroCost },
                             enabled = !busy, multiple = true)
+                        Text("Платные запросы", style = HubType.CardTitle)
+                        Text("OpenAI и DeepSeek вместе. Ноль в любом поле отключает отправку. Учитываются попытки, включая ошибки. Периоды по UTC. Стоимость зависит от тарифа, сумма не ограничена.",
+                            color = HubPalette.Muted, style = HubType.Metadata)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("В сутки" to daily, "В месяц" to monthly).forEachIndexed { index, (label, value) ->
+                                OutlinedTextField(value, { input ->
+                                    if (input.length <= 5 && input.all { it in '0'..'9' }) {
+                                        if (index == 0) daily = input else monthly = input
+                                    }
+                                }, Modifier.weight(1f), enabled = !busy && executionRules.allowsCloud && !executionRules.requiresFree,
+                                    singleLine = true, label = { Text(label) }, shape = fieldShape, colors = fieldColors,
+                                    keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                            }
+                        }
                         HubSelectionRow("Разрешить согласованную резервную модель", reserveAllowed, { reserveAllowed = !reserveAllowed },
                             enabled = !busy, multiple = true)
                         HubSelectionRow("Автовыбор между подключениями", acrossConnections, { acrossConnections = !acrossConnections },
@@ -488,4 +516,49 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
             }, enabled = route != null) { Text("Проверить") } },
             dismissButton = { TextButton(onClick = { probe = null }) { Text("Отмена") } })
     }
+}
+
+@Composable
+private fun NeuralSearchSettings() {
+    val context = LocalContext.current
+    val root = remember(context) { semanticFolder(context) }
+    var installed by remember(root) { mutableStateOf(false) }
+    var checking by remember(root) { mutableStateOf(true) }
+    var damaged by remember(root) { mutableStateOf(false) }
+    LaunchedEffect(root) {
+        installed = withContext(Dispatchers.IO) { runCatching { LocalSemanticSearch.verifiedFiles(root) }.getOrDefault(false) }
+        damaged = root.exists() && (!installed || LocalSemanticSearch.unavailable())
+        checking = false
+    }
+    var operation by remember { mutableStateOf<Job?>(null) }
+    var failure by remember { mutableStateOf(false) }
+    var received by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    Text("Нейропоиск · RuBERT", style = HubType.Section)
+    if (checking) {
+        Text("Проверка модели…", style = HubType.Metadata)
+        return
+    }
+    Text(if (damaged) "Не удалось использовать модель. Работает текстовый поиск."
+        else if (installed) "Модель установлена. При исследовании сравнивается до 48 фрагментов на устройстве."
+        else "Дополняет текстовый поиск по смыслу в исследовании. Модель загружается с Hugging Face. Материалы остаются на устройстве при поиске.",
+        style = HubType.Metadata, color = HubPalette.Muted)
+    if (failure) Text("Проверьте подключение и свободное место. Текстовый поиск доступен.", color = HubPalette.Danger)
+    if (operation != null) TextButton(onClick = { operation?.cancel() }) { Text("Отменить · $received МБ") }
+    else TextButton(onClick = {
+        received = 0
+        failure = false
+        operation = scope.launch {
+            try {
+                if (installed || damaged) withContext(Dispatchers.IO) { LocalSemanticSearch.remove(root) }
+                else LocalSemanticSearch.install(root) { received = it }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { failure = true }
+            finally {
+                installed = semanticInstalled(root)
+                damaged = root.exists() && (!installed || LocalSemanticSearch.unavailable())
+                operation = null
+            }
+        }
+    }) { Text(if (installed || damaged) "Удалить модель" else "Скачать · 118 МБ") }
 }

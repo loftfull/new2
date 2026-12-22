@@ -8,6 +8,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -90,6 +94,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     viewportHeight: Dp? = null,
     fullWidthVideo: Boolean = false,
     onSlideSettled: ((String) -> Unit)? = null,
+    compact: Boolean = false,
 ) {
     if (assets.isEmpty()) return
     val initialPage = assets.indexOfFirst { it.text("id") == initialAssetId }.coerceAtLeast(0)
@@ -206,6 +211,26 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                 }
             }
         }
+        if (assets.size > 1) {
+            val strip = rememberLazyListState()
+            LaunchedEffect(settledIndex) {
+                if (strip.layoutInfo.visibleItemsInfo.none { it.index == settledIndex && it.offset >= 0 &&
+                    it.offset + it.size <= strip.layoutInfo.viewportEndOffset }) strip.animateScrollToItem(settledIndex)
+            }
+            LazyRow(Modifier.padding(top = 8.dp), state = strip, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(assets.size, key = { assets[it].text("id") }) { index ->
+                    val asset = assets[index]
+                    val file = store.localFile(asset)
+                    val movie = asset.text("mimeType").startsWith("video/")
+                    val shape = RoundedCornerShape(8.dp)
+                    LocalPicture(file.takeUnless { movie }, "Слайд ${index+1} из ${assets.size}",
+                        Modifier.size(52.dp).clip(shape)
+                            .border(2.dp, if (index == selectedIndex) HubPalette.Accent else Color.Transparent, shape)
+                            .clickable { scope.launch { pager.animateScrollToPage(index, animationSpec = androidx.compose.animation.core.tween(210)) } }
+                            .padding(3.dp).clip(shape), fit = true, target = 128, videoFile = file.takeIf { movie }, preferVideoFrame = movie)
+                }
+            }
+        }
         if (image) {
             CarouselPhotoOriginLabel(current)
             if (assets.size > 1) Text("${selectedIndex + 1} / ${assets.size}", Modifier.testTag("inline-media-counter"),
@@ -213,10 +238,21 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
                 HubIcon("crop", "Обрезать и редактировать фото", { onEdit(current) })
                 HubIcon("scan", "Распознать текст на фото", { onScan(current) })
-                onCollect?.let { HubIcon("folder", "Только это фото в коллекцию", { it(current) }) }
+                if (!compact) onCollect?.let { HubIcon("folder", "Только это фото в коллекцию", { it(current) }) }
                 onSave?.let { HubIcon("download", "Скачать фото", { it(current) }) }
                 onShare?.let { HubIcon("share", "Поделиться фото", { it(current) }) }
-                onRemove?.let { HubIcon("trash", "Убрать из карусели", { it(current) }, color = HubPalette.Danger) }
+                onRemove?.let { remove ->
+                    Box {
+                        var menu by remember(current) { mutableStateOf(false) }
+                        HubIcon("more", "Действия со слайдом", { menu = true })
+                        HubMenu(menu, { menu = false }) {
+                            if (compact) onCollect?.let { collect ->
+                                HubMenuAction("Только это фото в коллекцию") { menu = false; collect(current) }
+                            }
+                            HubMenuAction("Убрать из карусели", destructive = true) { menu = false; remove(current) }
+                        }
+                    }
+                }
             }
         } else if (assets.size > 1) {
             Text("${selectedIndex + 1} / ${assets.size}", Modifier.testTag("inline-media-counter"),
@@ -534,6 +570,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     onSave: (String?) -> Unit,
     fresh: Boolean = false,
     sourceImage: File? = null,
+    grid: List<List<String>>? = null,
     versions: List<JSONObject> = emptyList(),
     stale: Boolean = false,
     onActivateVersion: (String) -> Unit = {},
@@ -547,6 +584,11 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     var feedback by rememberSaveable { mutableStateOf<String?>(null) }
     var beforeCheck by rememberSaveable { mutableStateOf<String?>(null) }
     var showOriginal by rememberSaveable(displayed, original) { mutableStateOf(false) }
+    val document = remember(displayed) { structureAiDocument(displayed) }
+    val documentFields = document.fields.takeIf { it.size >= 2 }.orEmpty()
+    val sourceGrid = grid.takeIf { saved.isBlank() || saved == original }
+    val structured = documentFields.isNotEmpty() || sourceGrid != null || document.table != null
+    var showDocument by rememberSaveable(displayed, original, sourceGrid) { mutableStateOf(structured) }
     var compareWithPhoto by rememberSaveable { mutableStateOf(false) }
     var reviewRevision by rememberSaveable { mutableStateOf<String?>(null) }
     val review = versions.drop(1).firstOrNull { it.ocrRevision() == reviewRevision }
@@ -591,16 +633,20 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             if (stale) Text("Активная версия изменилась. Можно скопировать этот черновик и открыть актуальную версию заново.",
                 color = HubPalette.Danger, fontSize = 13.sp)
             val hasTextVersions = !editing && saved.isNotBlank() && original.isNotBlank() && saved != original
-            if (sourceImage != null || hasTextVersions) Row(
+            if (sourceImage != null || hasTextVersions || structured) Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (sourceImage != null) CompactChip("Сверить с фото", selected = compareWithPhoto, icon = "image", dense = true) {
                     compareWithPhoto = !compareWithPhoto
                 }
+                if (!editing && structured) {
+                    CompactChip(if (documentFields.isNotEmpty()) "Документ" else "Таблица", selected = showDocument) { showDocument = true; showOriginal = false }
+                    CompactChip("Текст", selected = !showDocument && !showOriginal) { showDocument = false; showOriginal = false }
+                }
                 if (hasTextVersions) {
-                    CompactChip("Сохранённый текст", selected = !showOriginal) { showOriginal = false }
-                    CompactChip("Исходный OCR", selected = showOriginal) { showOriginal = true }
+                    if (!structured) CompactChip("Сохранённый текст", selected = !showOriginal) { showOriginal = false }
+                    CompactChip("Исходный OCR", selected = showOriginal) { showDocument = false; showOriginal = true }
                 }
             }
             if (!editing && versions.size > 1) {
@@ -636,7 +682,15 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             } else {
                 Column(Modifier.weight(1f, fill = false).heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                     androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(current, fontSize = 16.sp, lineHeight = 24.sp, color = HubPalette.Ink)
+                        if (showDocument && structured) Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AiDocumentFields(document, documentFields)
+                            (sourceGrid?.let(::ocrGridMarkdown) ?: document.table)?.let { table ->
+                                Text("Распознанный фрагмент таблицы", style = HubType.Metadata, color = HubPalette.Muted)
+                                AiResultDocument(table)
+                            }
+                        } else Text(current, fontSize = 16.sp, lineHeight = 24.sp, color = HubPalette.Ink)
                     }
                 }
             }

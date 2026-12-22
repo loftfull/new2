@@ -86,7 +86,17 @@ class LocalVideoSpeechDeviceTest {
         assertTrue("The video fixture must exist", file.isFile)
         val language = LocalSpeechLanguage.English
         assertTrue("Install the English speech model first", localSpeechModelInstalled(context, language))
-        val evidence = inspectLocalAiVideo(context, file, checkNotNull(readAiVideoDuration(file)), language)
+        val duration = checkNotNull(readAiVideoDuration(file))
+        val evidence = if (args.getString("combined_ocr") == "tesseract") {
+            // Exercise the same orchestration with the low-cost frame reader on software emulators.
+            val audio = AiAudioCoverageTracker()
+            inspectAiVideo(duration, recognizeSpeech = {
+                transcribeLocalVideo(context, file, language, maxDurationMs = duration,
+                    onAudioRead = audio::add, splitForReview = true)
+            }, recognizeFrames = { scanAiVideoFrames(context, file, duration, level = AiVideoLevel.Quick) })
+                .copy(level = AiVideoLevel.Standard, audioCoverage = audio.result())
+        } else inspectLocalAiVideo(context, file, duration, language)
+        android.util.Log.i("CombinedVideo", "duration=$duration coverage=${evidence.audioCoverage} frames=${evidence.frameCoverageLabel()} issues=${evidence.speechIssue} ${evidence.frameIssue}")
         assertNull(evidence.speechIssue, evidence.speechIssue)
         assertNull(evidence.frameIssue, evidence.frameIssue)
         assertTrue("Expected timestamped speech", evidence.transcript?.cues.orEmpty().any { it.startMs != null })
@@ -99,10 +109,14 @@ class LocalVideoSpeechDeviceTest {
             val id = store.saveSharedContent("Контрольное видео", attachments)
             val material = checkNotNull(store.find(id))
             val result = aiVideoEvidenceResult(material, video, evidence)
+            android.util.Log.i("CombinedVideo", result.text.take(800))
             assertEquals("Локальный анализ · речь и выборочные кадры", result.engine)
             assertEquals(attachmentId, result.sources.single().attachmentId)
             assertTrue(result.text.contains("### Речь ·"))
-            assertTrue(result.text.contains("### Кадр ·"))
+            val marks = result.sources.single().videoMarks
+            assertTrue(marks.any { it.frame } && marks.any { !it.frame })
+            // Paired frames are presented alongside the speech. Standalone frames keep their own heading.
+            assertTrue(result.text.contains("### На экране ·") || result.text.contains("### Кадр ·"))
             val noteId = store.saveAiCenterResult(result, result.text)
             val saved = checkNotNull(store.find(noteId))
             val reference = saved.aiCenterReferences().single()

@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -213,8 +214,9 @@ internal class LibraryStore(
     private val cancelImport: (String, Long) -> Unit = { _, _ -> },
     internal val projectId: String = "",
     private val enqueueImport: (String, Long) -> Unit = { _, _ -> },
-) : SQLiteOpenHelper(context.applicationContext, libraryDatabaseName(projectId), null, 7) {
+) : SQLiteOpenHelper(context.applicationContext, libraryDatabaseName(projectId), null, 7), java.io.Closeable {
     private val app = context.applicationContext
+    internal val neuralDirectory get() = semanticFolder(app)
     private val mutableTagAliases = MutableStateFlow(TagAliases())
     val tagAliases = mutableTagAliases.asStateFlow()
     private val legacyTagVisibility by lazy {
@@ -245,6 +247,7 @@ internal class LibraryStore(
     private val mutableFileJobs = MutableStateFlow<List<ImportFileJob>>(emptyList())
     val fileJobs = mutableFileJobs.asStateFlow()
     val aiJobs by lazy { AiJobStore(this) }
+    val materialOcrLock = Mutex()
     private var hasCatalogSnapshot = false
     private val catalogRowOrder = mutableMapOf<String, Long>()
     private val catalogOrder = compareByDescending<LibraryEntry> { it.savedAt }
@@ -296,6 +299,18 @@ internal class LibraryStore(
             )
         """.trimIndent())
         if (!db.isReadOnly) createAiJobsTable(db)
+        if (!db.isReadOnly) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS local_index_versions(name TEXT PRIMARY KEY)")
+            db.beginTransaction()
+            try {
+                if (db.compileStatement("INSERT OR IGNORE INTO local_index_versions VALUES('video-1')").executeInsert() != -1L) {
+                    db.rawQuery("SELECT payload FROM materials WHERE deleted=0 AND (payload LIKE '%recoveryVideoTranscripts%' OR payload LIKE '%video/%')", null).use { rows ->
+                        while (rows.moveToNext()) index(db, LibraryEntry(JSONObject(rows.getString(0))))
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
         mutableTagAliases.value = readTagPolicy(db) ?: TagAliases()
     }
 
@@ -426,7 +441,7 @@ internal class LibraryStore(
     }
 
     /** Writers sharing this project store call this only after their outer transaction commits. */
-    private fun refreshMaterials(ids: Collection<String>, membershipMayHaveChanged: Boolean = false) {
+    internal fun refreshMaterials(ids: Collection<String>, membershipMayHaveChanged: Boolean = false) {
         if (ids.isEmpty()) return
         val db = readableDatabase
         if (db.inTransaction()) return
@@ -566,13 +581,23 @@ internal class LibraryStore(
         if (!nested) refreshMaterials(listOf(entry.id))
         return true
     }
+    // Called inside the job transaction. A derived index must not change user edit timestamps.
+    internal fun updateKnowledge(entry: LibraryEntry, projection: JSONObject) {
+        val db = writableDatabase
+        check(db.inTransaction())
+        entry.json.put(VideoKnowledgeKey, projection)
+        check(db.update("materials", ContentValues().apply { put("payload", entry.json.toString()) },
+            "id=? AND deleted=0", arrayOf(entry.id)) == 1)
+        index(db, entry)
+    }
+
     private fun index(db: SQLiteDatabase, e: LibraryEntry) {
         db.delete("material_fts", "id=?", arrayOf(e.id))
         val author = e.web?.text("author").orEmpty()
         db.insertOrThrow("material_fts", null, ContentValues().apply {
             put("id", e.id)
             put("title", if (e.hasReaderBodyOverride) e.readerTitle else e.title)
-            put("body", (listOf(e.note, e.source, e.url, author) + e.indexedReaderSearchText() + e.activeSearchScans() + e.researchPdfPages().map { it.text }.toList()).joinToString("\n"))
+            put("body", (listOf(e.note, e.source, e.url, author) + e.indexedReaderSearchText() + e.activeSearchScans() + e.researchPdfPages().map { it.text }.toList() + e.searchableVideoText()).joinToString("\n"))
             put("topic", listOfNotNull(e.topic, e.topicSection).joinToString(" "))
             put("tags", e.tags.joinToString(" "))
         })
@@ -713,11 +738,12 @@ internal class LibraryStore(
     }
 
     @Synchronized fun setMaterialTopic(id: String, topic: String?) {
-        check(find(id) != null) { "Материал больше недоступен" }
+        val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
         edit(id) { record ->
-            record.put("topic", topic?.trim()?.take(100)?.ifBlank { "Без темы" } ?: "Без темы")
-            record.put("recoveryTopicEdited", topic != null)
-            if (topic == null) applyTopicSection(record, null, null)
+            val name = topic?.trim()?.take(100)?.ifBlank { "Без темы" } ?: "Без темы"
+            record.put("topic", name).put("recoveryTopicEdited", topic != null)
+            if (entry.topic != name || name == "Без темы") applyTopicSection(record, name, null)
+            if (entry.topic != name || name == "Без темы") updateLibrarianExample(record, name, null)
         }
     }
 
@@ -725,7 +751,7 @@ internal class LibraryStore(
         val entry = find(id) ?: return false
         val name = topic.trim()
         if (entry.collectionOnly || entry.topic != "Без темы" || name.isBlank() || name == "Без темы" || name.length > 100) return false
-        setMaterialTopicAndSection(id, name, null)
+        updateMaterialMetadata(id, null, MaterialOrganizationEdit(name, null), learnTopicChange = false)
         return true
     }
 
@@ -742,7 +768,8 @@ internal class LibraryStore(
                         topicSectionKey(it.name) == topicSectionKey(section)
                     }) continue
                 if (!applyLibrarianTopic(proposal.id, proposal.topic)) continue
-                if (section != null) setMaterialTopicAndSection(proposal.id, proposal.topic, section)
+                if (section != null) updateMaterialMetadata(proposal.id, null,
+                    MaterialOrganizationEdit(proposal.topic, section), learnTopicChange = false)
                 applied[proposal.id] = checkNotNull(find(proposal.id)).json.toString()
             }
             db.setTransactionSuccessful()
@@ -771,7 +798,9 @@ internal class LibraryStore(
     @Synchronized fun setMaterialTopicAndSection(id: String, topic: String?, sectionName: String?) =
         updateMaterialMetadata(id, null, MaterialOrganizationEdit(topic, sectionName))
 
-    @Synchronized fun updateMaterialMetadata(id: String, title: String?, organization: MaterialOrganizationEdit?) {
+    @Synchronized fun updateMaterialMetadata(id: String, title: String?, organization: MaterialOrganizationEdit?,
+        learnTopicChange: Boolean = true,
+    ) {
         val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
         if (title == null && organization == null) return
         edit(id) { record ->
@@ -792,6 +821,9 @@ internal class LibraryStore(
                 }
                 record.put("topic", name).put("recoveryTopicEdited", organization.topic != null)
                 applyTopicSection(record, name, section)
+                if (learnTopicChange && (entry.topic != name || entry.topicSection != section)) {
+                    updateLibrarianExample(record, name, section)
+                }
             }
         }
     }
@@ -988,7 +1020,7 @@ internal class LibraryStore(
         }
     }
 
-    @Synchronized fun saveResearchPdfPage(id: String, asset: JSONObject, page: Int, text: String) {
+    @Synchronized fun saveResearchPdfPage(id: String, asset: JSONObject, page: Int, text: String, grid: List<List<String>>? = null) {
         val entry = checkNotNull(find(id)) { "Материал недоступен" }
         val attachment = referencedAiAsset(entry, asset.text("id"), asset.text("sha256"))
         require(attachment?.text("mimeType") == "application/pdf" && page > 0)
@@ -997,14 +1029,17 @@ internal class LibraryStore(
         edit(id) { record ->
             val old = record.optJSONArray(ResearchPdfPagesKey)?.objects().orEmpty()
             val updated = JSONObject().put("id", asset.text("id")).put("sha256", asset.text("sha256"))
-                .put("page", page).put("text", body)
+                .put("page", page).put("text", body).put("truncated", text.trim().length > body.length)
+            grid?.let { table -> updated.put("grid", JSONArray(table.map(::JSONArray))) }
             val pages = old.filterNot { raw -> raw.text("id") == asset.text("id") && raw.optInt("page") == page }
             record.put(ResearchPdfPagesKey, JSONArray((pages + updated).takeLast(40)))
         }
     }
 
     @Synchronized fun saveMediaOcr(id: String, asset: JSONObject, text: String, region: ImageEdit = ImageEdit(),
-        model: String = "tessdata_best", engine: String = "Tesseract 5.5.1", editedText: String? = null): Boolean {
+        model: String = "tessdata_best", engine: String = "Tesseract 5.5.1", editedText: String? = null,
+        grid: List<List<String>>? = null, cloudJobId: String? = null,
+    ): Boolean {
         val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
         val active = activeOcrAsset(entry,asset)
         require(active.text("mimeType").startsWith("image/")) { "Для распознавания нужно изображение" }
@@ -1017,7 +1052,12 @@ internal class LibraryStore(
             val result = JSONObject().put("text", text).put("sha256", asset.text("sha256"))
                 .put("language", "rus+eng").put("engine", engine).put("at", System.currentTimeMillis())
                 .put("model", model).put("scanId", UUID.randomUUID().toString())
+            if (cloudJobId != null) {
+                result.put("cloudJobId", cloudJobId)
+                result.remove("language")
+            }
             if (region.changed) result.put("region", region.editMetadata())
+            grid?.let { table -> result.put("grid", JSONArray(table.map(::JSONArray))) }
             if (editedText != null) {
                 require(editedText.isNotBlank() && editedText.length <= 100_000) { "Проверьте длину текста" }
                 if (editedText != text) result.put("editedText", editedText)
@@ -1969,7 +2009,7 @@ internal class LibraryStore(
             val visibleRecords=strictObjects(root.opt("entries"),"entries").map(::LibraryEntry)
             val deletedRecords=if(root.has("recoveryDeletedEntries"))strictObjects(root.opt("recoveryDeletedEntries"),"recoveryDeletedEntries")else emptyList()
             val records=visibleRecords+deletedRecords.map { LibraryEntry(it.getJSONObject("payload")) }
-            records.forEach { sanitizeDownloadHistory(it.json); stripImportAiApproval(it.json) }
+            records.forEach { sanitizeDownloadHistory(it.json); stripImportAiApproval(it.json); it.json.remove(VideoKnowledgeKey) }
             val newCollections=if(root.has("recoveryCollections"))strictObjects(root.opt("recoveryCollections"),"recoveryCollections")else emptyList()
             val members=if(root.has("recoveryMembers"))strictObjects(root.opt("recoveryMembers"),"recoveryMembers")else emptyList()
             require(newCollections.size<=10000 && newCollections.all { it.text("id").isNotBlank() && it.text("name").isNotBlank() && it.text("name").length<=120 })
@@ -2362,6 +2402,7 @@ internal class LibraryStore(
                     val entry = LibraryEntry(JSONObject(payload))
                     sanitizeDownloadHistory(entry.json)
                     stripImportAiApproval(entry.json)
+                    entry.json.remove(VideoKnowledgeKey)
                     require(entry.id.isNotBlank() && entry.id == cursor.getString(0) && ids.add(entry.id)) { "Неверный идентификатор материала" }
                     strictObjects(entry.json.opt("attachments"),"attachments")
                     for (key in listOf("id","title","sourceUrl","note","topic","originalText")) {

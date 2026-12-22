@@ -74,12 +74,21 @@ internal fun downloadPublicVideo(url: String, store: LibraryStore, instagram: Bo
     allowUrl: (String) -> Boolean = { true }): JSONObject {
     val temp = File(store.mediaRoot, ".video-${UUID.randomUUID()}")
     try {
-        val mime = FileOutputStream(temp).use { output ->
+        val outputFile = try { FileOutputStream(temp) } catch (error: java.io.IOException) { throw ImportStorageException(error) }
+        val mime = outputFile.use { output ->
             PublicHttp.read(url, VIDEO_LIMIT, { (!instagram || isInstagramMediaUrl(it)) && allowUrl(it) }) { body, type, _ ->
                 val normalized = type.substringBefore(';').trim().lowercase()
                 require(normalized in setOf("video/mp4", "video/webm")) { "Источник не предоставил файл MP4 или WebM" }
-                body.use { copyBounded(it, output, VIDEO_LIMIT) }
-                output.fd.sync()
+                body.use { copyBounded(it, object : java.io.OutputStream() {
+                    override fun write(value: Int) {
+                        try { output.write(value) } catch (error: java.io.IOException) { throw ImportStorageException(error) }
+                    }
+
+                    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                        try { output.write(bytes, offset, length) } catch (error: java.io.IOException) { throw ImportStorageException(error) }
+                    }
+                }, VIDEO_LIMIT) }
+                try { output.fd.sync() } catch (error: java.io.IOException) { throw ImportStorageException(error) }
                 normalized
             }
         }
@@ -96,7 +105,8 @@ internal fun downloadPublicVideo(url: String, store: LibraryStore, instagram: Bo
         } finally {
             retriever.release()
         }
-        val file = installVerifiedMediaDownload(temp, store.mediaRoot)
+        val file = try { installVerifiedMediaDownload(temp, store.mediaRoot) }
+        catch (error: java.io.IOException) { throw ImportStorageException(error) }
         val digest = file.name
         return metadata.put("id", UUID.randomUUID().toString()).put("sha256", digest)
             .put("fileName", "$digest.${mime.substringAfter('/')}")

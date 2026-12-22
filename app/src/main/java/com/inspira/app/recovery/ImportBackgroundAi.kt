@@ -78,8 +78,9 @@ internal fun LibraryEntry.importAiExcerpt(includeMediaText: Boolean = false): St
     val publicDescription = document?.text("description").orEmpty()
         .ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }
     val mediaText = if (includeMediaText) {
-        activeSourceOcr().take(2).map { it.take(230) } +
-            (boundTopicSpeech() + listOfNotNull(availableVideoTranscript(null)?.evidenceExcerpt())).take(2).map { it.take(230) }
+        MaterialIntelligence(this).importExcerpts().map { it.take(230) } +
+            (boundTopicSpeech() + listOfNotNull(availableVideoTranscript(null)?.evidenceExcerpt()))
+                .filterNot(::sensitiveMediaExcerpt).take(2).map { it.take(230) }
     } else emptyList()
     return (listOf(title.take(140), publicDescription.take(800), document?.text("readableText").orEmpty().take(500)) + mediaText)
         .filter(String::isNotBlank).distinct().joinToString("\n")
@@ -107,7 +108,8 @@ internal fun LibraryStore.finishBackgroundAi(id: String, approval: String, state
     edit(id) { record ->
         if (result != null) {
             record.put("recoveryImportAiSuggestion", JSONObject().put("title", result.title).put("topic", result.topic)
-                .put("collections", JSONArray(result.collections)).put("tags", JSONArray(result.tags)))
+                .put("collections", JSONArray(result.collections)).put("tags", JSONArray(result.tags))
+                .put("destination", result.destination?.name))
             record.put("recoveryImportAiSuggestedTopic", result.topic)
             record.put("recoveryImportAiSuggestedTagCount", result.tags.size)
             record.put("recoveryImportAiModel", entry.importAiApproval?.config?.model)
@@ -120,7 +122,8 @@ internal fun LibraryStore.finishBackgroundAi(id: String, approval: String, state
 internal val LibraryEntry.backgroundAiSuggestion: ImportSuggestion?
     get() = json.optJSONObject("recoveryImportAiSuggestion")?.let { result ->
         ImportSuggestion(result.text("title").takeIf(String::isNotBlank), result.text("topic").takeIf(String::isNotBlank),
-            result.optJSONArray("collections")?.strings().orEmpty().toSet(), result.optJSONArray("tags")?.strings().orEmpty())
+            result.optJSONArray("collections")?.strings().orEmpty().toSet(), result.optJSONArray("tags")?.strings().orEmpty(),
+            CaptureDestination.entries.firstOrNull { it.name == result.text("destination") })
     }
 
 internal fun LibraryStore.acceptBackgroundAi(
@@ -136,22 +139,14 @@ internal fun LibraryStore.acceptBackgroundAi(
             if (shown.title != null && record.text("recoveryTitleOrigin") in setOf("fallback", "")) {
                 record.put("title", shown.title).put("recoveryTitleOrigin", "import-ai")
             }
-            if (shown.topic != null && !record.optBoolean("recoveryTopicEdited") && shown.topic in instagramTopics()) {
+            if (shown.topic != null && !record.optBoolean("recoveryTopicEdited") && !entry.savedInNotes && !entry.collectionOnly &&
+                record.text("topic") in setOf("", "Без темы") && shown.topic in instagramTopics()) {
                 record.put("topic", shown.topic).put("recoveryTopicEdited", true)
             }
         }
         if (confirmed.isNotEmpty()) record.put("tags", JSONArray(cleanTags(entry.manualTags + confirmed)))
         record.remove("recoveryImportAiSuggestion")
     }
-}
-
-/** Use recognition of active original media. User revisions may contain private edits. */
-private fun LibraryEntry.activeSourceOcr(): List<String> {
-    val scans = json.optJSONObject("recoveryMediaOcr") ?: return emptyList()
-    return content.asSequence().mapNotNull { asset ->
-        scans.optJSONObject(asset.text("id"))?.takeIf { it.text("sha256") == asset.text("sha256") }
-            ?.text("text")?.takeIf(String::isNotBlank)
-    }.take(2).toList()
 }
 
 internal fun scheduleBackgroundImportAi(context: Context, projectId: String, entry: LibraryEntry) {
@@ -225,15 +220,19 @@ class ImportBackgroundAiWorker(context: Context, params: WorkerParameters) : Cor
                     val response = RecoveryAiOrchestrator(settings, RecoveryAiClient(applicationContext)).execute(route, { target ->
                         importAiPayload(target, source, approval.topics, destinations, approval.tags)
                     }, verifyOwner = {
-                        check(store.find(id)?.importAiApproval?.id == approvalId) { "Разрешение на анализ отозвано" }
-                    }).text
-                    val parsed = parseImportSuggestion(response, approval.topics, destinations)
+                        val live = store.find(id)
+                        check(live != null && live.importAiApproval == approval && live.importRevision == approval.revision &&
+                            live.importAiState == ImportAiState.ANALYZING && live.state != "CANCELLED" &&
+                            live.importAiExcerpt(approval.includeMediaText) == source) { "Источник изменён или разрешение отозвано" }
+                    })
+                    val parsed = parseImportSuggestion(response.text, approval.topics, destinations)
                     val result = parsed.copy(title = parsed.title?.let { title ->
                         importPreviewTitle(title, "", source, "").takeIf(String::isNotBlank)
                     })
                     store.finishBackgroundAi(id, approvalId,
                         if (result.topic != null) ImportAiState.COMPLETED else ImportAiState.REVIEW_REQUIRED, result)
-                    AiJobOutcome(AiCenterResult(AiCenterTask.Summary, "", emptyList(), ""), partial = result.topic == null)
+                    AiJobOutcome(AiCenterResult(AiCenterTask.Summary, "", emptyList(), ""),
+                        partial = result.topic == null, executionInfo = route.jobExecutionInfo(response))
                 }
             }
             Result.success()
@@ -261,8 +260,9 @@ internal fun importAiResultLabel(entry: LibraryEntry): String? = when (entry.imp
     }
     ImportAiState.REVIEW_REQUIRED -> if ((entry.backgroundAiSuggestion?.tags?.size ?: 0) > 0) {
         "AI предложил теги · ${entry.backgroundAiSuggestion?.tags?.size}"
-    } else "AI не смог уверенно определить тему"
-    ImportAiState.UNAVAILABLE -> "AI-анализ недоступен"
+    } else entry.backgroundAiSuggestion?.destination?.let { "Направление · " + it.label }
+        ?: "AI не смог уверенно определить тему"
+    ImportAiState.UNAVAILABLE -> "Автоанализ при импорте недоступен"
     ImportAiState.FAILED -> "AI-анализ прерван. Можно открыть AI-центр и запустить новый анализ."
     ImportAiState.MANUALLY_CORRECTED -> "Параметры заданы вручную"
     else -> null

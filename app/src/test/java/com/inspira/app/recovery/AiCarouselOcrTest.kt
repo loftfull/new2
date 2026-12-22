@@ -33,7 +33,8 @@ class AiCarouselOcrTest {
             val slides = carouselOcrSlides(source) { files[it.text("id")] }
             val visits = mutableListOf<String>()
             val progress = mutableListOf<CarouselOcrProgress>()
-            val result = scanAiCarousel(source, slides, progress::add) { file ->
+            val result = scanAiCarousel(source, slides, progress::add) { slide ->
+                val file = checkNotNull(slide.file)
                 visits += file.name
                 when (file.name) {
                     "slide-6" -> "  "

@@ -1,0 +1,35 @@
+../combined.mp4: 1 file pushed, 0 skipped. 42.2 MB/s (53367 bytes in 0.001s)
+classes.dex: 1 file pushed, 0 skipped. 26.7 MB/s (3548 bytes in 0.000s)
+first pts 0 {max-bitrate=57378, sample-rate=16000, track-id=2, mime=audio/mp4a-latm, profile=2, bitrate=57378, language=und, aac-profile=2, encoder-delay=16384, durationUs=4608000, channel-count=1, encoder-padding=0, max-input-size=843, csd-0=java.nio.HeapByteBuffer[pos=0 lim=5 cap=5]}
+in 0 0 515
+in 1 64000 337
+in 2 128000 374
+{sample-rate=16000, pcm-encoding=2, mime=audio/raw, channel-count=1}
+out 0 0 0
+out 1 64000 0
+out 2 128000 0
+in 16 1024000 400
+out 16 1024000 2048
+in=72 out=72 len=114688
+first pts 0 {max-bitrate=57378, sample-rate=16000, track-id=2, mime=audio/mp4a-latm, profile=2, bitrate=57378, language=und, aac-profile=2, encoder-delay=16384, durationUs=4608000, channel-count=1, encoder-padding=0, max-input-size=843, csd-0=java.nio.HeapByteBuffer[pos=0 lim=5 cap=5]}
+in 0 0 515
+in 1 64000 337
+in 2 128000 374
+{sample-rate=16000, pcm-encoding=2, mime=audio/raw, channel-count=1}
+out 0 0 0
+out 1 64000 0
+out 2 128000 0
+in 16 1024000 400
+out 16 1024000 2048
+in=72 out=72 len=114688
+first pts 0 {max-bitrate=57378, sample-rate=16000, track-id=2, mime=audio/mp4a-latm, profile=2, bitrate=57378, language=und, aac-profile=2, encoder-delay=16384, durationUs=4608000, channel-count=1, encoder-padding=0, max-input-size=843, csd-0=java.nio.HeapByteBuffer[pos=0 lim=5 cap=5]}
+in 0 0 515
+in 1 64000 337
+in 2 128000 374
+{sample-rate=16000, pcm-encoding=2, mime=audio/raw, channel-count=1}
+out 0 0 2048
+out 1 64000 2048
+out 2 128000 2048
+in 16 1024000 400
+out 16 1024000 2048
+in=72 out=72 len=147456

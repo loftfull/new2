@@ -812,8 +812,8 @@ class RecoveryRuntimeTest {
         compose.onNodeWithText("Открыть в VK").assertHasClickAction()
         compose.onNodeWithText("Повторить загрузку").performClick()
         compose.onNodeWithText("Прикрепить файл").performClick()
-        reader.performScrollToNode(hasText("AI-анализ недоступен"))
-        val ai = compose.onNodeWithText("AI-анализ недоступен")
+        reader.performScrollToNode(hasText("Автоанализ при импорте недоступен"))
+        val ai = compose.onNodeWithText("Автоанализ при импорте недоступен")
         assertTrue(recovery.getUnclippedBoundsInRoot().top < ai.getUnclippedBoundsInRoot().top)
         compose.runOnIdle {
             assertEquals(id, retryId)
@@ -864,7 +864,7 @@ class RecoveryRuntimeTest {
         compose.onNodeWithTag("inline-media-${entry.id}").performTouchInput { swipeLeft() }
         compose.onNodeWithTag("inline-media-counter").assertTextEquals("2 / 2")
         val actions = listOf("Обрезать и редактировать фото", "Распознать текст на фото", "Только это фото в коллекцию",
-            "Скачать фото", "Поделиться фото", "Убрать из карусели")
+            "Скачать фото", "Поделиться фото", "Действия со слайдом")
         val bounds = actions.map { compose.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
         assertEquals(1, bounds.map { it.top }.distinct().size)
         compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("Карусель для проверки").fetchSemanticsNodes().isNotEmpty() }
@@ -891,7 +891,8 @@ class RecoveryRuntimeTest {
         }
         compose.onNodeWithTag("inline-media-$id").performTouchInput { swipeLeft() }
         compose.onNodeWithTag("inline-media-counter").assertTextEquals("2 / 2")
-        compose.onNodeWithContentDescription("Убрать из карусели").performClick()
+        compose.onNodeWithContentDescription("Действия со слайдом").performClick()
+        compose.onNodeWithText("Убрать из карусели").performClick()
         compose.onNodeWithText("Убрать").performClick()
         compose.waitUntil(10_000) { store.find(id)?.content?.size == 1 }
         compose.onNodeWithTag("inline-media-$id").assertIsDisplayed()

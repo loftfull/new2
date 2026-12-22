@@ -5,7 +5,7 @@ import org.json.JSONObject
 import org.jsoup.Jsoup
 
 internal enum class TranscriptFormat { SRT, WEBVTT, PLAIN }
-internal data class TranscriptCue(val startMs: Long?, val endMs: Long?, val text: String)
+internal data class TranscriptCue(val startMs: Long?, val endMs: Long?, val text: String, val reviewWords: List<String> = emptyList())
 internal data class ParsedTranscript(val format: TranscriptFormat, val cues: List<TranscriptCue>) {
     val text: String get() = cues.joinToString("\n\n") { it.text }
 }
@@ -122,13 +122,14 @@ internal fun transcriptChapters(parsed: ParsedTranscript, intervalMs: Long = 60_
     return result
 }
 
-private fun transcriptJson(parsed: ParsedTranscript): JSONObject = JSONObject()
+internal fun transcriptJson(parsed: ParsedTranscript): JSONObject = JSONObject()
     .put("format", parsed.format.name).put("text", parsed.text)
     .put("cues", JSONArray(parsed.cues.map { cue -> JSONObject().put("text", cue.text).apply {
+        if (cue.reviewWords.isNotEmpty()) put("reviewWords", JSONArray(cue.reviewWords))
         cue.startMs?.let { put("startMs", it) }; cue.endMs?.let { put("endMs", it) }
     } }))
 
-private fun parsedTranscript(value: Any?): ParsedTranscript? = runCatching {
+internal fun parsedTranscript(value: Any?): ParsedTranscript? = runCatching {
     when (value) {
         is String -> parseAiTranscript(value)
         is JSONObject -> {
@@ -136,7 +137,8 @@ private fun parsedTranscript(value: Any?): ParsedTranscript? = runCatching {
             if (!cues.isNullOrEmpty()) ParsedTranscript(
                 runCatching { TranscriptFormat.valueOf(value.text("format")) }.getOrDefault(TranscriptFormat.PLAIN),
                 cues.map { TranscriptCue(if (it.has("startMs") && !it.isNull("startMs")) it.getLong("startMs") else null,
-                    if (it.has("endMs") && !it.isNull("endMs")) it.getLong("endMs") else null, it.text("text")) },
+                    if (it.has("endMs") && !it.isNull("endMs")) it.getLong("endMs") else null, it.text("text"),
+                    it.optJSONArray("reviewWords")?.strings().orEmpty().filter { word -> word.length in 1..80 && word in it.text("text") }.take(13)) },
             ).also(::validateTranscript)
             else parseAiTranscript(value.text("text"))
         }

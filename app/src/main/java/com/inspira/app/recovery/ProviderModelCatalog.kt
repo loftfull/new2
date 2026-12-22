@@ -26,21 +26,53 @@ internal data class ProviderModel(
     val input: Set<String> = emptySet(),
     val output: Set<String> = emptySet(),
     val zeroPrice: Boolean = false,
+    val structuredOutput: Boolean? = null,
+    val streaming: Boolean? = null,
+    val maxCompletionTokens: Int? = null,
 )
 
 internal data class ProviderModelSnapshot(val models: List<ProviderModel>, val updatedAt: Long) {
     fun isFresh(now: Long) = updatedAt in 1..now && now - updatedAt < 24 * 60 * 60 * 1000L
 }
 
+internal const val AccountModelLimit = 1000
+
+// Only consume explicit provider metadata. Missing capability or cost is unknown.
+internal fun JSONObject.withdrawnModel(): Boolean =
+    opt("available") == false || opt("deprecated") == true ||
+        listOf("status", "lifecycle_status").any {
+            optString(it).lowercase() in setOf("deprecated", "retired", "disabled", "deleted", "unavailable", "offline")
+        }
+
+internal fun JSONObject.positiveLimit(key: String): Int? =
+    opt(key)?.toString()?.toIntOrNull()?.takeIf { it > 0 }
+
+private fun JSONObject.modalities(key: String): Set<String> =
+    optJSONArray(key)?.strings().orEmpty().filter { it.length in 1..32 }.map { it.lowercase() }.toSet()
+
+private fun JSONObject.modelDetails(id: String, name: String): ProviderModel {
+    val architecture = optJSONObject("architecture") ?: this
+    return ProviderModel(id, name, positiveLimit("context_length") ?: positiveLimit("context_window"),
+        architecture.modalities("input_modalities"), architecture.modalities("output_modalities"),
+        structuredOutput = opt("supports_structured_outputs") as? Boolean,
+        streaming = opt("supports_streaming") as? Boolean,
+        maxCompletionTokens = positiveLimit("max_completion_tokens"))
+}
+
+private fun ProviderModel.snapshotJson() = JSONObject().put("id", id).put("name", name)
+    .put("context_length", contextWindow).put("input_modalities", JSONArray(input.toList()))
+    .put("output_modalities", JSONArray(output.toList())).put("supports_structured_outputs", structuredOutput)
+    .put("supports_streaming", streaming).put("max_completion_tokens", maxCompletionTokens)
+
 internal fun parseAccountModels(response: JSONObject): List<ProviderModel> {
     val rows = response.optJSONArray("data") ?: throw RecoveryAiServiceException("Сервис не вернул список моделей.")
     return rows.objects().mapNotNull { item ->
-        val id = item.optString("id")
-        if (!validRecoveryAiModelId(id)) return@mapNotNull null
-        val displayName = item.optString("name").trim().take(120).ifBlank { id }
+        val id = item.opt("id") as? String ?: return@mapNotNull null
+        if (!validRecoveryAiModelId(id) || item.withdrawnModel()) return@mapNotNull null
+        val displayName = (item.opt("name") as? String).orEmpty().trim().take(120).ifBlank { id }
         // Catalog membership does not establish generation access, modalities or price.
-        ProviderModel(id, displayName)
-    }.distinctBy(ProviderModel::id).sortedBy(ProviderModel::id).take(1000)
+        item.modelDetails(id, displayName)
+    }.distinctBy(ProviderModel::id).sortedBy(ProviderModel::id).take(AccountModelLimit)
 }
 
 private val modelCatalogLock = Mutex()
@@ -49,6 +81,8 @@ internal class ProviderModelCatalog(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("recovery_ai_provider_catalog", Context.MODE_PRIVATE)
     private val settings = RecoveryAiSettings(app)
+    private data class Parsed(val raw: String, val revision: String, val snapshot: ProviderModelSnapshot)
+    @Volatile private var lastParsed: Parsed? = null
 
     fun automatic() = prefs.getBoolean("automatic", false)
 
@@ -71,13 +105,14 @@ internal class ProviderModelCatalog(context: Context) {
     fun read(provider: RecoveryAiProvider): ProviderModelSnapshot? {
         val revision = settings.catalogRevision(provider)
         val raw = prefs.getString(provider.name, null) ?: return null
+        lastParsed?.let { if (it.raw == raw && it.revision == revision) return it.snapshot }
         return runCatching {
             val snapshot = JSONObject(raw)
             if (snapshot.getString("revision") != revision) return null
             val items = snapshot.getJSONArray("models").objects().map {
-                ProviderModel(it.getString("id"), it.getString("name"))
+                it.modelDetails(it.getString("id"), it.getString("name"))
             }
-            ProviderModelSnapshot(items, snapshot.getLong("updatedAt"))
+            ProviderModelSnapshot(items, snapshot.getLong("updatedAt")).also { lastParsed = Parsed(raw, revision, it) }
         }.getOrNull()
     }
 
@@ -105,7 +140,7 @@ internal class ProviderModelCatalog(context: Context) {
             val models = fetch(config, credential, ::verify)
             verify()
             val updatedAt = System.currentTimeMillis()
-            val rows = JSONArray(models.map { JSONObject().put("id", it.id).put("name", it.name) })
+            val rows = JSONArray(models.map(ProviderModel::snapshotJson))
             val value = JSONObject().put("revision", revision).put("updatedAt", updatedAt).put("models", rows)
             check(prefs.edit().putString(provider.name, value.toString()).commit())
             ProviderModelSnapshot(models, updatedAt)

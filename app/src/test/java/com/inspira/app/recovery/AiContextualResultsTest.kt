@@ -11,11 +11,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.json.JSONArray
@@ -34,6 +37,26 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "w320dp-h720dp-xhdpi")
 class AiContextualResultsTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun commonTabsKeepLargeLabelsReachableAndDisableSelectionWhileBusy() {
+        val selected = androidx.compose.runtime.mutableStateOf(KnowledgeStudioTab.Sources)
+        val enabled = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent {
+            RecoveryTheme {
+                CompositionLocalProvider(LocalDensity provides Density(2f, 2f)) {
+                    Box(Modifier.width(320.dp).padding(horizontal = 16.dp)) {
+                        KnowledgeStudioTabs(selected.value, enabled.value) { selected.value = it }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Источники").assertIsSelected()
+        compose.runOnIdle { selected.value = KnowledgeStudioTab.Results }
+        compose.onNodeWithText("Результаты").assertIsDisplayed().assertIsSelected()
+        compose.runOnIdle { enabled.value = false }
+        compose.onNodeWithText("Диалог").performScrollTo().assertIsNotEnabled()
+        compose.onRoot().captureRoboImage("audit-studio-tabs-large-text.png")
+    }
 
     @Test fun resultHasReadableHeadingTableAndCodeAt320Dp() {
         val text = """
@@ -127,16 +150,21 @@ class AiContextualResultsTest {
             val source = aiCenterSource(entry, AiPdfPageKind, "Document page 2", attachment).copy(documentPage = 2)
             assertEquals(AiCenterReferenceTarget(id, "pdf-test", 2), resolveAiCenterReferenceTarget(source.reference(), listOf(entry)))
             val rendered = mutableListOf<Int>()
-            compose.setContent {
+            val openRequest = mutableIntStateOf(1)
+            val targetPage = mutableIntStateOf(1)
+            val restored = StateRestorationTester(compose)
+            restored.setContent {
                 RecoveryTheme {
-                    AiPdfWorkspace(entry, "pdf-test", store, {}, {}, initialPage = 1, renderer = { _, index ->
+                    rememberSaveableStateHolder().SaveableStateProvider("material:$id") {
+                    AiPdfWorkspace(entry, "pdf-test", store, {}, {}, initialPage = targetPage.intValue, renderer = { _, index ->
                         synchronized(rendered) { rendered.add(index) }
                         2 to Bitmap.createBitmap(200, 260, Bitmap.Config.ARGB_8888).apply {
                             eraseColor(android.graphics.Color.WHITE)
                             val paint = android.graphics.Paint().apply { color = android.graphics.Color.BLACK; textSize = 16f }
                             android.graphics.Canvas(this).drawText("Document page ${index + 1}", 20f, 48f, paint)
                         }
-                    })
+                    }, openRequest = openRequest.intValue)
+                    }
                 }
             }
             compose.waitUntil(8_000) { compose.onAllNodesWithText("Страница 2 из 2").fetchSemanticsNodes().isNotEmpty() }
@@ -145,6 +173,12 @@ class AiContextualResultsTest {
             compose.onNodeWithContentDescription("Предыдущая страница").performClick()
             compose.waitUntil(8_000) { compose.onAllNodesWithText("Страница 1 из 2").fetchSemanticsNodes().isNotEmpty() }
             assertEquals(listOf(1, 0), synchronized(rendered) { rendered.toList() })
+            restored.emulateSavedInstanceStateRestore()
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("Страница 1 из 2").fetchSemanticsNodes().isNotEmpty() }
+            compose.runOnIdle { openRequest.intValue++ }
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("Страница 2 из 2").fetchSemanticsNodes().isNotEmpty() }
+            compose.runOnIdle { targetPage.intValue = 0; openRequest.intValue++ }
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("Страница 1 из 2").fetchSemanticsNodes().isNotEmpty() }
         }
     }
 

@@ -101,6 +101,14 @@ class CapturePlacementTest {
         val id = store.saveLinks(listOf(url), topic = "Работа", collectionIds = setOf(collection),
             importEdits = ImportEdits(capturePlacement = CapturePlacement(inNotes = true, noteId = note))).single()
         store.edit(id) { it.put("state", "FAILED").put("error", "HTTP 403") }
+        val failed = checkNotNull(store.find(id))
+        assertNotNull(failed.catalogProjectReason())
+        store.retryExistingImports(mapOf(id to failed.importRevision))
+        val retry = checkNotNull(store.find(id))
+        assertEquals("QUEUED", retry.state)
+        assertEquals(failed.importRevision + 1, retry.importRevision)
+        assertEquals(url, retry.url)
+        store.edit(id) { it.put("state", "FAILED").put("error", "HTTP 403") }
         assertNotNull(store.find(id)?.catalogProjectReason())
 
         val bitmap = android.graphics.Bitmap.createBitmap(32, 24, android.graphics.Bitmap.Config.ARGB_8888)

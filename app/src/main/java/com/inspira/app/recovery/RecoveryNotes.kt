@@ -818,14 +818,8 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
             val attachmentCount = files.size + materialIds.size
             if (fullscreen && authored) {
                 HorizontalDivider(color = HubPalette.Border)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    NoteToolTab.entries.forEach { tab ->
-                        CompactChip(tab.label, toolbar == tab, modifier = Modifier.testTag("note-mode-${tab.name}")) {
-                            if (!busy) { toolbar = tab; preview = false }
-                        }
-                    }
-                }
+                HubSectionTabs(NoteToolTab.entries, toolbar, NoteToolTab::label, enabled = !busy,
+                    tag = { "note-mode-${it.name}" }) { tab -> toolbar = tab; preview = false }
                 if (!preview) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     when (toolbar) {

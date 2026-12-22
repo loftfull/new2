@@ -34,7 +34,27 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "ru-rRU-w320dp-h569dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AiPhotoCancelRuntimeTest {
+    @org.junit.Before fun allowOneMockRequest() {
+        RecoveryAiSettings(ApplicationProvider.getApplicationContext<android.content.Context>())
+            .save(RecoveryAiConfig(RecoveryAiProvider.OpenAi), "", false,
+                executionRules = AiExecutionRules(paidDaily = 1, paidMonthly = 1))
+    }
+
     @get:Rule val compose = createComposeRule()
+
+    @Test fun blockedBudgetStopsImageBeforeEvenPassingAManualKeyToTheSender() {
+        RecoveryAiSettings(ApplicationProvider.getApplicationContext<android.content.Context>())
+            .save(RecoveryAiConfig(RecoveryAiProvider.OpenAi), "", false, executionRules = AiExecutionRules())
+        var sent = false
+        compose.setContent {
+            RecoveryTheme { AiImageSheet(false, {}, onApply = { _, _, _ -> sent = true }, onCancel = {}) }
+        }
+        compose.onNodeWithTag("ai-photo-prompt").performTextInput("Проверка")
+        compose.onNodeWithTag("ai-photo-key").performScrollTo().performTextInput("demo-not-sent")
+        compose.onNodeWithTag("ai-photo-send").performScrollTo().performClick()
+        compose.onNodeWithText("Платные запросы выключены", substring = true).assertExists()
+        compose.runOnIdle { assertEquals(false, sent) }
+    }
 
     @Test fun cancellingKeepsPromptAndOutputSizeForRetry() {
         val busy = mutableStateOf(false)

@@ -14,6 +14,26 @@ import kotlinx.coroutines.runBlocking
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class OpenRouterModelCatalogTest {
+    @Test fun privateModeBlocksPublicCatalogRefreshAndDiscardsInFlightResults() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val cache = OpenRouterCatalogCache(app)
+        val stale = OpenRouterCatalog(emptyList(), 1L)
+        cache.save(stale)
+        val config = RecoveryAiConfig(RecoveryAiProvider.OpenRouter)
+        val privateRules = AiExecutionRules(mode = AiExecutionMode.Private)
+        val revoked = runCatching { cache.refresh(true) {
+            settings.save(config, "", false, executionRules = privateRules)
+            stale.copy(updatedAt = 2L)
+        } }
+        assertTrue(revoked.exceptionOrNull() is RecoveryAiServiceException)
+        for (force in listOf(true, false)) {
+            val result = runCatching { cache.refresh(force) { error("Network must not be reached") } }
+            assertTrue(result.exceptionOrNull() is RecoveryAiServiceException)
+        }
+        assertEquals(stale, cache.read())
+    }
+
     @Test fun scheduledRefreshUsesFreshCacheAndFailuresPreservePreviousCatalog() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val cache = OpenRouterCatalogCache(app)

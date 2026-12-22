@@ -47,6 +47,39 @@ class AiCenterRuntimeTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-xhdpi")
+    fun jobHistoryFiltersErrorsAndShowsRecordedModelAndDuration() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val db = store.writableDatabase
+            val input = org.json.JSONObject().put("task", "Summary").put("kind", "Cloud").toString()
+            db.execSQL("INSERT INTO ai_processing_jobs(id,state,input,updated_at) VALUES(?,?,?,?)",
+                arrayOf<Any>("ready", "Done", input, 2L))
+            db.execSQL("INSERT INTO ai_processing_jobs(id,state,input,diagnostic,updated_at) VALUES(?,?,?,?,?)",
+                arrayOf<Any>("broken", "Failed", input, "Лимит запросов", 1L))
+            db.execSQL("INSERT INTO ai_job_execution(job_id,duration_ms,model,zero_cost) VALUES(?,?,?,?)",
+                arrayOf<Any>("ready", 2500L, "test/model:free", 1))
+            compose.setContent {
+                val density = LocalDensity.current.density
+                CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+                    RecoveryTheme { AiJobCenter(store, emptyList(), {}, {}, null, {}, wholeProfile = true) }
+                }
+            }
+            compose.waitUntil(7_000) { compose.onAllNodesWithTag("ai-job-broken").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("ai-job-filter-Attention").performScrollTo().performClick()
+            compose.onNodeWithTag("ai-job-ready").assertDoesNotExist()
+            compose.onNodeWithTag("ai-job-broken").performClick()
+            compose.onNodeWithText("Лимит запросов").assertIsDisplayed()
+            compose.onNodeWithContentDescription("К задачам AI").performClick()
+            compose.onNodeWithTag("ai-job-filter-Done").performScrollTo().performClick()
+            compose.onNodeWithTag("ai-job-ready").performClick()
+            compose.onNodeWithText("Модель · test/model:free").assertIsDisplayed()
+            compose.onNodeWithText("Время обработки", substring = true).assertIsDisplayed()
+            compose.onRoot().captureRoboImage("unified-ai-job-history.png")
+        }
+    }
+
     @Test fun savedVideoMarksPassMillisecondPositionToThePlayerAction() {
         var opened: AiVideoMark? = null
         val marks = listOf(AiVideoMark(365_321, false), AiVideoMark(370_000, true))
@@ -91,7 +124,11 @@ class AiCenterRuntimeTest {
                 compose.onNodeWithText(third.readerTitle).performScrollTo().performClick()
                 compose.onNodeWithTag("ai-studio-dialogue").performScrollTo().performClick()
                 compose.onNodeWithTag("ai-center-parameter").assertTextContains("Сравни керамика ремонт")
-                compose.onRoot().captureRoboImage("knowledge-studio-dialogue.png")
+                compose.onRoot().captureRoboImage("audit-knowledge-studio-dialogue.png")
+                compose.onNodeWithTag("ai-center-parameter").performTextReplacement("Керамика для ремонта")
+                compose.onNodeWithText("Подобрать заново").assertExists()
+                compose.onNodeWithTag("ai-center-run").assertIsNotEnabled()
+                compose.onNodeWithTag("ai-center-parameter").performTextReplacement("Сравни керамика ремонт")
                 compose.onNodeWithTag("ai-center-run").performScrollTo().performClick()
                 val dialog = hasAnyAncestor(isDialog())
                 compose.onNode(hasText(first.readerTitle) and dialog).assertExists()
@@ -103,6 +140,27 @@ class AiCenterRuntimeTest {
             }
         } finally {
             settings.save(previous, "", false)
+        }
+    }
+
+    @Test fun semanticGraphShowsSharedTermsAndCanRecenter() {
+        LibraryStore(ApplicationProvider.getApplicationContext<Context>()).use { store ->
+            val ids = listOf("Устройство телескопа и оптика", "Оптика телескопа для наблюдения звёзд")
+                .map { store.saveSharedContent(it, JSONArray()) }
+            val rows = ids.map { checkNotNull(store.find(it)) }
+            compose.setContent { RecoveryTheme { DashboardConnections(rows, store, {}, {}, {}) } }
+            compose.onNodeWithText("Выбрать материал").performClick()
+            compose.onNodeWithText(rows.first().readerTitle).performScrollTo().performClick()
+            compose.onNodeWithText("Готово").performClick()
+            compose.onNodeWithText("По содержанию").performClick()
+            compose.waitUntil(10000) { compose.onAllNodesWithText("Похожее содержание", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.onRoot().captureRoboImage("knowledge-semantic-graph.png")
+            compose.onNodeWithText("Почему связаны").performScrollTo().performClick()
+            compose.onNodeWithText("Свернуть сравнение").assertExists()
+            compose.waitForIdle()
+            compose.onRoot().captureRoboImage("knowledge-graph-evidence.png")
+            compose.onNodeWithTag("ai-graph-node-" + ids.last()).performScrollTo().performClick()
+            compose.waitUntil(10000) { compose.onAllNodesWithTag("ai-graph-node-" + ids.first()).fetchSemanticsNodes().isNotEmpty() }
         }
     }
 
@@ -269,6 +327,7 @@ class AiCenterRuntimeTest {
         compose.onNodeWithTag("ai-center").assertIsDisplayed().captureRoboImage("recovery-ai-center.png")
         compose.onNodeWithTag("ai-mode-Video").performClick()
         compose.onNodeWithText("Транскрипция доступна").assertIsDisplayed()
+        compose.onRoot().captureRoboImage("video-analysis-available.png")
         compose.onNodeWithText("Список таймкодов").performClick()
         val save = compose.onNodeWithText("Сохранить заметку")
         save.performScrollTo().performClick()
@@ -285,6 +344,33 @@ class AiCenterRuntimeTest {
         compose.onNodeWithText("Открыть заметку").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(saved.id, opened) }
         store.close()
+    }
+
+    @Test fun editsTranscriptCueWithoutExposingWebVttOrChangingTiming() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val id = store.saveUrl("https://www.youtube.com/watch?v=23456789012")
+            val initial = checkNotNull(store.find(id))
+            val original = parseAiTranscript("WEBVTT\n\n00:00:01.125 --> 00:00:03.875\nПервая команда")
+            assertTrue(store.saveVideoTranscript(id, null, null, original, initial.url))
+            val entry = checkNotNull(store.find(id))
+            compose.setContent {
+                RecoveryTheme {
+                    RecoveryAiCenter(listOf(entry), store, rememberRecoveryAiChatSession(),
+                        origin = entry, initialMode = AiCenterMode.Video, onOpenSaved = {})
+                }
+            }
+            compose.onNodeWithText("Текст").performClick()
+            compose.onNodeWithText("Редактировать транскрипцию").performScrollTo().performClick()
+            compose.onNodeWithText("WEBVTT", substring = true).assertDoesNotExist()
+            compose.onNodeWithTag("ai-transcript-cue-0").performTextReplacement("Команда исправлена")
+            compose.onNodeWithText("Сохранить транскрипцию").performClick()
+            compose.waitUntil(5_000) {
+                store.find(id)?.availableVideoTranscript(null)?.cues?.singleOrNull()?.text == "Команда исправлена"
+            }
+            val changed = checkNotNull(store.find(id)?.availableVideoTranscript(null))
+            assertEquals(original.cues.single().copy(text = "Команда исправлена"), changed.cues.single())
+        }
     }
 
     @Test fun modelSetupIsAvailableBeforePickingAPhoto() {

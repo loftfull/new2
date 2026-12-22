@@ -1,0 +1,19 @@
+--------- beginning of main
+--------- beginning of system
+12-22 20:39:30.594 11758 11775 I CombinedVideo: duration=4608 coverage=AiAudioCoverage(durationMs=4544, startMs=0, endMs=4544, segments=1)
+12-22 20:50:34.309 11758 11775 I CombinedVideo: duration=4608 coverage=AiAudioCoverage(durationMs=4544, startMs=0, endMs=4544, segments=1) frames=Выборочная проверка · извлечено 3 из 3 кадров · с текстом: 1 · повторов: 2 issues=null null
+12-22 20:50:45.301 11758 11775 I CombinedVideo: ## Речь и кадры
+12-22 20:50:45.301 11758 11775 I CombinedVideo:
+12-22 20:50:45.301 11758 11775 I CombinedVideo: Выбранный участок · 0:00–0:04
+12-22 20:50:45.301 11758 11775 I CombinedVideo: Режим · Стандартный
+12-22 20:50:45.301 11758 11775 I CombinedVideo: Речь · Фрагментов: 1 · декодировано 4,5 с из 4,6 с
+12-22 20:50:45.301 11758 11775 I CombinedVideo: Кадры · Выборочная проверка · извлечено 3 из 3 кадров · с текстом: 1 · повторов: 2
+12-22 20:50:45.301 11758 11775 I CombinedVideo:
+12-22 20:50:45.301 11758 11775 I CombinedVideo: ### Навигация по распознанному тексту
+12-22 20:50:45.301 11758 11775 I CombinedVideo: - 0:00 · one zero zero zero one
+12-22 20:50:45.301 11758 11775 I CombinedVideo:
+12-22 20:50:45.301 11758 11775 I CombinedVideo: ### Речь · 0:00
+12-22 20:50:45.301 11758 11775 I CombinedVideo: one zero zero zero one
+12-22 20:50:45.301 11758 11775 I CombinedVideo:
+12-22 20:50:45.301 11758 11775 I CombinedVideo: ### На экране · около 0:00
+12-22 20:50:45.301 11758 11775 I CombinedVideo: Настройка микроскопа

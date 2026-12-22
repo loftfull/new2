@@ -11,7 +11,7 @@ import kotlin.math.roundToLong
 
 internal const val AiVideoEvidenceKind = "Речь и кадры видео"
 
-private fun AiVideoEvidence.includes(timeMs: Long): Boolean =
+internal fun AiVideoEvidence.includes(timeMs: Long): Boolean =
     timeMs >= startMs && timeMs - startMs < windowMs
 
 internal data class AiVideoWindow(val startMs: Long, val endMs: Long) {
@@ -46,7 +46,7 @@ internal fun AiVideoEvidence.isPartial(): Boolean {
     if (frameIssue != null || scan == null || scan.extracted == 0 || scan.failures > 0) return true
     if (framesOnly || level == AiVideoLevel.Quick) return false
     val coverage = audioCoverage
-    return speechIssue != null || transcript?.cues.isNullOrEmpty() ||
+    return speechIssue != null || windowSpeech().isEmpty() ||
         coverage != null && (coverage.durationMs + 250 < windowMs || coverage.segments > 1)
 }
 
@@ -113,7 +113,7 @@ internal suspend fun inspectLocalAiVideo(
             prepareSpeech()
             onStage("Распознаём речь")
             transcribeLocalVideo(context, file, language, maxDurationMs = window.durationMs, startMs = window.startMs,
-                onAudioRead = audio::add)
+                onAudioRead = audio::add, splitForReview = true)
         },
         recognizeFrames = { scanAiVideoFrames(context, file, window.durationMs, startMs = window.startMs, level = level) },
         includeSpeech = level != AiVideoLevel.Quick)
@@ -123,7 +123,7 @@ internal suspend fun inspectLocalAiVideo(
 internal fun AiVideoEvidence.audioCoverageLabel(): String {
     if (framesOnly) return "Аудио не анализировалось в режиме «Кадры»"
     if (level == AiVideoLevel.Quick) return "Речь не анализировалась в быстром режиме"
-    val cues = transcript?.cues.orEmpty().count { it.startMs?.let(::includes) ?: true }
+    val cues = windowSpeech().size
     val result = speechIssue ?: if (cues == 0) "Разборчивая речь не найдена" else "Фрагментов: $cues"
     val coverage = audioCoverage ?: return result
     val actual = if (coverage.durationMs in 1..99) "менее 0,1 с" else audioTimeLabel(coverage.durationMs)
@@ -138,41 +138,32 @@ internal data class AiVideoChapter(val timeMs: Long, val text: String, val frame
 
 internal fun AiVideoEvidence.chapters(): List<AiVideoChapter> {
     if (level == AiVideoLevel.Quick || framesOnly) return emptyList()
-    val speech = transcript?.cues.orEmpty().mapNotNull { cue ->
-        cue.startMs?.takeIf(::includes)?.let { AiVideoChapter(it, cue.text) }
-    }
-    val frameText = frames?.frames.orEmpty().filter { includes(it.timeMs) }.map { AiVideoChapter(it.timeMs, it.text, frame = true) }
-    val interval = if (level == AiVideoLevel.Deep) 18_000L else 30_000L
-    return (speech + frameText).sortedBy { it.timeMs }.groupBy { (it.timeMs - startMs) / interval }
-        .map { (_, candidates) -> candidates.maxBy { minOf(it.text.length, 220) } }
+    return timeline().topicChapters()
 }
 
 internal fun AiVideoEvidence.instructions(): List<AiVideoChapter> = if (level != AiVideoLevel.Deep || framesOnly) emptyList() else {
     val markers = Regex("(?iu)^(?:шаг\\s+\\d|\\d+[.)]\\s|(?:сначала|затем|после этого|откройте|нажмите|выберите|first|then|click|select)(?![\\p{L}\\p{N}_]))")
-    val speech = transcript?.cues.orEmpty().mapNotNull { cue ->
-        cue.startMs?.takeIf(::includes)?.let { time ->
-            cue.text.trim().takeIf(markers::containsMatchIn)?.let { AiVideoChapter(time, it) }
-        }
-    }
-    val frameSteps = frames?.frames.orEmpty().filter { includes(it.timeMs) }.flatMap { frame ->
-        frame.text.lineSequence().map(String::trim).filter(markers::containsMatchIn)
-            .map { AiVideoChapter(frame.timeMs, it, frame = true) }.toList()
-    }
-    (speech + frameSteps).sortedBy(AiVideoChapter::timeMs).distinctBy { aiVideoOcrKey(it.text) }.take(14)
+    selectedVideoLines(markers)
 }
 
 private data class TimedEvidence(val timeMs: Long?, val heading: String, val text: String, val frame: Boolean = false)
 
 internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evidence: AiVideoEvidence): AiCenterResult {
-    val speech = evidence.transcript?.cues.orEmpty().filter { it.startMs?.let(evidence::includes) ?: true }
-    val frames = evidence.frames?.frames.orEmpty().filter { evidence.includes(it.timeMs) }
+    val timeline = evidence.timeline()
+    val speech = timeline.mapNotNull { it.speech }
+    val frames = timeline.flatMap { it.captions }
     val sourceMetadata = evidence.level == AiVideoLevel.Quick || evidence.framesOnly
-    val hasContent = speech.isNotEmpty() || frames.isNotEmpty() || sourceMetadata
-    val rows = (speech.map { cue ->
-        TimedEvidence(cue.startMs, cue.startMs?.let { "Речь · ${playbackTime(it)}" } ?: "Речь", cue.text)
-    } + frames.map { frame ->
-        TimedEvidence(frame.timeMs, "Кадр · около ${playbackTime(frame.timeMs)}", frame.text, frame = true)
-    }).sortedBy { it.timeMs ?: Long.MAX_VALUE }
+    val hasContent = timeline.isNotEmpty() || sourceMetadata
+    val rows = timeline.flatMap { moment ->
+        val spoken = moment.speech?.let { cue ->
+            TimedEvidence(cue.startMs, cue.startMs?.let { "Речь · ${playbackTime(it)}" } ?: "Речь", cue.text)
+        }
+        val label = if (spoken == null) "Кадр" else "На экране"
+        listOfNotNull(spoken) + moment.captions.map { frame ->
+            TimedEvidence(frame.timeMs, "$label · около ${playbackTime(frame.timeMs)}", frame.text, frame = true)
+        }
+    }
+    val previewRows = rows.take(7)
     val text = buildString {
         appendLine("## Речь и кадры")
         appendLine()
@@ -189,37 +180,45 @@ internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evide
         if (evidence.level != AiVideoLevel.Quick && !evidence.framesOnly) {
             val chapters = evidence.chapters()
             if (chapters.isNotEmpty()) {
-                appendLine("\n### ${if (evidence.level == AiVideoLevel.Deep) "Главы по материалу" else "Тезисы по материалу"}")
-                chapters.forEach { appendLine("- ${if (it.frame) "около " else ""}${playbackTime(it.timeMs)} · ${recoveryAiPrefix(it.text, 160)}") }
+                appendLine("\n### Навигация по распознанному тексту")
+                chapters.forEach { appendLine("- ${if (it.frame) "около " else ""}${playbackTime(it.timeMs)} · ${recoveryAiPrefix(it.text, 160).literalVideoMarkdown()}") }
+            }
+        }
+        val commands = evidence.commands()
+        if (commands.isNotEmpty()) {
+            appendLine("\n### Команды и промпты из распознанного текста")
+            commands.forEach { command ->
+                val origin = if (command.frame) "Кадр · около " else "Речь · "
+                appendLine("- $origin${playbackTime(command.timeMs)} · ${recoveryAiPrefix(command.text, 640).literalVideoMarkdown()}")
             }
         }
         val steps = evidence.instructions()
         if (steps.isNotEmpty()) {
             appendLine("\n### Шаги из распознанного текста")
-            steps.forEach { appendLine("- ${if (it.frame) "около " else ""}${playbackTime(it.timeMs)} · ${recoveryAiPrefix(it.text, 160)}") }
+            steps.forEach { appendLine("- ${if (it.frame) "около " else ""}${playbackTime(it.timeMs)} · ${recoveryAiPrefix(it.text, 160).literalVideoMarkdown()}") }
         }
         if (evidence.level == AiVideoLevel.Deep && !evidence.framesOnly) {
-            val links = rows.flatMap { linksFromText(it.text) }.distinct().take(8)
+            val links = rows.filterNot(TimedEvidence::frame).flatMap { linksFromText(it.text) }.distinct().take(8)
             if (links.isNotEmpty()) {
                 appendLine("\n### Ссылки в распознанном тексте")
                 links.forEach { appendLine("- ${recoveryAiPrefix(it, 280)}") }
             }
         }
-        val perRow = if (rows.isEmpty()) 0 else
-            ((AiCenterAnswerLimit - length - 160) / rows.size - 45).coerceIn(1, 1800)
-        var shortened = frames.any(AiFrameText::truncated)
-        for (row in rows) {
+        val perRow = 320
+        var shortened = evidence.frames?.frames.orEmpty().any(AiFrameText::truncated)
+        for (row in previewRows) {
             val excerpt = recoveryAiPrefix(row.text, perRow)
             if (excerpt.length < row.text.length) shortened = true
             appendLine()
             appendLine("### ${row.heading}")
-            appendLine(excerpt)
+            appendLine(excerpt.literalVideoMarkdown())
         }
-        if (shortened) appendLine("\nНекоторые фрагменты сокращены по размеру заметки.")
+        if (shortened || previewRows.size < rows.size) appendLine("\nВ отчёте приведены выдержки распознавания.")
     }.trimEnd()
     val engine = when {
         speech.isNotEmpty() && frames.isNotEmpty() && !evidence.isPartial() -> "Локальный анализ · речь и выборочные кадры"
         evidence.isPartial() && hasContent -> "Локальный анализ · частичный результат"
+        speech.isNotEmpty() -> "Локальное распознавание речи"
         sourceMetadata && frames.isNotEmpty() -> "Локальный анализ · выборочные кадры"
         sourceMetadata -> "Локальный анализ · метаданные"
         hasContent -> "Локальный анализ · частичный результат"
@@ -227,8 +226,15 @@ internal fun aiVideoEvidenceResult(entry: LibraryEntry, video: JSONObject, evide
     }
     val sources = if (hasContent) {
         val marks = rows.mapNotNull { row -> row.timeMs?.let { AiVideoMark(it, row.frame) } }
-            .distinct().take(AiVideoMarkLimit)
+            .distinct().sortedBy { it.timeMs }.take(AiVideoMarkLimit)
         listOf(aiCenterSource(entry, AiVideoEvidenceKind, text, video).copy(videoMarks = marks))
     } else emptyList()
-    return AiCenterResult(AiCenterTask.Video, text, sources, engine)
+    return AiCenterResult(AiCenterTask.Video, text, sources, engine, listOf(evidence))
+}
+
+private fun String.literalVideoMarkdown(): String = buildString {
+    for (character in this@literalVideoMarkdown) {
+        if (character in "\\`*_[]<>#+|!-") append('\\')
+        append(character)
+    }
 }

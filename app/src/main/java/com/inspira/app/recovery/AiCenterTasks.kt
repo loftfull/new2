@@ -11,7 +11,7 @@ internal enum class AiCenterTask(val label: String, val instruction: String) {
     Prompts("Промпты", "Выпиши видимые промпты дословно. Сохрани код, команды и переменные. Отметь нечитаемые места."),
     Table("Таблицы", "Восстанови заголовки, строки и столбцы в таблицу Markdown. Сохрани числа и единицы измерения."),
     Diagram("Схемы", "Перечисли узлы, подписи и направления связей. Отметь неопределённые направления и нечитаемые подписи."),
-    Video("Главы и тезисы", "По транскрипции составь главы, ключевые моменты и тезисы. Копируй метки времени из данных в точности, в квадратных скобках. Для текста без времени дай главы без таймкодов."),
+    Video("Главы и тезисы", "По распознанной речи и доступным надписям составь краткий конспект, ключевые шаги и главы. Отличай слова автора от надписей на кадрах. Сохраняй только подтверждённые команды и названия, а неразборчивые указывай отдельно. Копируй метки времени из данных в точности, в квадратных скобках. Для текста без времени дай главы без таймкодов."),
     Summary("Конспект", "Подготовь структурированный конспект с главными тезисами, аргументами и оговорками."),
     Guide("Инструкция", "Создай инструкцию с предпосылками, шагами, результатом и проверкой результата. Отмечай, где источник не даёт подробностей."),
     Note("Заметка", "Собери короткую содержательную заметку. Отдельно укажи идеи, которые стоит сохранить."),
@@ -82,6 +82,7 @@ internal data class AiCenterResult(
     val text: String,
     val sources: List<AiCenterSource>,
     val engine: String,
+    val videoEvidence: List<AiVideoEvidence> = emptyList(),
 )
 
 internal fun aiCenterHash(text: String): String =
@@ -160,7 +161,7 @@ internal fun aiCenterTextPayload(
 }
 
 internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: String, existingId: String? = null,
-    expectedAiText: AiNoteText? = null, chatTurnId: String? = null): String = synchronized(this) {
+    expectedAiText: AiNoteText? = null, chatTurnId: String? = null, slideSummary: String? = null): String = synchronized(this) {
     val body = recoveryAiPrefix(text.trim(), AiCenterAnswerLimit)
     require(body.isNotBlank() && result.sources.isNotEmpty()) { "Добавьте текст результата" }
     if (existingId != null) {
@@ -190,6 +191,7 @@ internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: Strin
         .put("recoveryTopicEdited", true).put("recoveryAiTask", result.task.name).put("recoveryAiEngine", result.engine)
         .put(AiCenterRefsKey, JSONArray(result.sources.map(AiCenterSource::reference)))
     entry.putNoteMaterials(result.sources.map(AiCenterSource::id).filter { find(it) != null })
+    slideSummary?.let { entry.put("recoverySlideSummary", it) }
     chatTurnId?.let { entry.put("recoveryAiChatTurn", it) }
     upsert(LibraryEntry(entry))
     id
@@ -198,7 +200,7 @@ internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: Strin
 internal fun LibraryEntry.aiCenterReferences(): List<JSONObject> {
     val rows = json.optJSONArray(AiCenterRefsKey) ?: return emptyList()
     val first = rows.optJSONObject(0)
-    val limit = if (first?.text("kind") == AiCarouselSourceKind) AiCarouselReferenceLimit else AiResearchSourceLimit
+    val limit = if (first?.text("kind") == AiCarouselSourceKind || json.has("recoverySlideSummary")) AiCarouselReferenceLimit else AiResearchSourceLimit
     return (0 until minOf(rows.length(), limit)).mapNotNull { rows.optJSONObject(it) }
         .filter { it.text("materialId").isNotBlank() && it.text("title").isNotBlank() }
 }
@@ -218,7 +220,8 @@ internal fun aiSourceFromReference(reference: JSONObject, excerpt: String = ""):
 )
 
 internal fun aiVideoReferenceMarks(reference: JSONObject, asset: JSONObject?): List<AiVideoMark> {
-    if (reference.text("kind") !in setOf(AiVideoEvidenceKind, "Транскрипция") || asset == null ||
+    if (reference.text("kind") !in setOf(AiVideoEvidenceKind, AiIndexedVideoKind, ReviewedVideoKind, "Транскрипция") ||
+        (reference.text("kind") in setOf(AiIndexedVideoKind, ReviewedVideoKind) && asset?.text("id") != reference.text("attachmentId")) || asset == null ||
         !asset.text("mimeType").startsWith("video/") || reference.text("attachmentId").isBlank() ||
         asset.text("sha256").isBlank() || asset.text("sha256") != reference.text("sha256")) return emptyList()
     val marks = reference.optJSONArray("videoMarks") ?: return emptyList()
@@ -238,11 +241,15 @@ internal fun resolveAiCenterReference(reference: JSONObject, entries: List<Libra
 
 internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List<LibraryEntry>): AiCenterReferenceTarget? {
     val url = reference.text("url")
-    val candidates = if (url.isBlank()) entries.filter { it.id == reference.text("materialId") }
+    val candidates = if (url.isBlank() || reference.text("kind") in setOf("Изображение", AiIndexedVideoKind, ReviewedVideoKind)) entries.filter { it.id == reference.text("materialId") }
         else entries.filter { runCatching { canonicalUrl(it.url) }.getOrNull() == url }
     val entry = candidates.singleOrNull() ?: return null
     val attachment = reference.text("attachmentId")
     val digest = reference.text("sha256")
+    if (reference.text("kind") == "Изображение") {
+        val image = entry.exactAiImage(attachment, digest) ?: return null
+        return AiCenterReferenceTarget(entry.id, image.text("id"))
+    }
     val asset = if (attachment.isBlank()) null else referencedAiAsset(entry, attachment, digest) ?: return null
     val kind = reference.text("kind")
     if (kind == AiPdfPageKind && asset?.text("mimeType") == "application/pdf") {
@@ -250,10 +257,10 @@ internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List
         if (reference.has("excerptStart") && currentAiReferenceExcerpt(reference, entry) == null) return null
         return AiCenterReferenceTarget(entry.id, asset.text("id"), page)
     }
-    if (kind == AiMaterialChatTextKind || kind == AiMaterialChatPhotoKind) {
+    if (kind == AiMaterialChatTextKind || kind == AiMaterialChatPhotoKind || kind == AiVideoAnalysisTextKind) {
         return AiCenterReferenceTarget(entry.id, asset?.text("id"))
     }
-    if (asset != null && kind !in setOf("Транскрипция", AiResearchScanKind)) {
+    if (asset != null && kind !in setOf("Транскрипция", AiIndexedVideoKind, ReviewedVideoKind, AiResearchScanKind)) {
         return AiCenterReferenceTarget(entry.id, asset.text("id").takeIf {
             it.isNotBlank() && (kind == AiCarouselSourceKind || aiVideoReferenceMarks(reference, asset).isNotEmpty())
         })
@@ -274,6 +281,10 @@ internal fun currentAiReferenceExcerpt(reference: JSONObject, entry: LibraryEntr
     val asset = if (attachment.isBlank()) null else referencedAiAsset(entry, attachment, reference.text("sha256")) ?: return null
     val text = when (kind) {
         "Транскрипция" -> entry.availableVideoTranscript(asset?.text("id"))?.let(::formatCenterTranscript) ?: return null
+        ReviewedVideoKind -> asset?.takeIf { it.text("id") == attachment && it.text("sha256") == reference.text("sha256") &&
+            entry.id == reference.text("materialId") }?.let(entry::reviewedVideoSource)?.excerpt ?: return null
+        AiIndexedVideoKind -> asset?.takeIf { it.text("id") == attachment && it.text("sha256") == reference.text("sha256") &&
+            entry.id == reference.text("materialId") }?.let(entry::videoKnowledge)?.body ?: return null
         AiResearchScanKind -> asset?.let(entry::researchScanText) ?: return null
         AiPdfPageKind -> asset?.let { entry.researchPdfPage(it, reference.optInt("documentPage")) } ?: return null
         else -> aiCenterMaterialText(entry)

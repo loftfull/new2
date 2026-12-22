@@ -17,7 +17,8 @@ internal sealed interface RecoveryChatAttachment {
         override val title get() = context.displayTitle
     }
 
-    data class Photo(override val title: String, val jpeg: ByteArray) : RecoveryChatAttachment
+    data class Photo(override val title: String, val jpeg: ByteArray, val evidence: RecoveryAiContext? = null,
+        val frameTimes: List<Long> = emptyList()) : RecoveryChatAttachment
 }
 
 internal suspend fun readRecoveryChatAttachment(context: Context, uri: Uri): RecoveryChatAttachment =

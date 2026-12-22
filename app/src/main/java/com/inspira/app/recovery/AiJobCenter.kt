@@ -2,7 +2,12 @@ package com.inspira.app.recovery
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -18,11 +23,27 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal typealias OpenAiCitation = (String, String?, Long?) -> Unit
 
+internal enum class AiJobFilter(val label: String) {
+    All("Все"), Active("В работе"), Attention("Требуют внимания"), Done("Готово");
+
+    fun shows(job: AiJobRecord): Boolean = when (this) {
+        All -> true
+        Active -> job.state.active
+        Attention -> job.state.retryable
+        Done -> job.state == AiJobState.Done
+    }
+}
+
+internal fun AiJobRecord.visibleInAiContext(ids: Set<String>, wholeProfile: Boolean): Boolean =
+    input.materialIds.any(ids::contains) || noteId in ids || wholeProfile && input.materialIds.isEmpty()
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBack: () -> Unit,
     onOpen: (String) -> Unit, onCitation: OpenAiCitation?,
@@ -34,17 +55,18 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val visibleIds = remember(entries) { entries.mapTo(hashSetOf(), LibraryEntry::id) }
-    val visible = remember(jobs, visibleIds, wholeProfile) { jobs.filter { job ->
-        job.input.materialIds.any(visibleIds::contains) || job.noteId in visibleIds ||
-            wholeProfile && job.input.materialIds.isEmpty()
-    } }
+    val visible = remember(jobs, visibleIds, wholeProfile) { jobs.filter { it.visibleInAiContext(visibleIds, wholeProfile) } }
+    val profileEntries by store.entries.collectAsState()
+    var savingNote by remember(store) { mutableStateOf(false) }
     var opening by rememberSaveable(store.projectId) { mutableStateOf<String?>(null) }
     var selecting by rememberSaveable(store.projectId) { mutableStateOf(false) }
     var selected by rememberSaveable(store.projectId) { mutableStateOf(listOf<String>()) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(store) { store.aiJobs.refresh() }
     val detail = visible.firstOrNull { it.id == opening }
-    val availableRetries = visible.filter(AiJobRecord::canRetry)
+    var filter by rememberSaveable(store.projectId) { mutableStateOf(AiJobFilter.All) }
+    val filtered = visible.filter(filter::shows)
+    val availableRetries = filtered.filter(AiJobRecord::canRetry)
     Column(Modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding).testTag("ai-job-center")) {
         HubPageHeader(if (detail == null) "Задачи AI" else aiJobTitle(detail),
             back = { if (opening != null) opening = null else if (selecting) { selecting = false; selected = emptyList() } else onBack() },
@@ -55,39 +77,73 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
         if (detail != null) {
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = HubDimensions.PagePadding),
                 verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
-                item { Text(aiJobMetadata(detail), style = HubType.Metadata, color = HubPalette.Muted) }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        detail.referenceTitles.takeIf { it.isNotEmpty() }?.let {
+                            Text(it.joinToString(" · "), style = HubType.Body)
+                        }
+                        Text(aiJobMetadata(detail), style = HubType.Metadata, color = HubPalette.Muted)
+                        detail.durationMs?.let { ms ->
+                            val duration = if (ms < 1_000L) "< 1 с" else playbackTime(ms)
+                            Text("Время обработки · $duration", style = HubType.Metadata, color = HubPalette.Muted)
+                        }
+                        detail.executionInfo?.let { info ->
+                            Text("Модель · ${info.model}", style = HubType.Metadata, color = HubPalette.Muted)
+                            Text(if (info.zeroCost) "Стоимость запроса · 0 (лимит OpenRouter)" else "Стоимость запроса · данных нет",
+                                style = HubType.Metadata, color = HubPalette.Muted)
+                        }
+                    }
+                }
                 if (detail.diagnostic.isNotBlank()) item {
                     Text(detail.diagnostic, Modifier.testTag("ai-job-diagnostic"), style = HubType.Body, color = HubPalette.Danger)
                 }
                 detail.result?.takeIf { it.text.isNotBlank() }?.let { output ->
-                    item { AiResultDocument(output.text, Modifier.testTag("ai-job-result")) { openAiResultLink(context, it) } }
-                    if (output.sources.isNotEmpty()) item {
+                    item { AiResultView(output, output.text, entries, onOpen, onCitation, onOpenPage,
+                        Modifier.testTag("ai-job-result")) { openAiResultLink(context, it) } }
+                    val currentEntry = output.sources.singleOrNull()?.let { source -> profileEntries.find { it.id == source.id } }
+                    if (detail.recoverableScan(currentEntry) != null) item {
+                        TextButton(enabled = !savingNote, onClick = {
+                            savingNote = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    val material = store.confirmJournalScan(detail)
+                                    onOpen(material)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    error = "Не удалось привязать текст. Проверьте исходное изображение и текущую версию."
+                                } finally { savingNote = false }
+                            }
+                        }) { Text("Использовать как распознанный текст") }
+                    }
+                    if (!output.task.usesResearchCitations && output.sources.isNotEmpty() && !output.hasOriginalView()) item {
                         AiResultCitations(output, output.text, entries, onOpen, onCitation, onOpenPage)
                     }
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
                             TextButton(onClick = {
                                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
                                     ClipData.newPlainText("Результат AI", output.text))
                             }) { Text("Копировать") }
-                            val note = detail.noteId?.takeIf(visibleIds::contains)
+                            val note = detail.noteId?.takeIf { id -> profileEntries.any { it.id == id } }
                             if (note != null) TextButton(onClick = { onOpen(note) }) { Text("Открыть заметку") }
-                            else if (output.sources.isNotEmpty() && detail.input.kind != AiJobKind.Research) TextButton(onClick = {
-                                scope.launch {
-                                    error = null
-                                    try {
-                                        val id = withContext(Dispatchers.IO) { store.saveAiCenterResult(output, output.text) }
-                                        store.aiJobs.attachNote(detail.id, id)
-                                        onOpen(id)
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                    catch (_: Exception) { error = "Не удалось сохранить заметку" }
+                            else if (output.sources.isNotEmpty() && detail.input.kind != AiJobKind.Research) TextButton(enabled = !savingNote, onClick = {
+                                if (!savingNote) {
+                                    savingNote = true
+                                    scope.launch {
+                                        error = null
+                                        try { onOpen(store.aiJobs.saveResultNote(detail.id)) }
+                                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                        catch (_: Exception) { error = "Не удалось сохранить заметку" }
+                                        finally { savingNote = false }
+                                    }
                                 }
                             }) { Text("Сохранить заметку") }
                         }
                     }
                 }
                 if (detail.result == null && detail.referenceTitles.isNotEmpty()) item {
-                    Text(detail.referenceTitles.joinToString(" · "), style = HubType.Body)
                     detail.input.materialIds.firstOrNull(visibleIds::contains)?.let { id ->
                         TextButton(onClick = { onOpen(id) }) { Text("Открыть материал") }
                     }
@@ -118,54 +174,77 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                 error?.let { item { Text(it, color = HubPalette.Danger) } }
             }
         } else {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                AiJobFilter.entries.forEach { option ->
+                    CompactChip("${option.label} · ${visible.count(option::shows)}", filter == option,
+                        modifier = Modifier.testTag("ai-job-filter-${option.name}")) {
+                        filter = option
+                        selecting = false
+                        selected = emptyList()
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (availableRetries.size > 1) TextButton(onClick = {
+                if (selecting || availableRetries.size > 1) TextButton(onClick = {
                     selecting = !selecting
                     selected = emptyList()
                 }, modifier = Modifier.testTag("ai-job-multi")) { Text(if (selecting) "Отмена" else "Повторить несколько") }
             }
-            if (selecting) Button(onClick = { onReview(availableRetries.filter { it.id in selected }) },
-                enabled = selected.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("ai-job-multi-review")) {
-                Text("Проверить выбранные · ${selected.size}")
+            if (selecting) {
+                val reviewItems = availableRetries.filter { it.id in selected }
+                Button(onClick = { onReview(reviewItems) }, enabled = reviewItems.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().testTag("ai-job-multi-review")) {
+                    Text("Проверить выбранные · ${reviewItems.size}")
+                }
             }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = HubDimensions.PagePadding)) {
-                if (visible.isEmpty()) item {
-                    Text("В этом контексте пока нет задач", Modifier.padding(vertical = 12.dp), style = HubType.Body, color = HubPalette.Muted)
+                if (filtered.isEmpty()) item {
+                    Text(if (visible.isEmpty()) "В этом контексте пока нет задач" else "В этом разделе пока нет задач",
+                        Modifier.padding(vertical = 12.dp), style = HubType.Body, color = HubPalette.Muted)
                 }
-                val groups = listOf(
-                    "В работе" to visible.filter { it.state.active },
-                    "Требуют внимания" to visible.filter { it.state.retryable },
-                    "Готово" to visible.filter { it.state == AiJobState.Done },
-                )
-                groups.filter { (_, rows) -> rows.isNotEmpty() }.forEach { (label, rows) ->
-                    item(label) { Text(label, Modifier.padding(top = 8.dp, bottom = 4.dp), style = HubType.Section) }
-                    items(rows, key = AiJobRecord::id) { job ->
-                        val title = job.referenceTitles.firstOrNull()?.let { "${aiJobTitle(job)} · $it" } ?: aiJobTitle(job)
-                        if (selecting && job.canRetry) {
-                            HubSelectionRow(title, job.id in selected, {
-                                selected = if (job.id in selected) selected - job.id else selected + job.id
-                            }, Modifier.testTag("ai-job-select-${job.id}"), multiple = true)
-                            Text(aiJobMetadata(job), Modifier.padding(start = 12.dp), style = HubType.Metadata, color = HubPalette.Muted)
-                        } else {
-                            Box(Modifier.testTag("ai-job-${job.id}")) {
-                                PostAction(if (job.state.active) "history" else "document", "$title\n${aiJobMetadata(job)}") {
-                                    opening = job.id
-                                }
+                items(filtered, key = AiJobRecord::id) { job ->
+                    val title = aiJobTitle(job)
+                    val summary = job.referenceTitles.firstOrNull()
+                    if (selecting && job.canRetry) {
+                        HubSelectionRow(title, job.id in selected, {
+                            selected = if (job.id in selected) selected - job.id else selected + job.id
+                        }, Modifier.testTag("ai-job-select-${job.id}"), multiple = true,
+                            supporting = listOfNotNull(summary, aiJobMetadata(job)).joinToString(" · "))
+                    } else {
+                        Row(Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)
+                            .testTag("ai-job-${job.id}").clickable(role = Role.Button) { opening = job.id }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
+                            Glyph(if (job.state.active) "history" else "document", HubPalette.Accent, 20.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(title, style = HubType.CardTitle)
+                                summary?.let { Text(it, style = HubType.Body, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                                Text(aiJobMetadata(job), style = HubType.Metadata, color = HubPalette.Muted)
                             }
+                            Glyph("next", HubPalette.Muted, 16.dp)
                         }
-                        HorizontalDivider(color = HubPalette.Border)
                     }
+                    HorizontalDivider(color = HubPalette.Border)
                 }
             }
         }
     }
 }
 
-private fun aiJobTitle(job: AiJobRecord): String =
-    if (job.input.kind.hasStoredRetry) job.input.task.label else job.input.kind.label
+private fun aiJobTitle(job: AiJobRecord): String = when (job.input.kind) {
+    AiJobKind.Cloud, AiJobKind.Research -> job.input.task.label
+    else -> job.input.kind.label
+}
 
-private fun aiJobMetadata(job: AiJobRecord): String = listOf(job.state.label, job.input.kind.label, job.input.destination)
-    .filter(String::isNotBlank).joinToString(" · ")
+private fun aiJobMetadata(job: AiJobRecord): String = buildList {
+    add(job.state.label)
+    if (job.input.destination.isNotBlank()) add(job.input.destination)
+    else if (job.input.kind in setOf(AiJobKind.PhotoOcr, AiJobKind.CarouselOcr, AiJobKind.VideoLocal, AiJobKind.Research)) {
+        add("На устройстве")
+    }
+}.joinToString(" · ")
 
 @Composable
 internal fun AiResearchMaterialRow(entry: LibraryEntry?, source: AiCenterSource, store: LibraryStore,
@@ -174,7 +253,10 @@ internal fun AiResearchMaterialRow(entry: LibraryEntry?, source: AiCenterSource,
     val file = remember(entry, store) { entry?.cover?.let(store::localFile) }
     val information = listOfNotNull(source.kind, entry?.format, entry?.topic?.takeUnless { it == "Без темы" })
         .distinct().joinToString(" · ")
-    HubSelectionRow(source.title, selected, onSelect, enabled = enabled, multiple = true, supporting = information,
+    val excerpt = source.excerpt.replace(Regex("\\s+"), " ").trim()
+    val summary = listOf(information, recoveryAiPrefix(excerpt, 160) + if (excerpt.length > 160) "…" else "")
+        .filter(String::isNotBlank).joinToString("\n")
+    HubSelectionRow(source.label, selected, onSelect, enabled = enabled, multiple = true, supporting = summary,
         leading = {
             if (file == null) Glyph("document", HubPalette.Muted, 22.dp)
             else LocalPicture(file, "", Modifier.size(38.dp), target = 90)
@@ -198,6 +280,8 @@ internal fun CenterRetryReview(records: List<AiJobRecord>, store: LibraryStore, 
         else { position++; cloud = null; error = null; busy = false }
     }
     val approved = cloud
+    val cloudTask = next.input.kind == AiJobKind.Cloud
+    val preparing = cloudTask && approved == null && error == null
     LaunchedEffect(next.id) {
         if (next.input.kind == AiJobKind.Cloud) {
             busy = true
@@ -207,14 +291,15 @@ internal fun CenterRetryReview(records: List<AiJobRecord>, store: LibraryStore, 
             finally { busy = false }
         }
     }
-    androidx.compose.material3.AlertDialog(onDismissRequest = onClose,
+    androidx.compose.material3.AlertDialog(onDismissRequest = { if (!busy) onClose() },
         title = { Text(if (records.size == 1) "Повторить задачу" else "Повтор · ${position + 1} из ${records.size}") },
         text = {
             Column(Modifier.heightIn(max = 460.dp).fillMaxWidth()) {
                 Text(next.input.task.label, style = HubType.Section)
-                if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (preparing) HubLoadingState("Проверяем модель и источники")
+                else if (busy) HubLoadingState("Добавляем задачу в очередь")
                 error?.let { Text(it, color = HubPalette.Danger) }
-                if (approved == null && !busy && error == null) {
+                if (!cloudTask && !busy && error == null) {
                     Text("Задача будет выполнена на устройстве.", style = HubType.Body)
                 }
                 if (approved != null) LazyColumn(Modifier.fillMaxWidth(),
@@ -245,7 +330,7 @@ internal fun CenterRetryReview(records: List<AiJobRecord>, store: LibraryStore, 
                         catch (_: Exception) { error = "Не удалось добавить задачу в очередь"; busy = false }
                     }
                 }) { Text(if (approved == null) "Повторить" else "Отправить в ${approved.config.provider.label}") }
-        }, dismissButton = { TextButton(onClick = { if (records.size == 1) onClose() else advance() }) {
+        }, dismissButton = { TextButton(enabled = !busy, onClick = { if (records.size == 1) onClose() else advance() }) {
             Text(if (records.size == 1) "Отмена" else "Пропустить")
         } })
 }

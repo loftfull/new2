@@ -3,6 +3,7 @@ package com.inspira.app.recovery
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +50,11 @@ internal data class AiJobInput(
     val recoverLocally: Boolean = false,
 )
 
-internal data class AiJobOutcome(val result: AiCenterResult, val partial: Boolean = false)
+internal data class AiJobExecutionInfo(val model: String, val zeroCost: Boolean)
+
+internal data class AiJobOutcome(val result: AiCenterResult, val partial: Boolean = false,
+    val executionInfo: AiJobExecutionInfo? = null,
+)
 internal data class AiJobExecution(val id: String, val completion: Deferred<AiJobOutcome>)
 
 internal data class AiJobRecord(
@@ -60,6 +65,8 @@ internal data class AiJobRecord(
     val diagnostic: String = "",
     val result: AiCenterResult? = null,
     val noteId: String? = null,
+    val durationMs: Long? = null,
+    val executionInfo: AiJobExecutionInfo? = null,
 ) {
     val canRetry: Boolean get() = state.retryable && input.kind.hasStoredRetry
     val referenceTitles: List<String> get() = input.references.map { it.text("title") }.filter(String::isNotBlank).distinct()
@@ -70,6 +77,10 @@ internal fun createAiJobsTable(db: SQLiteDatabase) {
         id TEXT PRIMARY KEY NOT NULL, state TEXT NOT NULL, input TEXT NOT NULL, result TEXT,
         diagnostic TEXT, note_id TEXT, updated_at INTEGER NOT NULL)""")
     db.execSQL("CREATE INDEX IF NOT EXISTS ai_processing_jobs_latest ON ai_processing_jobs(updated_at DESC)")
+    db.execSQL("""CREATE TABLE IF NOT EXISTS ai_job_execution(
+        job_id TEXT PRIMARY KEY NOT NULL, duration_ms INTEGER NOT NULL, model TEXT, zero_cost INTEGER)""")
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS ai_job_execution_cleanup AFTER DELETE ON ai_processing_jobs
+        BEGIN DELETE FROM ai_job_execution WHERE job_id = OLD.id; END""")
     db.execSQL("""CREATE TABLE IF NOT EXISTS ai_video_checkpoints(
         job_id TEXT NOT NULL, window INTEGER NOT NULL, result TEXT NOT NULL, partial INTEGER NOT NULL,
         PRIMARY KEY(job_id, window))""")
@@ -87,11 +98,31 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
     val records = mutableJobs.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + executionDispatcher)
     private val queue = Mutex()
+    private val enqueue = Mutex()
     private val executing = ConcurrentHashMap<String, Deferred<AiJobOutcome>>()
+    private val startedAt = ConcurrentHashMap<String, Long>()
     private var loaded = false
 
     suspend fun refresh() = withContext(Dispatchers.IO) {
-        synchronized(library) { loadOrRecover(); publish() }
+        synchronized(library) {
+            loadOrRecover()
+            publish()
+            val db = library.writableDatabase
+            val changed = mutableSetOf<String>()
+            db.beginTransaction()
+            try {
+                if (db.compileStatement("INSERT OR IGNORE INTO local_index_versions VALUES('journal-video-1')").executeInsert() != -1L) {
+                    for (job in records.value) {
+                        val result = job.result ?: continue
+                        if (job.input.kind == AiJobKind.VideoLocal && result.videoEvidence.isNotEmpty() &&
+                            job.state in setOf(AiJobState.Done, AiJobState.Partial))
+                            library.commitVideoKnowledge(job.id, job.input, result, backfill = true)?.let(changed::add)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            if (changed.isNotEmpty()) library.refreshMaterials(changed.toList())
+        }
     }
 
     suspend fun restoreLocalJobs(app: Context) {
@@ -112,7 +143,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
                             } finally { if (!changed) LiveAiJobs.remove(record.id) }
                         }
                     }
-                    if (restored) launchJob(record.id) { runLocalRetry(app, library, record, record.input.materialIds.toSet()) }
+                    if (restored) launchJob(record.id, record.input) { runLocalRetry(app, library, record, record.input.materialIds.toSet()) }
                 }
             }
     }
@@ -147,6 +178,17 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
     }
 
     suspend fun startWithId(input: AiJobInput, work: suspend (String) -> AiJobOutcome): AiJobExecution {
+        return enqueue.withLock {
+            val key = input.ocrOperation()
+            if (key != null) {
+                val current = records.value.firstOrNull { it.state.active && it.input.ocrOperation() == key }
+                if (current != null) executing[current.id]?.let { return@withLock AiJobExecution(current.id, it) }
+            }
+            enqueueJob(input, work)
+        }
+    }
+
+    private suspend fun enqueueJob(input: AiJobInput, work: suspend (String) -> AiJobOutcome): AiJobExecution {
         val id = UUID.randomUUID().toString()
         // Attach the runnable even if its screen disappears immediately after enqueueing.
         return withContext(NonCancellable + executionDispatcher) {
@@ -166,18 +208,31 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
                 LiveAiJobs.remove(id)
                 throw failure
             }
-            launchJob(id) { work(id) }
+            launchJob(id, input) { work(id) }
         }
     }
 
-    private fun launchJob(id: String, work: suspend () -> AiJobOutcome): AiJobExecution {
+    private fun launchJob(id: String, input: AiJobInput, work: suspend () -> AiJobOutcome): AiJobExecution {
         val completion = scope.async(start = CoroutineStart.LAZY) {
             try {
                 queue.withLock {
                     if (!transition(id, AiJobState.Running)) throw CancellationException("Задача отменена")
                     val output = work()
                     val terminal = if (output.partial) AiJobState.Partial else AiJobState.Done
-                    if (!transition(id, terminal, result = output.result)) throw CancellationException("Задача отменена")
+                    val scan = input.takeIf { !output.partial && it.kind == AiJobKind.Cloud &&
+                        it.task == AiCenterTask.Text && it.references.singleOrNull()?.text("kind") == "Изображение" }
+                    if (scan != null) withContext(Dispatchers.IO) {
+                        val source = output.result.sources.single()
+                        val asset = library.find(source.id)?.exactAiImage(source.attachmentId, source.sha256)
+                        val file = asset?.let(library::localFile)
+                        check(file != null && file.length() > 0 && hash(file) == source.sha256) {
+                            "Файл изображения изменился во время распознавания"
+                        }
+                    }
+                    if (!transition(id, terminal, result = output.result, executionInfo = output.executionInfo, scan = scan,
+                            video = input.takeIf { it.kind == AiJobKind.VideoLocal && output.result.videoEvidence.isNotEmpty() })) {
+                        throw CancellationException("Задача отменена")
+                    }
                     output
                 }
             } catch (cancelled: CancellationException) {
@@ -186,7 +241,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
             } catch (failure: Exception) {
                 withContext(NonCancellable) { transition(id, AiJobState.Failed, diagnostic = aiJobDiagnostic(failure)) }
                 throw failure
-            } finally { executing.remove(id); LiveAiJobs.remove(id) }
+            } finally { startedAt.remove(id); executing.remove(id); LiveAiJobs.remove(id) }
         }
 
         executing[id] = completion
@@ -220,6 +275,40 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
         }
     }
 
+    suspend fun saveResultNote(id: String): String = withContext(Dispatchers.IO) {
+        synchronized(library) {
+            loadOrRecover()
+            val db = library.writableDatabase
+            db.beginTransaction()
+            var createdNote = false
+            val noteId = try {
+                val (stored, input, encoded) = db.rawQuery(
+                    "SELECT note_id, input, result FROM $JobTable WHERE id=? AND state IN (?,?)",
+                    arrayOf(id, AiJobState.Partial.name, AiJobState.Done.name),
+                ).use { rows ->
+                    check(rows.moveToFirst()) { "Результат задачи недоступен" }
+                    Triple(rows.getString(0), decodeAiJobInput(JSONObject(rows.getString(1))), rows.getString(2))
+                }
+                val note = stored?.takeIf { library.find(it) != null } ?: run {
+                    val result = decodeAiJobResult(JSONObject(checkNotNull(encoded)), input.task)
+                    val created = library.saveAiCenterResult(result, result.text)
+                    check(db.update(JobTable, ContentValues().apply { put("note_id", created) }, "id=?", arrayOf(id)) == 1)
+                    createdNote = true
+                    created
+                }
+                db.setTransactionSuccessful()
+                note
+            } finally {
+                db.endTransaction()
+            }
+            if (createdNote) {
+                library.refreshMaterials(listOf(noteId))
+                publish()
+            }
+            noteId
+        }
+    }
+
     suspend fun attachNote(id: String, noteId: String) = withContext(Dispatchers.IO) {
         synchronized(library) {
             loadOrRecover()
@@ -230,7 +319,8 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
     }
 
     private suspend fun transition(id: String, state: AiJobState, result: AiCenterResult? = null,
-        diagnostic: String = ""): Boolean = withContext(Dispatchers.IO) {
+        diagnostic: String = "", executionInfo: AiJobExecutionInfo? = null, scan: AiJobInput? = null, video: AiJobInput? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
         synchronized(library) {
             loadOrRecover()
             val states = when (state) {
@@ -239,12 +329,40 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
                 else -> arrayOf(AiJobState.Running.name)
             }
             val marks = states.joinToString(",") { "?" }
-            val rows = library.writableDatabase.update(JobTable, ContentValues().apply {
-                put("state", state.name)
-                if (result != null) put("result", result.encodeAiJobResult().toString())
-                if (diagnostic.isNotBlank()) put("diagnostic", diagnostic)
-                put("updated_at", System.currentTimeMillis())
-            }, "id=? AND state IN ($marks)", arrayOf(id, *states))
+            val db = library.writableDatabase
+            val duration = if (state.active) null else startedAt[id]?.let { SystemClock.elapsedRealtime() - it }
+            db.beginTransaction()
+            var changedMaterial: String? = null
+            val rows = try {
+                val updated = db.update(JobTable, ContentValues().apply {
+                    put("state", state.name)
+                    if (result != null) put("result", result.encodeAiJobResult().toString())
+                    if (diagnostic.isNotBlank()) put("diagnostic", diagnostic)
+                    put("updated_at", System.currentTimeMillis())
+                }, "id=? AND state IN ($marks)", arrayOf(id, *states))
+                if (updated == 1 && scan != null) {
+                    changedMaterial = library.commitCloudScan(id, scan, checkNotNull(result), executionInfo?.model.orEmpty())
+                }
+                if (updated == 1 && video != null) {
+                    changedMaterial = library.commitVideoKnowledge(id, video, checkNotNull(result))
+                }
+                if (updated == 1 && duration != null) {
+                    db.insertOrThrow("ai_job_execution", null, ContentValues().apply {
+                        put("job_id", id)
+                        put("duration_ms", duration)
+                        executionInfo?.let {
+                            put("model", recoveryAiPrefix(it.model, 180))
+                            put("zero_cost", if (it.zeroCost) 1 else 0)
+                        }
+                    })
+                }
+                db.setTransactionSuccessful()
+                updated
+            } finally {
+                db.endTransaction()
+            }
+            changedMaterial?.let { library.refreshMaterials(listOf(it)) }
+            if (rows == 1 && state == AiJobState.Running) startedAt[id] = SystemClock.elapsedRealtime()
             if (rows != 0) publish()
             rows == 1
         }
@@ -255,15 +373,20 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
         db.execSQL("DELETE FROM $JobTable WHERE state NOT IN (?,?) AND id IN " +
             "(SELECT id FROM $JobTable WHERE state NOT IN (?,?) ORDER BY updated_at DESC,rowid DESC LIMIT -1 OFFSET $JobHistoryLimit)",
             arrayOf(*ActiveJobStates, *ActiveJobStates))
-        mutableJobs.value = db.rawQuery("SELECT id,state,input,result,diagnostic,note_id,updated_at FROM $JobTable " +
-            "ORDER BY updated_at DESC,rowid DESC", null).use { rows ->
+        mutableJobs.value = db.rawQuery("""
+            SELECT j.id,j.state,j.input,j.result,j.diagnostic,j.note_id,j.updated_at,e.duration_ms,e.model,e.zero_cost
+            FROM $JobTable AS j LEFT JOIN ai_job_execution AS e ON e.job_id = j.id
+            ORDER BY j.updated_at DESC,j.rowid DESC
+        """.trimIndent(), null).use { rows ->
             buildList {
                 while (rows.moveToNext()) {
                     val task = runCatching {
                         val state = AiJobState.valueOf(rows.getString(1))
                         val input = decodeAiJobInput(JSONObject(rows.getString(2)))
                         val result = rows.getString(3)?.let { decodeAiJobResult(JSONObject(it), input.task) }
-                        AiJobRecord(rows.getString(0), input, state, rows.getLong(6), rows.getString(4).orEmpty(), result, rows.getString(5))
+                        AiJobRecord(rows.getString(0), input, state, rows.getLong(6), rows.getString(4).orEmpty(),
+                            result, rows.getString(5), rows.getLong(7).takeUnless { rows.isNull(7) },
+                            rows.getString(8)?.let { AiJobExecutionInfo(it, rows.getInt(9) == 1) })
                     }.getOrNull()
                     if (task != null) add(task)
                 }
@@ -287,13 +410,16 @@ private fun decodeAiJobInput(json: JSONObject): AiJobInput = AiJobInput(
 private fun AiCenterResult.encodeAiJobResult(): JSONObject = JSONObject()
     .put("text", recoveryAiPrefix(text, AiCenterAnswerLimit)).put("engine", recoveryAiPrefix(engine, 500))
     .put("references", JSONArray(sources.take(AiCarouselReferenceLimit).map(AiCenterSource::reference)))
+    .apply { if (videoEvidence.isNotEmpty()) put("videoEvidence", JSONArray(videoEvidence.map(AiVideoEvidence::storedJson))) }
 
 private fun decodeAiJobResult(json: JSONObject, task: AiCenterTask): AiCenterResult = AiCenterResult(
     task, json.text("text"), json.optJSONArray("references")?.objects().orEmpty().map(::aiSourceFromReference), json.text("engine"),
+    json.optJSONArray("videoEvidence")?.objects().orEmpty().take(AiWholeVideoWindowLimit).mapNotNull(::storedVideoEvidence),
 )
 
 private fun aiJobDiagnostic(failure: Exception): String = when (failure) {
-    is RecoveryAiServiceException -> "Провайдер не вернул результат. Проверьте подключение и доступность модели."
+    is RecoveryAiServiceException -> failure.status?.let(::aiChatHttpError)
+        ?: "Провайдер не вернул результат. Проверьте подключение и доступность модели."
     is IllegalArgumentException, is IllegalStateException -> "Исходные данные или настройки изменились либо не подходят для задачи."
     else -> "Ошибка обработки. Можно открыть материал или повторить действие."
 }

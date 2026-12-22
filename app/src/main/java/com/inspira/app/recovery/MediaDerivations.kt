@@ -330,6 +330,86 @@ private fun Bitmap.prepareForOcr(): Bitmap {
     }
 }
 
+internal val ocrNumericCell = Regex("""[0-9]{2,12}(?:[.,][0-9]{1,4})?""")
+
+private fun sameNumericCellShape(original: String, reading: String): Boolean =
+    ocrNumericCell.matches(original) && ocrNumericCell.matches(reading) && reading.length == original.length &&
+        reading.indices.all { reading[it].isDigit() && original[it].isDigit() || reading[it] == original[it] }
+
+internal fun resolveNumericOcrCell(original: String, tesseract: String, rapid: String?): String {
+    if (original == tesseract || !sameNumericCellShape(original, tesseract)) return original
+    return if (rapid != null && ocrNumericCell.matches(rapid) && rapid != tesseract) {
+        "$original (Tesseract: $tesseract, ONNX: $rapid)"
+    } else {
+        "$tesseract (OCR страницы: $original)"
+    }
+}
+
+private fun numericCellCrop(page: Bitmap, source: android.graphics.Rect): Bitmap {
+    val width = source.width()
+    val height = source.height()
+    val crop = Bitmap.createBitmap(width + 24, height + 24, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(crop)
+    canvas.drawColor(android.graphics.Color.WHITE)
+    canvas.drawBitmap(page, source, android.graphics.Rect(12, 12, 12 + width, 12 + height), null)
+    return crop
+}
+
+private fun refineNumericGrid(context: Context, root: File, page: Bitmap, cells: List<List<OcrFragment>>,
+    tesseractOnly: Boolean,
+): List<List<String>> {
+    val grid = cells.map { row -> row.map(OcrFragment::text).toMutableList() }
+    val numericCells = cells.drop(1).asSequence().flatMapIndexed { offset, row ->
+        row.asSequence().mapIndexedNotNull { column, cell ->
+            Triple(offset + 1, column, cell).takeIf { ocrNumericCell.matches(cell.text) }
+        }
+    }.take(16).toList()
+    if (numericCells.isEmpty()) return grid
+
+    data class Disputed(val row: Int, val column: Int, val reading: String, val bounds: android.graphics.Rect)
+    val changes = mutableListOf<Disputed>()
+    val engine = TessBaseAPI()
+    try {
+        if (!engine.init(root.path, "eng", TessBaseAPI.OEM_LSTM_ONLY)) return grid
+        engine.setVariable("tessedit_char_whitelist", "0123456789.,")
+        for ((row, column, cell) in numericCells) {
+            val margin = (cell.height / 6).coerceIn(2, 12)
+            val bounds = android.graphics.Rect((cell.left - margin).coerceAtLeast(0), (cell.top - margin).coerceAtLeast(0),
+                (cell.right + margin).coerceAtMost(page.width), (cell.bottom + margin).coerceAtMost(page.height))
+            val crop = numericCellCrop(page, bounds)
+            try {
+                fun read(mode: Int): String {
+                    engine.pageSegMode = mode
+                    engine.setImage(crop)
+                    return engine.utF8Text.orEmpty().trim()
+                }
+                val word = read(PageSegMode.PSM_SINGLE_WORD)
+                if (word != cell.text && sameNumericCellShape(cell.text, word) && word == read(PageSegMode.PSM_SINGLE_LINE)) {
+                    changes += Disputed(row, column, word, bounds)
+                }
+            } finally {
+                crop.recycle()
+            }
+        }
+    } finally {
+        engine.recycle()
+    }
+
+    val independent = if (tesseractOnly) emptyList() else try {
+        RapidPhotoOcr.verifyNumericCells(context, changes.take(6).map(Disputed::bounds)) { numericCellCrop(page, it) }
+    } catch (_: ai.onnxruntime.OrtException) {
+        emptyList()
+    } catch (_: java.io.IOException) {
+        emptyList()
+    } catch (_: LinkageError) {
+        emptyList()
+    }
+    changes.forEachIndexed { index, (row, column, reading) ->
+        grid[row][column] = resolveNumericOcrCell(grid[row][column], reading, independent.getOrNull(index))
+    }
+    return grid
+}
+
 internal enum class OcrMode(val label: String) { Automatic("Авто"), Document("Документ") }
 
 private val documentCommandHint = Regex("""(?m)(?:^|\s)[/|\[][A-Za-z][A-Za-z0-9_-]{1,30}[:\s]""")
@@ -346,32 +426,32 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
         val selection = region.apply(bitmap)
         try {
             fun rapid(tableOnly: Boolean = false) = try {
-                RapidPhotoOcr.recognize(context, selection, tableOnly)
+                RapidPhotoOcr.read(context, selection, tableOnly)
             } catch (_: ai.onnxruntime.OrtException) {
-                ""
+                null
             } catch (_: LinkageError) {
-                ""
+                null
             } catch (_: OcrRegionTooDenseException) {
-                ""
+                null
             }
-            val found = if (mode == OcrMode.Document || tesseractOnly) "" else rapid()
-            if (found.isNotBlank()) {
-                check(found.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
-                return MediaOcrResult(found, "PP-OCRv5 mobile", "ONNX Runtime")
+            val found = if (mode == OcrMode.Document || tesseractOnly) null else rapid()
+            if (found != null && found.text.isNotBlank()) {
+                check(found.text.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
+                return MediaOcrResult(found.text, "PP-OCRv5 mobile", "ONNX Runtime", found.grid)
             }
             val root = prepareOcrModels(context)
             val prepared = selection.prepareForOcr()
             try {
                 val engine = TessBaseAPI()
-                try {
+                data class Pass(val text: String, val confidence: Int, val table: String?, val columnLayout: Boolean, val grid: List<List<OcrFragment>>?) {
+                    val usefulCharacters = text.count(Char::isLetterOrDigit)
+                    val score = confidence * minOf(usefulCharacters, 80) / 80 + minOf(usefulCharacters, 80)
+                }
+                val result = try {
                     check(engine.init(root.path, "rus+eng", TessBaseAPI.OEM_LSTM_ONLY)) {
                         "Не удалось запустить распознавание текста"
                     }
                     engine.setVariable("user_defined_dpi", "300")
-                    data class Pass(val text: String, val confidence: Int, val table: String?, val columnLayout: Boolean) {
-                        val usefulCharacters = text.count(Char::isLetterOrDigit)
-                        val score = confidence * minOf(usefulCharacters, 80) / 80 + minOf(usefulCharacters, 80)
-                    }
                     fun recognize(mode: Int): Pass {
                         engine.pageSegMode = mode
                         engine.setImage(prepared)
@@ -391,30 +471,32 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                             } finally { iterator.delete() }
                         }
                         return Pass(text, if (text.isEmpty()) 0 else engine.meanConfidence(), arrangeOcrTable(words),
-                            hasOcrColumnLayout(words))
+                            hasOcrColumnLayout(words), detectOcrGridCells(words))
                     }
                     val primary = recognize(if (region.hasSelection && mode == OcrMode.Automatic) PageSegMode.PSM_SINGLE_BLOCK else PageSegMode.PSM_AUTO)
-                    val result = if (primary.table != null ||
+                    val selected = if (primary.table != null ||
                         !shouldTryStructuredOcr(primary.text, primary.confidence, primary.table, primary.columnLayout)) primary else {
                         val fallback = recognize(if (region.hasSelection && mode == OcrMode.Automatic) PageSegMode.PSM_AUTO else PageSegMode.PSM_SPARSE_TEXT)
                         if (fallback.table != null || fallback.score > primary.score) fallback else primary
                     }
-                    if (!tesseractOnly && mode == OcrMode.Document &&
-                        (shouldTryStructuredOcr(primary.text, primary.confidence, primary.table, primary.columnLayout) ||
-                            shouldTryStructuredOcr(result.text, result.confidence, result.table, result.columnLayout))) {
-                        val structured = rapid(tableOnly = true)
-                        val rowCount = structuredDocumentCommand.findAll(structured).count()
-                        val documentCount = structuredDocumentCommand.findAll(result.table.orEmpty()).count()
-                        if (rowCount >= documentCount && rowCount >= 3 && structured.length <= 100_000) {
-                            return MediaOcrResult(structured, "PP-OCRv5 mobile", "ONNX Runtime")
-                        }
-                    }
-                    check(result.text.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
-                    return MediaOcrResult(result.table ?: result.text.takeIf { result.usefulCharacters > 0 }?.let(::formatDocumentOcr).orEmpty(),
-                        "tessdata_best", "Tesseract 5.5.1")
+                    selected to (shouldTryStructuredOcr(primary.text, primary.confidence, primary.table, primary.columnLayout) ||
+                        shouldTryStructuredOcr(selected.text, selected.confidence, selected.table, selected.columnLayout))
                 } finally {
                     engine.recycle()
                 }
+                val (reading, tryStructured) = result
+                if (!tesseractOnly && mode == OcrMode.Document && tryStructured && reading.grid == null) {
+                    val structured = rapid(tableOnly = true)?.text.orEmpty()
+                    val rowCount = structuredDocumentCommand.findAll(structured).count()
+                    val documentCount = structuredDocumentCommand.findAll(reading.table.orEmpty()).count()
+                    if (rowCount >= documentCount && rowCount >= 3 && structured.length <= 100_000) {
+                        return MediaOcrResult(structured, "PP-OCRv5 mobile", "ONNX Runtime")
+                    }
+                }
+                check(reading.text.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
+                return MediaOcrResult(reading.table ?: reading.text.takeIf { reading.usefulCharacters > 0 }?.let(::formatDocumentOcr).orEmpty(),
+                    "tessdata_best", "Tesseract 5.5.1", reading.grid?.takeIf { reading.table == null }
+                        ?.let { refineNumericGrid(context, root, prepared, it, tesseractOnly) })
             } finally {
                 prepared.recycle()
             }
@@ -437,7 +519,11 @@ internal fun formatDocumentOcr(text: String): String = text.split(Regex("\\n\\s*
     .map(String::trim).filter(String::isNotEmpty).joinToString("\n\n") { block ->
         val lines = block.lines().map(String::trim).filter(String::isNotEmpty)
         val measurements = lines.count(measuredOcrLine::matches)
-        if (lines.any { it.startsWith("•") || it.startsWith("- ") || physicalListMarker.matches(it) } ||
+        val structured = block.take(400).lowercase().let { header ->
+            ("поезд" in header && "вагон" in header) || "кассовый чек" in header ||
+                "посадочный талон" in header || "фискальный" in header
+        }
+        if (structured || lines.any { it.startsWith("•") || it.startsWith("- ") || physicalListMarker.matches(it) } ||
             (measurements >= 2 && measurements >= lines.size - 2)) {
             lines.joinToString("\n")
         } else lines.joinToString(" ")

@@ -1,0 +1,91 @@
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/block/dm-0 1.4G  882M  503M  64% /data
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+    versionName=0.101.27-recovery
+umi527/combined.mp4: 1 file pushed, 0 skipped. 73.0 MB/s (53367 bytes in 0.001s)
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.VideoKnowledgeDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.VideoKnowledgeDeviceTest:
+INSTRUMENTATION_STATUS: test=decodeRecognizeIndexReopenAndFindRelatedDocument
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.VideoKnowledgeDeviceTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=decodeRecognizeIndexReopenAndFindRelatedDocument
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.LocalVideoSpeechDeviceTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.LocalVideoSpeechDeviceTest:
+INSTRUMENTATION_STATUS: test=combinesRecognizedTextAndSpeechFromOneLocalVideo
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.LocalVideoSpeechDeviceTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stack=org.junit.ComparisonFailure: expected:<Локальный анализ · [речь и выборочные кадры]> but was:<Локальный анализ · [частичный результат]>
+	at org.junit.Assert.assertEquals(Assert.java:117)
+	at org.junit.Assert.assertEquals(Assert.java:146)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest$combinesRecognizedTextAndSpeechFromOneLocalVideo$1.invokeSuspend(LocalVideoSpeechDeviceTest.kt:102)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source:1)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source:1)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest.combinesRecognizedTextAndSpeechFromOneLocalVideo(LocalVideoSpeechDeviceTest.kt:80)
+
+INSTRUMENTATION_STATUS: stream=
+Error in combinesRecognizedTextAndSpeechFromOneLocalVideo(com.inspira.app.recovery.LocalVideoSpeechDeviceTest):
+org.junit.ComparisonFailure: expected:<Локальный анализ · [речь и выборочные кадры]> but was:<Локальный анализ · [частичный результат]>
+	at org.junit.Assert.assertEquals(Assert.java:117)
+	at org.junit.Assert.assertEquals(Assert.java:146)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest$combinesRecognizedTextAndSpeechFromOneLocalVideo$1.invokeSuspend(LocalVideoSpeechDeviceTest.kt:102)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source:1)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source:1)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest.combinesRecognizedTextAndSpeechFromOneLocalVideo(LocalVideoSpeechDeviceTest.kt:80)
+
+INSTRUMENTATION_STATUS: test=combinesRecognizedTextAndSpeechFromOneLocalVideo
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_RESULT: stream=
+
+Time: 2,015.299
+There was 1 failure:
+1) combinesRecognizedTextAndSpeechFromOneLocalVideo(com.inspira.app.recovery.LocalVideoSpeechDeviceTest)
+org.junit.ComparisonFailure: expected:<Локальный анализ · [речь и выборочные кадры]> but was:<Локальный анализ · [частичный результат]>
+	at org.junit.Assert.assertEquals(Assert.java:117)
+	at org.junit.Assert.assertEquals(Assert.java:146)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest$combinesRecognizedTextAndSpeechFromOneLocalVideo$1.invokeSuspend(LocalVideoSpeechDeviceTest.kt:102)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+	at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source:1)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+	at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source:1)
+	at com.inspira.app.recovery.LocalVideoSpeechDeviceTest.combinesRecognizedTextAndSpeechFromOneLocalVideo(LocalVideoSpeechDeviceTest.kt:80)
+
+FAILURES!!!
+Tests run: 2,  Failures: 1
+
+
+INSTRUMENTATION_CODE: -1

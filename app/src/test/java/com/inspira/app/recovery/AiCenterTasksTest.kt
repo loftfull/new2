@@ -14,6 +14,47 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiCenterTasksTest {
+    @Test fun workspaceKeepsAnswersAssociatedWithTheirQuestionsAndSources() {
+        val first = AiAnswerKey(AiCenterTask.ResearchAnswer, listOf("item"), "revision", "  Где маяк? ")
+        val same = AiAnswerKey(AiCenterTask.ResearchAnswer, listOf("item"), "revision", "Где маяк?")
+        val otherQuestion = AiAnswerKey(AiCenterTask.ResearchAnswer, listOf("item"), "revision", "Где порт?")
+        val otherSource = AiAnswerKey(AiCenterTask.ResearchAnswer, listOf("item"), "updated", "Где маяк?")
+        val workspace = AiWorkspaceDraft()
+        workspace.answers[first.normalized()] = AiAnswerDraft().apply { answer = "У причала" }
+        assertEquals("У причала", workspace.answers[same.normalized()]?.answer)
+        assertNull(workspace.answers[otherQuestion.normalized()])
+        assertNull(workspace.answers[otherSource.normalized()])
+        val edited = AiAnswerDraft().apply {
+            result = AiCenterResult(AiCenterTask.ResearchAnswer, "Первый ответ", emptyList(), "Тест")
+            answer = "Моя правка"
+        }
+        workspace.rememberAnswer(first.normalized(), edited)
+        repeat(14) { index ->
+            workspace.rememberAnswer(first.copy(parameter = "Вопрос $index"), AiAnswerDraft())
+        }
+        assertEquals("Моя правка", workspace.answers[same]?.answer)
+        assertEquals(12, workspace.answers.size)
+    }
+
+    @Test fun editorUsesFullReadablePostAndFallsBackToPdfText() {
+        val body = "Инструкция по материалу. ".repeat(170).trim()
+        val video = LibraryEntry(JSONObject().put("id", "reel").put("sourceUrl", "https://www.instagram.com/reel/Example/")
+            .put("originalText", body))
+        assertTrue(video.hasAiEditorSource())
+        val entirePost = checkNotNull(video.aiEditorSource())
+        assertEquals(body, entirePost.excerpt)
+        assertEquals(body, currentAiReferenceExcerpt(entirePost.reference(), video))
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val pdf = JSONObject().put("id", "editor-pdf").put("sha256", "c".repeat(64)).put("mimeType", "application/pdf")
+            val id = store.saveSharedContent("", JSONArray().put(pdf))
+            store.saveResearchPdfPage(id, pdf, 2, "Номер заказа и контрольные величины")
+            val document = checkNotNull(store.find(id)).aiEditorSource()
+            assertEquals(2, document?.documentPage)
+            assertEquals("Номер заказа и контрольные величины", document?.excerpt)
+        }
+    }
+
     @Test fun claimAuditChecksLiteralEvidenceAndNumericalChanges() {
         val source = AiCenterSource("1", "Инструкция", "", "Текст", "Выдерживать плитку при 25 °C после обжига.")
         val text = """{
@@ -37,12 +78,21 @@ class AiCenterTasksTest {
         LibraryStore(app).use { store ->
             val pdf = JSONObject().put("id", "pdf-a").put("sha256", "a".repeat(64)).put("mimeType", "application/pdf")
             val id = store.saveSharedContent("Приложение к отчёту", JSONArray().put(pdf))
-            store.saveResearchPdfPage(id, pdf, 7, "Эксклюзивный метод фильтрации")
+            val table = listOf(listOf("Код", "Значение"), listOf("101", "15,50"), listOf("102", "24,00"))
+            store.saveResearchPdfPage(id, pdf, 7, "Эксклюзивный метод фильтрации", table)
+            store.saveResearchPdfPage(id, pdf, 8, "Другой лист")
+            LibraryStore(app).use { reopened ->
+                val material = checkNotNull(reopened.find(id))
+                assertEquals(table, material.savedPdfPage(pdf, 7)?.grid)
+                assertNull(material.savedPdfPage(pdf, 8)?.grid)
+                assertNull(material.savedPdfPage(JSONObject(pdf.toString()).put("sha256", "f".repeat(64)), 7))
+            }
             val source = store.selectResearchSources("фильтрация", setOf(id)).single()
             assertEquals(7, source.documentPage)
             assertEquals("pdf-a", source.attachmentId)
             assertEquals(7, resolveAiCenterReferenceTarget(source.reference(), listOf(checkNotNull(store.find(id))))?.documentPage)
             store.saveResearchPdfPage(id, pdf, 7, "Раздел исправлен")
+            assertNull(store.find(id)?.savedPdfPage(pdf, 7)?.grid)
             assertNull(resolveAiCenterReferenceTarget(source.reference(), listOf(checkNotNull(store.find(id)))))
         }
     }
@@ -83,6 +133,45 @@ class AiCenterTasksTest {
             store.edit(first) { it.put("recoveryReadingText", "Текст изменился") }
             assertNull(resolveAiCenterReference(ref, listOf(checkNotNull(store.find(first)))))
             assertTrue(store.selectResearchSources("керамика", emptySet()).isEmpty())
+        }
+    }
+
+    @Test fun librarianLearnsManualChangesWithinTheCurrentProfileOnly() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val first = "11111111-aaaa-4111-8111-111111111111"
+        val second = "22222222-bbbb-4222-8222-222222222222"
+        val content = "Бинокулярная коллимация зеркального телескопа на оптической скамье"
+        val topic = "Домашняя обсерватория"
+        val topics = setOf(topic, "Ремонт")
+        val sections = mapOf(topic to listOf("Оптика"))
+        lateinit var example: String
+        lateinit var target: String
+        LibraryStore(app, projectId = first).use { store ->
+            example = store.saveSharedContent(content, JSONArray())
+            target = store.saveSharedContent("$content по звезде", JSONArray())
+            val accepted = store.saveSharedContent("Другой искусственный пример", JSONArray())
+            assertTrue(store.applyLibrarianTopic(accepted, topic))
+            assertNull(store.find(accepted)?.json?.optJSONObject("recoveryLibrarianExample"))
+            store.updateMaterialMetadata(example, null, MaterialOrganizationEdit(topic, "Оптика"))
+        }
+        LibraryStore(app, projectId = first).use { store ->
+            val current = checkNotNull(store.find(target))
+            store.refresh()
+            val examples = librarianExamples(store.entries.value, topics)
+            val suggestion = current.librarianAssessment(topics, sections, examples).proposal
+            assertEquals(topic, suggestion?.topic)
+            assertEquals("Оптика", suggestion?.section)
+            assertTrue(suggestion?.evidence?.contains("вручную") == true)
+            assertEquals("Без темы", store.find(target)?.topic)
+            val competing = store.saveSharedContent(content, JSONArray())
+            store.updateMaterialMetadata(competing, null, MaterialOrganizationEdit("Ремонт", null))
+            val conflicting = librarianExamples(store.entries.value, topics)
+            assertNull(current.librarianAssessment(topics, sections, conflicting).proposal)
+            store.setMaterialTopic(example, null)
+            assertTrue(librarianExamples(store.entries.value, topics).none { it.id == example })
+        }
+        LibraryStore(app, projectId = second).use { store ->
+            assertTrue(librarianExamples(store.entries.value, topics).isEmpty())
         }
     }
 

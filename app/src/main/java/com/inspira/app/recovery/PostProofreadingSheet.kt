@@ -166,7 +166,12 @@ internal fun PostProofreadingSheet(
             Button(
                 enabled = !busy && options.any && source.runs.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("post-proofread-run"),
-                onClick = { if (useRemote) awaitingConsent = true else start(null) },
+                onClick = {
+                    if (!useRemote) start(null) else {
+                        error = settings.routeBlocker(config, image = false, allowAcrossConnections = false)
+                        awaitingConsent = error == null
+                    }
+                },
             ) { Text(if (useRemote) "Проверить отправляемый текст" else "Показать правки") }
         }
     }

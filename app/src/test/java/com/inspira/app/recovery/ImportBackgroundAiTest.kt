@@ -43,8 +43,9 @@ class ImportBackgroundAiTest {
                     .put("recoveryTagsEdited", true).put("tags", JSONArray(listOf("ручной тег")))
                     .put("webPublication", JSONObject().put("title", "Оптика").put("description", "Публичный текст https://example.invalid/source"))
             }
-            store.finishBackgroundAi(id, approval.id, ImportAiState.COMPLETED, ImportSuggestion("Другое", "Наука", setOf("1"), listOf("оптика")))
+            store.finishBackgroundAi(id, approval.id, ImportAiState.COMPLETED, ImportSuggestion("Другое", "Наука", setOf("1"), listOf("оптика"), CaptureDestination.Library))
             val entry = requireNotNull(store.find(id))
+            assertEquals(CaptureDestination.Library, entry.backgroundAiSuggestion?.destination)
             assertEquals("Моё название", entry.title)
             assertEquals("Вручную", entry.topic)
             assertEquals(listOf("ручной тег"), entry.tags)

@@ -8,6 +8,32 @@ import org.junit.Test
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35])
 class OcrReadingOrderTest {
+    @Test fun numericCellKeepsPageReadingWhenIndependentEnginesDisagree() {
+        assertEquals("101 (OCR страницы: 107)", resolveNumericOcrCell("107", "101", "101"))
+        assertEquals("107 (Tesseract: 101, ONNX: 107)", resolveNumericOcrCell("107", "101", "107"))
+        assertEquals("107 (Tesseract: 101, ONNX: 109)", resolveNumericOcrCell("107", "101", "109"))
+        assertEquals("101 (OCR страницы: 107)", resolveNumericOcrCell("107", "101", null))
+        assertEquals("0107", resolveNumericOcrCell("0107", "107", "107"))
+        assertEquals("15,50", resolveNumericOcrCell("15,50", "15.50", "15.50"))
+        assertEquals("0101 (OCR страницы: 0107)", resolveNumericOcrCell("0107", "0101", "0101"))
+    }
+
+    @Test fun alignedNumericGridPreservesCellsAndRejectsTwoColumnsOfProse() {
+        val expected = listOf(listOf("Код", "Сумма"), listOf("А01", "15,50"), listOf("А02", "24,00"))
+        fun boxes(rows: List<List<String>>) = rows.flatMapIndexed { row, cells ->
+            cells.mapIndexed { column, cell ->
+                val x = 14 + 116 * column
+                OcrFragment(x, row * 31, x + 38, row * 31 + 16, cell)
+            }
+        }
+        val table = requireNotNull(detectOcrGrid(boxes(expected).reversed()))
+        assertEquals(expected, table)
+        val markdown = ocrGridMarkdown(table)
+        assertTrue(parseAiResultDocument(markdown).firstChild is org.commonmark.ext.gfm.tables.TableBlock)
+        assertEquals(null, detectOcrGrid(boxes(listOf(listOf("Тема", "Статья"), listOf("Один", "Два"), listOf("Три", "Четыре")))))
+        assertTrue(ocrGridMarkdown(listOf(listOf("Код", "Описание"), listOf("А01", "А | Б"))).contains("А \\| Б"))
+    }
+
     @Test fun ingredientLinesStaySeparateAndOcrDoesNotRewriteUncertainUnits() {
         val card = "Классическое тесто\nМука — 500р\nВода — 220 мл\nЯйцо — 1 шт.\nСоль — 5 г\nМасло — 15 мл"
         val prose = "Смешайте продукты и хорошо\nвымесите тесто."

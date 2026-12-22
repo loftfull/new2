@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +65,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -85,6 +87,8 @@ internal fun displayText(raw: String): String =
     onReturnFullscreenPlayback: ((LibraryEntry, JSONObject, VideoPlayback) -> Unit)? = null,
     onAnalyze: ((String, String?) -> Unit)? = null,
     onContextualAi: ((String, String?, MaterialAiAction?) -> Unit)? = null,
+    chat: RecoveryAiChatSession? = null,
+    onMaterialQuestion: ((String, String?, String) -> Unit)? = null,
     initialMediaAttachment: String? = null,
     onOpenReference: ((String) -> Unit)? = null,
     onOpenReferenceAttachment: ((String, String) -> Unit)? = null,
@@ -255,7 +259,7 @@ internal fun displayText(raw: String): String =
             .setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), "Поделиться ссылкой")) }
             .onFailure { warning = "Не удалось открыть отправку ссылки" }
     }
-    fun perform(label: String, work: () -> Unit, done: () -> Unit = {}) {
+    fun perform(label: String, work: suspend () -> Unit, done: () -> Unit = {}) {
         if (operation != null) return
         operation = label
         scope.launch {
@@ -397,7 +401,7 @@ internal fun displayText(raw: String): String =
             animationSpec = tween(SelectionMotionMs)) }; true }
         val goNext = { scope.launch { pager.animateScrollToPage((materialPage + 1).coerceAtMost(entries.lastIndex),
             animationSpec = tween(SelectionMotionMs)) }; true }
-        HubPageHeader("Материал", Modifier.padding(horizontal = HubDimensions.ItemGap), back = onBack,
+        HubPageHeader(if (onContextualAi != null) current.format.ifBlank { "Материал" } else "Материал", Modifier.padding(horizontal = HubDimensions.ItemGap), back = onBack,
             titleSemantics = Modifier.semantics {
                 this[SemanticsActions.CustomActions] = buildList {
                     if (materialPage > 0) add(CustomAccessibilityAction("Предыдущий материал", goBack))
@@ -420,7 +424,7 @@ internal fun displayText(raw: String): String =
             HubIcon("more","Действия с материалом",{menu=true})
         }
         BoxWithConstraints(Modifier.weight(1f)) {
-        val playerViewportHeight = (maxHeight - 8.dp).coerceAtLeast(1.dp)
+        val playerViewportHeight = (maxHeight - if (onContextualAi == null) 8.dp else 56.dp).coerceAtLeast(1.dp)
         HorizontalPager(pager, modifier = Modifier.fillMaxSize().testTag("detail-material-pages"),
             beyondViewportPageCount = 1,
             flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = tween(SelectionMotionMs), snapPositionalThreshold = .18f),
@@ -476,8 +480,8 @@ internal fun displayText(raw: String): String =
             val sourcePlayback = onlineVideo && video == null && !videoHidden
             val isLoadingMedia = e.state in setOf("QUEUED", "PROCESSING")
             val youtubeSourcePlayback = e.isOfficialYouTubePlayback()
-            val importIssue = remember(e.error, offlineMedia, youtubeSourcePlayback) {
-                importIssuePresentation(e.error.takeUnless { offlineMedia && youtubeSourcePlayback }.orEmpty())
+            val importIssue = remember(e, offlineMedia, youtubeSourcePlayback) {
+                if (offlineMedia && youtubeSourcePlayback) null else e.presentImportIssue()
             }
             val originals by key(e, store) {
                 produceState<ProjectOriginals?>(null) {
@@ -623,9 +627,9 @@ internal fun displayText(raw: String): String =
                         onScan = { asset -> openImage(e, asset, scan = true) },
                         onFrame = { asset, position -> capture(e, asset, position) },
                         onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
-                        onRemove = { confirmMediaRemoval(e, it) }, initialAssetId = requested, onFrameImage = ::frameImage,
+                        onRemove = { confirmMediaRemoval(e, it) }, initialAssetId = aiSlide, onFrameImage = ::frameImage,
                         animateCatalogCover = pager.settledPage == page, viewportHeight = playerViewportHeight,
-                        fullWidthVideo = singleHeroVideo, onSlideSettled = { aiSlide = it })
+                        fullWidthVideo = singleHeroVideo, onSlideSettled = { aiSlide = it }, compact = onContextualAi != null)
                     return
                 }
                 val corners = RoundedCornerShape(12.dp)
@@ -666,9 +670,28 @@ internal fun displayText(raw: String): String =
             val related = remember(relatedIndex, e, onOpenReference != null) {
                 if (onOpenReference == null) emptyList() else relatedIndex?.forEntry(e).orEmpty()
             }
-            val contextualSourceOffered = needsRecovery || (e.url.isNotBlank() && !videoHidden &&
-                (e.state in setOf("PARTIAL", "FAILED", "ERROR", "CANCELLED") || onlineVideo && video == null))
-            val readerScroll = rememberLazyListState()
+            val workspace = onContextualAi != null
+            val hasHero = heroAssets.isNotEmpty() || file != null || heroVideo != null
+            var mode by rememberSaveable(e.id, requested, requestedBlock) { mutableStateOf(
+                if (workspace && (requestedBlock >= 0 || article || !hasHero && !needsRecovery)) MaterialMode.Content
+                else MaterialMode.Original) }
+            val originalScroll = rememberLazyListState()
+            val contentScroll = rememberLazyListState()
+            val intelligenceScroll = rememberLazyListState()
+            val readerScroll = when (mode) {
+                MaterialMode.Original -> originalScroll
+                MaterialMode.Content -> contentScroll
+                MaterialMode.Intelligence -> intelligenceScroll
+            }
+            val aiState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            var jumpRelated by remember { mutableStateOf(false) }
+            LaunchedEffect(mode, jumpRelated) {
+                if (mode == MaterialMode.Content && jumpRelated) {
+                    val total = snapshotFlow { contentScroll.layoutInfo.totalItemsCount }.first { it > 0 }
+                    contentScroll.animateScrollToItem(total - 1)
+                    jumpRelated = false
+                }
+            }
             var acceptedJump by rememberSaveable(e.id, requested) { mutableStateOf(false) }
             if (requestedBlock >= 0 && !acceptedJump) LaunchedEffect(readerScroll, requestedBlock) {
                 val trailingSections = if (references.isEmpty()) 2 else 3
@@ -677,13 +700,24 @@ internal fun displayText(raw: String): String =
                 acceptedJump = true
             }
             val derived = e.visualAttachments.filter { store.localFile(it) != null && it.text("role") in setOf("FRAME", "EDITED") }
+            Column(Modifier.fillMaxSize()) {
+            if (workspace) WorkspaceTabs(mode) { mode = it }
+            key(mode) {
+            val reveal = remember { androidx.compose.animation.core.Animatable(if (workspace) 0f else 1f) }
+            LaunchedEffect(Unit) { if (workspace) reveal.animateTo(1f, tween(180)) }
             LazyColumn(
-                Modifier.fillMaxSize().testTag("post-reader-${e.id}"),
+                Modifier.weight(1f).fillMaxWidth().graphicsLayer {
+                    alpha = .86f + .14f * reveal.value
+                    translationY = 6.dp.toPx() * (1f - reveal.value)
+                }.testTag("post-reader-${e.id}"),
                 state = readerScroll,
                 contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (needsRecovery) item(key = "import-recovery-${e.id}") {
+                if (workspace && mode != MaterialMode.Original && hasHero) item {
+                    WorkspaceAnchor(e, store, heroAssets, aiSlide) { mode = MaterialMode.Original }
+                }
+                if (needsRecovery && mode == MaterialMode.Original) item(key = "import-recovery-${e.id}") {
                     val linkOnly = instagram && unsupportedInstagramLink(e.url)
                     Column(Modifier.fillMaxWidth().testTag("material-import-recovery")) {
                         val title = when {
@@ -707,7 +741,7 @@ internal fun displayText(raw: String): String =
                         }
                     }
                 }
-                if (!article && (heroAssets.isNotEmpty() || file != null || heroVideo != null)) item {
+                if (mode == MaterialMode.Original && !article && hasHero) item {
                     if (singleHeroVideo) Box(Modifier.layout { measurable, constraints ->
                         val inset = 16.dp.roundToPx()
                         val child = measurable.measure(constraints.copy(
@@ -717,19 +751,42 @@ internal fun displayText(raw: String): String =
                         layout(child.width - inset * 2, child.height) { child.placeRelative(-inset, 0) }
                     }) { Hero() } else Hero()
                 }
-                item { Header() }
-                if (article && file != null && !hasInlineImage) item { Hero() }
-                if (onContextualAi != null) item(key = "material-ai-${e.id}") {
-                    MaterialAiPanel(e, store, aiSlide, onAsk = { action, attachment ->
+                if (mode == MaterialMode.Original || !hasHero && mode == MaterialMode.Content) item { Header() }
+                if (article && file != null && (mode == MaterialMode.Original && workspace || !workspace && !hasInlineImage)) item { Hero() }
+                if (onContextualAi != null && mode == MaterialMode.Intelligence) item(key = "material-ai-${e.id}") {
+                    aiState.SaveableStateProvider("ai-${e.id}-$aiSlide") {
+                    MaterialAiPanel(e, store, aiSlide, chat = chat, openNote = onOpenReference, onAsk = { action, attachment ->
                         onContextualAi(e.id, attachment, action)
-                    }, onOriginal = { openSource() }, onScan = { id ->
+                    }, onQuestion = onMaterialQuestion?.let { ask -> { question, attachment -> ask(e.id, attachment, question) } },
+                    onTime = onOpenReferenceTime, onOriginal = { openSource() }, onScan = { id ->
                         e.visualAttachments.firstOrNull { it.text("id") == id }?.let { openImage(e, it, scan = true) }
-                    }, onCollection = { onCollection(e.id) }, onRelated = if (related.isEmpty()) null else {{
-                        scope.launch {
-                            val last = readerScroll.layoutInfo.totalItemsCount - 1
-                            readerScroll.animateScrollToItem(last.coerceAtLeast(0))
-                        }
-                    }}, onWorkspace = onAnalyze?.let { open -> { open(e.id, aiSlide) } }, sourceAlreadyOffered = contextualSourceOffered)
+                    }, onSavedScan = { id -> scanResult = MediaTarget(e.id, id) },
+                    onPdfPage = onOpenReferencePage?.let { open -> { attachment, page -> open(e.id, attachment, page) } },
+                    onCollection = { onCollection(e.id) }, onRelated = if (related.isEmpty()) null else {{
+                        jumpRelated = true
+                        mode = MaterialMode.Content
+                    }}, onWorkspace = onAnalyze?.let { open -> { attachment -> open(e.id, attachment) } },
+                    sourceAlreadyOffered = false)
+                    }
+                }
+                if (mode == MaterialMode.Intelligence) {
+                    item { WorkspaceHistory(e, store, onOpenReference) }
+                    return@LazyColumn
+                }
+                if (workspace && mode == MaterialMode.Original && hasHero && (!article || file != null) && !needsRecovery && !isLoadingMedia &&
+                    e.state !in setOf("PARTIAL", "FAILED", "ERROR", "CANCELLED")) {
+                    item { DetailActions() }
+                    return@LazyColumn
+                }
+                if (workspace && mode == MaterialMode.Content) {
+                    item { SlideSummary(e, store, onOpenReference) }
+                    val slide = heroAssets.firstOrNull { it.text("id") == aiSlide }
+                    val text = slide?.let(e::researchScanText)
+                    if (!text.isNullOrBlank()) item {
+                        Text("Распознанный текст", style = HubType.Section)
+                        androidx.compose.foundation.text.selection.SelectionContainer { Text(text, style = HubType.Body) }
+                    }
+
                 }
                 if (derived.isNotEmpty()) item(key = "derived-${e.id}") {
                     Text("Кадры и копии · ${derived.size}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -837,9 +894,7 @@ internal fun displayText(raw: String): String =
                     }
                 }
                 val scanAssets = e.visualAttachments.filter { asset ->
-                    e.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))?.let {
-                        it.text("sha256") == asset.text("sha256") && it.text("text").isNotBlank() && store.localFile(asset) != null
-                    } == true
+                    e.researchScanText(asset) != null && store.localFile(asset) != null
                 }
                 if (scanAssets.isNotEmpty()) item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1023,6 +1078,8 @@ internal fun displayText(raw: String): String =
                     }
                 }
             }
+            }
+            }
         }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
         }
@@ -1100,19 +1157,32 @@ internal fun displayText(raw: String): String =
         }
     }
     SelectedLocalMedia(mediaEntries, store, scanImage) { target, entry, asset, file ->
-        val saved = entry.json.optJSONObject("recoveryMediaOcr")?.optJSONObject(asset.text("id"))
-            ?.takeIf { it.text("sha256") == asset.text("sha256") && it.text("text").isNotBlank() }
+        val saved = entry.activeMediaOcr(asset)?.takeIf { it.mediaOcrText().isNotBlank() }
         EditImageSheet(file, operation != null, scan = true, onDismiss = ::returnFromScan,
             onOpenSaved = saved?.let { { scanImage = null; scanResult = target } },
             onRecognize = { region, mode ->
             var result: MediaOcrResult? = null
             perform("Распознавание текста", work = {
-                result = scanLocalText(context, file, region, mode)
+                result = if (!region.changed && mode == OcrMode.Automatic) {
+                    recognizeMaterialPhoto(store, entry.id, asset.text("id"), asset.text("sha256"), useEditedText = false) {
+                        scanLocalText(context, it, region, mode)
+                    }
+                } else store.materialOcrLock.withLock {
+                    val computed = scanLocalText(context, file, region, mode)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (computed.text.isNotBlank()) {
+                        store.saveMediaOcr(entry.id, asset, computed.text, region, computed.model, computed.engine, grid = computed.grid)
+                    }
+                    computed
+                }
             }, done = {
                 val found = result
                 if (found == null || found.text.isBlank()) warning = "В выбранной области текст не найден" else {
-                    freshScan = found to region
-                    freshScanSha = asset.text("sha256")
+                    val current = store.find(entry.id)?.activeMediaOcr(asset)
+                    val useSaved = !region.changed && mode == OcrMode.Automatic &&
+                        current != null && !current.has("region") && current.text("text") == found.text
+                    freshScan = (found to region).takeUnless { useSaved }
+                    freshScanSha = asset.text("sha256").takeUnless { useSaved }
                     scanImage = null
                     scanResult = target
                 }
@@ -1161,6 +1231,9 @@ internal fun displayText(raw: String): String =
             onCancel = { aiJob?.cancel() }, onApply = { key, prompt, size ->
             runImageAi(entry, asset, "ИИ-редактирование", AiImageEdit.model,
                 generate = {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        RecoveryAiSettings(context).checkBudget(RecoveryAiProvider.OpenAi, reserve = true)
+                    }
                     AiImageEdit.edit(context.cacheDir, file, key, prompt, aiDraft, size) {
                         RecoveryAiSettings(context).rules().verifyCloud(RecoveryAiProvider.OpenAi)
                     }
@@ -1171,6 +1244,9 @@ internal fun displayText(raw: String): String =
         AiEraseSheet(file, operation != null, onDismiss = { eraseImage = null }, draft = aiDraft, onCancel = { aiJob?.cancel() }) { key, prompt, mask ->
             runImageAi(entry, asset, "Удаление объектов с ИИ", AiImageEdit.eraseModel,
                 generate = {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        RecoveryAiSettings(context).checkBudget(RecoveryAiProvider.OpenAi, reserve = true)
+                    }
                     AiImageEdit.erase(context.cacheDir, file, key, prompt, mask, aiDraft) {
                         RecoveryAiSettings(context).rules().verifyCloud(RecoveryAiProvider.OpenAi)
                     }
@@ -1215,6 +1291,7 @@ internal fun displayText(raw: String): String =
                                 done = { displayedScan.value = store.find(entry.id)?.ocrVersions(asset)?.firstOrNull() })
                             else selectPart(entry.id, PostPart.Text(text, asset), ocrRevision = revision)
                         }, fresh = fresh != null, sourceImage = file,
+                        grid = fresh?.first?.grid ?: displayedScan.value?.ocrGrid(),
                         versions = if (fresh == null) versions else emptyList(),
                         stale = fresh == null && (revision != saved?.ocrRevision() || displayedScan.value?.text("sha256") != asset.text("sha256")),
                         onActivateVersion = { revision -> perform("Выбор версии", work = {
@@ -1226,7 +1303,7 @@ internal fun displayText(raw: String): String =
     }
     importDiagnosticId?.let { id ->
         val entry = entries.firstOrNull { it.id == id }
-        val issue = entry?.let { importIssuePresentation(it.error) }
+            val issue = entry?.presentImportIssue()
         if (issue != null) {
             PostActionSheet("Технические сведения", { importDiagnosticId = null }) {
                 Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
@@ -1357,7 +1434,7 @@ internal fun displayText(raw: String): String =
                                     if (scan != null) {
                                         check(scanSha == asset.text("sha256")) { "Изображение изменилось. Повторите распознавание." }
                                         ocrActivated = store.saveMediaOcr(id, asset, scan.first.text, scan.second,
-                                            scan.first.model, scan.first.engine, editedText = part.body)
+                                            scan.first.model, scan.first.engine, editedText = part.body, grid = scan.first.grid)
                                     } else store.editMediaOcr(id, asset, part.body, revision)
                                 }
                             }
@@ -1424,6 +1501,26 @@ internal fun displayText(raw: String): String =
     }
     if (menu) PostActionSheet("Действия", { menu = false }) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            if (onContextualAi != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val favorite = if (current.favorite) "Убрать из избранного" else "В избранное"
+                    listOf(Triple("favorite", favorite, {
+                        menu = false
+                        perform("Избранное", work = { store.edit(current.id) { it.put("favorite", !current.favorite) } })
+                    }), Triple("edit", "Изменить", { menu = false; onEdit(current.id) }),
+                        Triple("folder", "Коллекция", { menu = false; onCollection(current.id) })
+                    ).forEach { (symbol, title, click) ->
+                        Surface(onClick = { click() }, shape = RoundedCornerShape(12.dp), color = HubPalette.Selected,
+                            modifier = Modifier.weight(1f).heightIn(min = 80.dp)) {
+                            Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+                                Glyph(symbol, HubPalette.Accent, 22.dp)
+                                Text(title, style = HubType.Navigation, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            }
+                        }
+                    }
+                }
+            } else {
             Text("Материал", style = HubType.Navigation, color = HubPalette.Muted, modifier = Modifier.padding(8.dp))
             PostAction("favorite", if (current.favorite) "Убрать из избранного" else "В избранное") {
                 menu = false
@@ -1432,6 +1529,7 @@ internal fun displayText(raw: String): String =
             PostAction("edit", "Название, тема, теги и заметка") {
                 menu = false
                 onEdit(current.id)
+            }
             }
             PostAction("text", "Редактировать текст поста") {
                 menu = false
@@ -1460,7 +1558,7 @@ internal fun displayText(raw: String): String =
                 menu = false
                 onAttach(current.id)
             }
-            if (entries.size > 1) Text("Навигация", style = HubType.Navigation, color = HubPalette.Muted, modifier = Modifier.padding(8.dp))
+            if (entries.size > 1) Text("Навигация · ${pager.currentPage+1} из ${entries.size}", style = HubType.Navigation, color = HubPalette.Muted, modifier = Modifier.padding(8.dp))
             if (pager.currentPage > 0) PostAction("back", "Предыдущий материал") {
                 menu = false
                 scope.launch { pager.animateScrollToPage(pager.currentPage - 1, animationSpec = tween(SelectionMotionMs)) }

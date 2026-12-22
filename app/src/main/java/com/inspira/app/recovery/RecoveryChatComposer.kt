@@ -101,6 +101,7 @@ internal fun RecoveryAiChat(
     val config = session.config
     val needsSetup = config.error != null || (!session.acrossConnectionsEnabled && config.provider != RecoveryAiProvider.Custom && !session.hasCredential)
     val busy = session.pending != null
+    val routeBlocker = session.routeBlocker(session.attachment is RecoveryChatAttachment.Photo, requireZeroPrice = materialContext && !session.executionRules.paidEnabled)
     val draft = session.draft
     val turns = session.turns
     val entriesWithText = remember(entries) { entries.filter { it.hasResearchEvidence() } }
@@ -155,7 +156,12 @@ internal fun RecoveryAiChat(
         focus.clearFocus()
         keyboard?.hide()
         if (needsSetup) { settings = true; return }
+        if (routeBlocker != null) return
         val attached = session.attachment
+        if (action == MaterialAiAction.Scenes && (attached as? RecoveryChatAttachment.Photo)?.frameTimes.isNullOrEmpty()) {
+            feedback = "Выберите анализ кадров в карточке видео."
+            return
+        }
         if (attached is RecoveryChatAttachment.Photo && !config.supportsChatVision && !session.acrossConnectionsEnabled) {
             feedback = "Выберите подключение с поддержкой изображений."
             return
@@ -167,7 +173,7 @@ internal fun RecoveryAiChat(
         val prepare: (RecoveryChatAttachment?, List<AiCenterSource>, Boolean) -> Unit = { source, refs, researched ->
             try {
                 consent = session.prepareRequest(config, question, source, retainAttachment = materialContext,
-                    references = refs, indexedSources = researched, action = chosenAction)
+                    references = refs, indexedSources = researched, action = chosenAction, requireZeroPrice = materialContext && !session.executionRules.paidEnabled)
             } catch (problem: RecoveryAiServiceException) {
                 feedback = problem.message
             }
@@ -254,7 +260,8 @@ internal fun RecoveryAiChat(
                         ChatQuestion(turn.question, turn.source?.displayTitle ?: turn.photoTitle,
                             turn.photoTitle != null, Modifier.align(Alignment.End))
                         AiChatAnswer(turn, resultStore, onOpenResultNote, onOpenResultSource, onOpenVideoMark,
-                            canRepeat = !busy && turn == turns.lastOrNull(),
+                            canRepeat = !busy && turn == turns.lastOrNull() && (turn.action != MaterialAiAction.Scenes ||
+                                !(session.attachment as? RecoveryChatAttachment.Photo)?.frameTimes.isNullOrEmpty()),
                             onRate = { session.rateTurn(turn.id, it) }) {
                             action = turn.action
                             changeDraft(TextFieldValue(turn.question, TextRange(turn.question.length)))
@@ -289,7 +296,7 @@ internal fun RecoveryAiChat(
             }
         }
 
-        val error = feedback ?: session.error
+        val error = feedback ?: session.error ?: routeBlocker.takeUnless { needsSetup }
         if (reading || error != null) Text(if (reading) "Читаем файл…" else error.orEmpty(),
             Modifier.padding(start = 4.dp, bottom = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
             style = HubType.Metadata, color = if (reading) HubPalette.Muted else HubPalette.Danger)
@@ -419,7 +426,7 @@ internal fun RecoveryAiChat(
                         }
                     }
                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        val enabled = busy || (draft.text.isNotBlank() || action != null) && !reading
+                        val enabled = busy || (draft.text.isNotBlank() || action != null) && !reading && (routeBlocker == null || needsSetup)
                         Surface(onClick = { if (busy) session.cancel() else prepareSend() }, enabled = enabled,
                             shape = CircleShape, color = if (enabled) HubPalette.Accent else HubPalette.Soft,
                             contentColor = if (enabled) HubPalette.Surface else HubPalette.Muted,
@@ -477,7 +484,8 @@ internal fun RecoveryAiChat(
             text = { Text("В выбранной области нет подходящих фрагментов. Можно изменить вопрос, добавить материал или задать общий вопрос без данных медиатеки.") },
             confirmButton = { TextButton(onClick = {
                 missingSources = null
-                try { consent = session.prepareRequest(config, question, null, action = action, includeHistory = false) }
+                try { consent = session.prepareRequest(config, question, null, action = action, includeHistory = false,
+                    requireZeroPrice = materialContext && !session.executionRules.paidEnabled) }
                 catch (problem: RecoveryAiServiceException) { feedback = problem.message }
             }) { Text("Задать общий вопрос") } },
             dismissButton = { TextButton(onClick = { missingSources = null }) { Text("Вернуться к вопросу") } })
@@ -510,6 +518,7 @@ internal fun RecoveryAiChat(
                         }
                         is RecoveryChatAttachment.Photo -> {
                             Text("${attachment.title}\nИзображение в JPEG без исходных метаданных.", style = HubType.Body)
+                            attachment.evidence?.let { Text(it.excerpt(), style = HubType.Body) }
                             val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, attachment) {
                                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                                     BitmapFactory.decodeByteArray(attachment.jpeg, 0, attachment.jpeg.size,
@@ -521,10 +530,6 @@ internal fun RecoveryAiChat(
                         }
                         null -> Unit
                     }
-                    if (materialContext && request.route.primary.provider != RecoveryAiProvider.OpenRouter) {
-                        Text("Для отправки из материала выберите OpenRouter Free. Денежный бюджет для этого сценария пока недоступен.",
-                            color = HubPalette.Muted, style = HubType.Metadata)
-                    }
                     if (!request.route.automatic) Text(request.route.primary.provider.tariffFor(request.route.primary.model),
                         style = HubType.Metadata, color = HubPalette.Muted)
                 }
@@ -535,14 +540,13 @@ internal fun RecoveryAiChat(
                     if (request.indexedSources) requireNotNull(resultStore).verifyChatResearchSources(request.references)
                 })
                 else feedback = "Настройки модели изменились. Подтвердите отправку заново."
-            }, enabled = !materialContext || request.route.primary.provider == RecoveryAiProvider.OpenRouter,
-                modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
+            }, modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
             dismissButton = { TextButton(onClick = { consent = null }) { Text("Отмена") } })
     }
 }
 
 @Composable
-private fun AiChatAnswer(turn: RecoveryAiTurn, store: LibraryStore?, onOpenNote: ((String) -> Unit)?,
+internal fun AiChatAnswer(turn: RecoveryAiTurn, store: LibraryStore?, onOpenNote: ((String) -> Unit)?,
     onOpenSource: ((AiCenterSource) -> Unit)?, onOpenVideoMark: ((String, String, Long) -> Unit)?,
     canRepeat: Boolean, onRate: (Boolean?) -> Unit, onRepeat: () -> Unit,
 ) {

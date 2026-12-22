@@ -4,6 +4,7 @@ internal enum class ImportIssueKind(val label: String?) {
     Network("Не удалось подключиться к сайту"),
     SourceUnavailable("Источник недоступен"),
     Restricted("Источник ограничил доступ"),
+    Partial(null),
     MissingMetadata("Текст и сведения о публикации недоступны"),
     Notice(null),
     Other("Не удалось загрузить содержимое"),
@@ -37,6 +38,19 @@ private val importSourceNotices = setOf(
     "Часть изображений недоступна",
     "Обработка недоступна. Ссылка сохранена.",
 )
+
+internal fun LibraryEntry.presentImportIssue(): ImportIssuePresentation? {
+    if (error.isBlank()) return null
+    val details = socialImportDetails()
+    val summary = details?.summary().orEmpty()
+    if (details == null || summary.isBlank() || summary != error) return importIssuePresentation(error)
+    return ImportIssuePresentation(ImportIssueKind.Partial, summary, buildString {
+        append(source)
+        details.expected?.let { append("\nОжидалось вложений: $it") }
+        details.saved?.let { append("\nПроверенных локальных вложений: $it") }
+        if (details.issues.isNotEmpty()) append("\n").append(details.issues.joinToString("\n", transform = SocialSourceIssue::label))
+    })
+}
 
 internal fun importIssuePresentation(raw: String): ImportIssuePresentation? {
     val message = raw.trim()
