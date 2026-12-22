@@ -22,6 +22,7 @@ internal class RecoveryAiChatSession(
     private val client: RecoveryAiClient,
     private val scope: CoroutineScope,
     private val historyStore: AiChatHistoryStore? = null,
+    private val jobs: AiJobStore? = null,
 ) {
     private val ai = RecoveryAiOrchestrator(settings, client)
     val workspaceDrafts = AiWorkspaceDrafts()
@@ -139,7 +140,8 @@ internal class RecoveryAiChatSession(
         action: MaterialAiAction? = null, includeHistory: Boolean = true): RecoveryChatRequest {
         val history = if (includeHistory) aiChatHistory(turns) else emptyList()
         val text = if (attached is RecoveryChatAttachment.Photo) null else {
-            aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context, action = action)
+            aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context,
+                action = action, indexedSources = indexedSources)
         }
         val imageContext = if (attached is RecoveryChatAttachment.Photo && (chosen.provider == RecoveryAiProvider.OpenRouter || acrossConnectionsEnabled)) {
             val conversationBytes = history.sumOf {
@@ -232,13 +234,23 @@ internal class RecoveryAiChatSession(
         stopped = false
         active = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val answer = withContext(Dispatchers.Default) {
-                    ai.execute(request.route, { target -> aiChatPayload(target, question, request.history, source, photo?.jpeg, request.action) },
-                        verifyOwner = verifySource)
+                // Ordinary dialogue remains private in its own history. The queue records status and provenance, with no prompt or reply.
+                var answer: AiRoutedAnswer? = null
+                val work: suspend () -> AiJobOutcome = {
+                    val response = withContext(Dispatchers.Default) {
+                        ai.execute(request.route, { target -> aiChatPayload(target, question, request.history, source, photo?.jpeg, request.action, request.indexedSources) },
+                            verifyOwner = verifySource)
+                    }
+                    answer = response
+                    AiJobOutcome(AiCenterResult(AiCenterTask.ResearchAnswer, "", emptyList(), ""))
                 }
-                val verified = if (request.indexedSources) verifiedResearchAnswer(answer.text, request.references) else answer.text
+                val input = AiJobInput(AiCenterTask.ResearchAnswer, AiJobKind.Chat, request.references.map(AiCenterSource::reference),
+                    destination = chosen.provider.label)
+                if (jobs == null) work() else jobs.execute(input, work)
+                val response = checkNotNull(answer)
+                val verified = if (request.indexedSources) auditResearchClaims(response.text, request.references).markdown else response.text
                 turns = (turns + RecoveryAiTurn(question, verified, source?.copy(text = ""), photo?.title,
-                    answer.requestedModel, request.references.map { it.copy(excerpt = "") }, request.indexedSources,
+                    response.requestedModel, request.references.map { it.copy(excerpt = "") }, request.indexedSources,
                     action = request.action, provider = chosen.provider)).takeLast(50)
                 recordConversation(request.attachment?.title)
                 draft = TextFieldValue()
@@ -282,7 +294,8 @@ internal fun rememberRecoveryAiChatSession(projectId: String = ""): RecoveryAiCh
     val owner = LocalView.current.findViewTreeViewModelStoreOwner()
     val scope = rememberCoroutineScope()
     val session = remember(appContext, owner, projectId, scope) {
-        if (owner == null) RecoveryAiChatSession(RecoveryAiSettings(appContext), RecoveryAiClient(appContext), scope)
+        if (owner == null) RecoveryAiChatSession(RecoveryAiSettings(appContext), RecoveryAiClient(appContext), scope,
+            jobs = LibraryStore.get(appContext, projectId).aiJobs)
         else ViewModelProvider(owner)[RecoveryChatSessions::class.java].get(appContext, projectId)
     }
     LaunchedEffect(session) { session.reloadSettings() }
@@ -294,7 +307,8 @@ internal class RecoveryChatSessions : ViewModel() {
 
     fun get(context: android.content.Context, projectId: String): RecoveryAiChatSession =
         byProject.getOrPut(projectId) {
-            RecoveryAiChatSession(RecoveryAiSettings(context), RecoveryAiClient(context), viewModelScope, AiChatHistoryStore(context, projectId))
+            RecoveryAiChatSession(RecoveryAiSettings(context), RecoveryAiClient(context), viewModelScope,
+                AiChatHistoryStore(context, projectId), LibraryStore.get(context, projectId).aiJobs)
         }
 }
 

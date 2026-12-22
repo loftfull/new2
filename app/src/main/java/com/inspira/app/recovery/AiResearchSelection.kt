@@ -31,7 +31,7 @@ internal fun researchTerms(question: String): List<String> = researchWords(quest
 
 private data class ResearchCandidate(val entry: LibraryEntry, val source: AiCenterSource, val score: Int)
 private data class ResearchText(val kind: String, val body: String, val asset: JSONObject? = null,
-    val marks: List<Pair<Int, AiVideoMark>> = emptyList())
+    val marks: List<Pair<Int, AiVideoMark>> = emptyList(), val documentPage: Int? = null)
 private data class ResearchWindow(val offset: Int, val exact: Int, val concepts: Int) {
     val score: Int get() = exact * 6 + concepts * 3
 }
@@ -50,8 +50,10 @@ internal fun LibraryStore.selectResearchSources(
         group.any { containsResearchPhrase(questionWords, it) }
     }
     val expandedTerms = (terms + concepts.flatten().flatten().filter { it.length >= 3 }).distinct().take(32)
+    val queryRoots = terms.map(::researchTermRoot).filter(String::isNotBlank).distinct()
+    val vocabulary = expandedTerms.plus(queryRoots).distinct().take(40)
     val best = PriorityQueue(researchOrder.reversed())
-    for (entry in researchCandidates(expandedTerms, allowedIds, checkCancelled)) {
+    for (entry in researchCandidates(vocabulary, allowedIds, checkCancelled)) {
         checkCancelled()
         val title = hitWindow(entry.readerTitle, terms, concepts, checkCancelled).score
         val catalog = hitWindow((entry.tags + entry.topic + listOfNotNull(entry.topicSection)).joinToString(" "), terms, concepts,
@@ -66,6 +68,7 @@ internal fun LibraryStore.selectResearchSources(
             val start = (window.offset - 160).coerceIn(0, (body.length - AiResearchExcerptLimit).coerceAtLeast(0))
             val safeStart = if (start > 0 && body[start].isLowSurrogate()) start - 1 else start
             val source = aiCenterSource(entry, evidence.kind, body, evidence.asset, excerptStart = safeStart)
+                .copy(documentPage = evidence.documentPage)
             val marks = evidence.marks.filter { (offset) -> offset in safeStart until safeStart + source.excerpt.length }
                 .map { (_, mark) -> mark }.take(AiVideoMarkLimit)
             val score = window.score * 4 + title * 3 + catalog
@@ -88,6 +91,13 @@ private fun containsResearchPhrase(words: List<String>, phrase: List<String>): B
         phrase.indices.all { startsWithResearchTerm(words[start + it], phrase[it]) }
     }
 
+private val russianResearchEnding = Regex("(?:иями|ями|ами|ыми|ими|ого|ему|ому|ией|иям|иях|ость|ться|ать|ять|ить|еть|иях|ов|ев|ей|ам|ям|ах|ях|ое|ая|ую|ий|ый|ие|ия|ию|ом|ем|ою|ею|а|я|ы|и|у|ю|е|о)$")
+
+private fun researchTermRoot(term: String): String =
+    if (term.length >= 6 && term.all { it in 'а'..'я' }) {
+        term.replace(russianResearchEnding, "").takeIf { it.length >= 5 }.orEmpty()
+    } else ""
+
 private fun startsWithResearchTerm(word: String, term: String): Boolean =
     if (term.length <= 3) word == term else word.startsWith(term)
 
@@ -95,10 +105,14 @@ private fun hitWindow(value: String, terms: List<String>, concepts: List<List<Li
     checkCancelled: () -> Unit): ResearchWindow {
     if (value.isBlank()) return ResearchWindow(0, 0, 0)
     val positions = researchWord.findAll(value).map { it.range.first to it.value.lowercase(Locale.ROOT).replace('ё', 'е') }.toList()
+    val exactTerms = terms.map { it to researchTermRoot(it) }
     val events = mutableListOf<Pair<Int, Int>>()
     positions.forEachIndexed { index, (offset, word) ->
         if (index % 256 == 0) checkCancelled()
-        terms.forEachIndexed { i, term -> if (startsWithResearchTerm(word, term)) events += offset to i }
+        val wordRoot = researchTermRoot(word)
+        exactTerms.forEachIndexed { i, (term, root) ->
+            if (startsWithResearchTerm(word, term) || root.isNotEmpty() && (word == root || wordRoot == root)) events += offset to i
+        }
         concepts.forEachIndexed { i, phrases ->
             if (phrases.any { phrase -> index + phrase.size <= positions.size &&
                     phrase.indices.all { startsWithResearchTerm(positions[index + it].second, phrase[it]) } }) {
@@ -148,6 +162,7 @@ private fun LibraryEntry.researchEvidence(): Sequence<ResearchText> = sequence {
     } else {
         yield(ResearchText(if (authoredNote) "Заметка" else "Фрагмент текста", aiCenterMaterialText(this@researchEvidence)))
     }
+    for (page in researchPdfPages()) yield(ResearchText(AiPdfPageKind, page.text, page.asset, documentPage = page.number))
     for (asset in visualAttachments) {
         val scan = researchScanText(asset) ?: continue
         yield(ResearchText(AiResearchScanKind, scan, asset))
@@ -159,9 +174,24 @@ internal fun LibraryEntry.hasResearchEvidence(): Boolean = researchEvidence().an
 internal fun LibraryEntry.defaultResearchSource(): AiCenterSource? = researchEvidence().firstOrNull { it.body.isNotBlank() }
     ?.let { evidence ->
         val source = aiCenterSource(this, evidence.kind, evidence.body, evidence.asset, excerptStart = 0)
-        source.copy(videoMarks = evidence.marks.takeWhile { (offset) -> offset < source.excerpt.length }
+        source.copy(documentPage = evidence.documentPage, videoMarks = evidence.marks.takeWhile { (offset) -> offset < source.excerpt.length }
             .map { (_, mark) -> mark }.take(AiVideoMarkLimit))
     }
+
+internal const val ResearchPdfPagesKey = "recoveryResearchPdfPages"
+internal data class ResearchPdfPage(val asset: JSONObject, val number: Int, val text: String)
+
+internal fun LibraryEntry.researchPdfPages(): Sequence<ResearchPdfPage> =
+    json.optJSONArray(ResearchPdfPagesKey)?.objects().orEmpty().asSequence().take(40).mapNotNull { raw ->
+        val asset = referencedAiAsset(this, raw.text("id"), raw.text("sha256")) ?: return@mapNotNull null
+        val page = raw.optInt("page")
+        val text = raw.text("text")
+        if (asset.text("mimeType") == "application/pdf" && page > 0 && text.isNotBlank()) ResearchPdfPage(asset, page, text) else null
+    }
+
+internal fun LibraryEntry.researchPdfPage(asset: JSONObject, page: Int): String? =
+    researchPdfPages().firstOrNull { it.number == page && it.asset.text("id") == asset.text("id") &&
+        it.asset.text("sha256") == asset.text("sha256") }?.text
 
 private val numericCitation = Regex("""(?<![!\[])\[(\d{1,4})\](?![\[(])""")
 private val explicitResearchQuote = Regex(

@@ -21,6 +21,8 @@ import kotlinx.coroutines.launch
 internal fun NoteAiEditSheet(
     action: NoteAiAction,
     target: NoteEditTarget,
+    store: LibraryStore,
+    noteId: String?,
     onClose: () -> Unit,
     onResult: (AnnotatedString) -> Unit,
 ) {
@@ -83,8 +85,13 @@ internal fun NoteAiEditSheet(
                 route = null
                 job = scope.launch {
                     try {
-                        val result = reviseNoteWithAi(settings, RecoveryAiClient(context), approved, action, target, instruction)
-                        onResult(result)
+                        var replacement: AnnotatedString? = null
+                        store.aiJobs.execute(AiJobInput(AiCenterTask.Text, AiJobKind.NoteEdit, emptyList(),
+                            destination = approved.primary.provider.label, materialIds = listOfNotNull(noteId))) {
+                            replacement = reviseNoteWithAi(settings, RecoveryAiClient(context), approved, action, target, instruction)
+                            AiJobOutcome(AiCenterResult(AiCenterTask.Text, "", emptyList(), ""))
+                        }
+                        onResult(checkNotNull(replacement))
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) { error = failure.message ?: "Не удалось обработать текст" }
                     finally { job = null }

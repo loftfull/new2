@@ -36,14 +36,16 @@ internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pen
             aiCenterTextPayload(target, pending.task, pending.sources, pending.parameter)
         }, verifyOwner = verifySources)
     }
+    val audit = if (pending.task.usesResearchCitations) auditResearchClaims(response.text, pending.sources) else null
     val text = when (pending.task) {
         AiCenterTask.Video -> verifiedVideoAnswer(response.text, pending.sources.single())
-        AiCenterTask.Compare, AiCenterTask.ResearchAnswer -> verifiedResearchAnswer(response.text, pending.sources)
+        AiCenterTask.Compare, AiCenterTask.ResearchAnswer -> checkNotNull(audit).markdown
         else -> response.text
     }
     require(text.isNotBlank()) { "Модель вернула пустой ответ" }
     return AiJobOutcome(AiCenterResult(pending.task, text, pending.sources,
-        "${pending.config.provider.label} · ${response.requestedModel}"))
+        "${pending.config.provider.label} · ${response.requestedModel}"),
+        partial = audit != null && audit.unverifiedClaims > 0)
 }
 
 internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, record: AiJobRecord,

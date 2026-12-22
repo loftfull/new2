@@ -27,13 +27,16 @@ internal typealias OpenAiCitation = (String, String?, Long?) -> Unit
 internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBack: () -> Unit,
     onOpen: (String) -> Unit, onCitation: OpenAiCitation?,
     onReview: (List<AiJobRecord>) -> Unit,
+    wholeProfile: Boolean = false,
+    onOpenPage: ((String, String, Int) -> Unit)? = null,
 ) {
     val jobs by store.aiJobs.records.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val visibleIds = remember(entries) { entries.mapTo(hashSetOf(), LibraryEntry::id) }
-    val visible = remember(jobs, visibleIds) { jobs.filter { job ->
-        job.input.materialIds.any(visibleIds::contains) || job.noteId in visibleIds
+    val visible = remember(jobs, visibleIds, wholeProfile) { jobs.filter { job ->
+        job.input.materialIds.any(visibleIds::contains) || job.noteId in visibleIds ||
+            wholeProfile && job.input.materialIds.isEmpty()
     } }
     var opening by rememberSaveable(store.projectId) { mutableStateOf<String?>(null) }
     var selecting by rememberSaveable(store.projectId) { mutableStateOf(false) }
@@ -41,9 +44,9 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(store) { store.aiJobs.refresh() }
     val detail = visible.firstOrNull { it.id == opening }
-    val availableRetries = visible.filter { it.state.retryable }
+    val availableRetries = visible.filter(AiJobRecord::canRetry)
     Column(Modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding).testTag("ai-job-center")) {
-        HubPageHeader(if (detail == null) "Задачи AI" else detail.input.task.label,
+        HubPageHeader(if (detail == null) "Задачи AI" else aiJobTitle(detail),
             back = { if (opening != null) opening = null else if (selecting) { selecting = false; selected = emptyList() } else onBack() },
             backLabel = if (detail == null) "К AI-центру" else "К задачам AI")
         androidx.activity.compose.BackHandler(opening != null || selecting) {
@@ -56,10 +59,10 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                 if (detail.diagnostic.isNotBlank()) item {
                     Text(detail.diagnostic, Modifier.testTag("ai-job-diagnostic"), style = HubType.Body, color = HubPalette.Danger)
                 }
-                detail.result?.let { output ->
+                detail.result?.takeIf { it.text.isNotBlank() }?.let { output ->
                     item { AiResultDocument(output.text, Modifier.testTag("ai-job-result")) { openAiResultLink(context, it) } }
                     if (output.sources.isNotEmpty()) item {
-                        AiResultCitations(output, output.text, entries, onOpen, onCitation)
+                        AiResultCitations(output, output.text, entries, onOpen, onCitation, onOpenPage)
                     }
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -90,10 +93,24 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                     }
                 }
                 if (detail.state.active) item {
-                    TextButton(onClick = { scope.launch { store.aiJobs.cancel(detail.id) } },
+                    TextButton(onClick = { scope.launch {
+                        if (detail.input.kind == AiJobKind.Import) withContext(Dispatchers.IO) {
+                            detail.input.materialIds.singleOrNull()?.let { id ->
+                                synchronized(store) {
+                                    if (store.find(id)?.importAiApproval?.id == detail.input.resumeData) {
+                                        store.cancelMaterialImportAi(context, id)
+                                    }
+                                }
+                            }
+                        }
+                        store.aiJobs.cancel(detail.id)
+                    } },
                         modifier = Modifier.testTag("ai-job-cancel")) { Text("Отменить") }
                 }
-                if (detail.state.retryable) item {
+                if (detail.state.retryable && !detail.canRetry) item {
+                    Text("Повторите запрос из исходного экрана.", style = HubType.Body)
+                }
+                if (detail.canRetry) item {
                     Button(onClick = { onReview(listOf(detail)) }, modifier = Modifier.testTag("ai-job-review")) {
                         Text(if (detail.input.kind == AiJobKind.Cloud) "Проверить и повторить" else "Повторить")
                     }
@@ -123,8 +140,8 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                 groups.filter { (_, rows) -> rows.isNotEmpty() }.forEach { (label, rows) ->
                     item(label) { Text(label, Modifier.padding(top = 8.dp, bottom = 4.dp), style = HubType.Section) }
                     items(rows, key = AiJobRecord::id) { job ->
-                        val title = job.referenceTitles.firstOrNull()?.let { "${job.input.task.label} · $it" } ?: job.input.task.label
-                        if (selecting && job.state.retryable) {
+                        val title = job.referenceTitles.firstOrNull()?.let { "${aiJobTitle(job)} · $it" } ?: aiJobTitle(job)
+                        if (selecting && job.canRetry) {
                             HubSelectionRow(title, job.id in selected, {
                                 selected = if (job.id in selected) selected - job.id else selected + job.id
                             }, Modifier.testTag("ai-job-select-${job.id}"), multiple = true)
@@ -143,6 +160,9 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
         }
     }
 }
+
+private fun aiJobTitle(job: AiJobRecord): String =
+    if (job.input.kind.hasStoredRetry) job.input.task.label else job.input.kind.label
 
 private fun aiJobMetadata(job: AiJobRecord): String = listOf(job.state.label, job.input.kind.label, job.input.destination)
     .filter(String::isNotBlank).joinToString(" · ")
@@ -232,7 +252,7 @@ internal fun CenterRetryReview(records: List<AiJobRecord>, store: LibraryStore, 
 
 @Composable
 internal fun AiResultCitations(output: AiCenterResult, text: String, entries: List<LibraryEntry>,
-    onOpen: (String) -> Unit, onCitation: OpenAiCitation?,
+    onOpen: (String) -> Unit, onCitation: OpenAiCitation?, onOpenPage: ((String, String, Int) -> Unit)? = null,
 ) {
     val cited = remember(text, output.sources.size) { usedResearchCitations(text, output.sources.size) }
     val references = remember(output, entries) {
@@ -254,7 +274,10 @@ internal fun AiResultCitations(output: AiCenterResult, text: String, entries: Li
         else {
             Box(Modifier.testTag("ai-citation-$index")) {
                 PostAction("link", title) {
-                    if (target.attachmentId != null && onCitation != null) onCitation(target.materialId, target.attachmentId, null)
+                    val attachment = target.attachmentId
+                    val page = target.documentPage
+                    if (attachment != null && page != null && onOpenPage != null) onOpenPage(target.materialId, attachment, page)
+                    else if (attachment != null && onCitation != null) onCitation(target.materialId, attachment, null)
                     else onOpen(target.materialId)
                 }
             }

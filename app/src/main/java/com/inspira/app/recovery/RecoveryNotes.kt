@@ -981,7 +981,7 @@ internal fun NoteEditor(store: LibraryStore, entry: LibraryEntry? = null, initia
         dismissButton = { TextButton(onClick = { confirmClearVersions = false }) { Text("Отмена") } },
     )
     aiEdit?.let { (action, target) ->
-        NoteAiEditSheet(action, target, onClose = { aiEdit = null }, onResult = { switched ->
+        NoteAiEditSheet(action, target, store, entry?.id ?: autosaveNoteId, onClose = { aiEdit = null }, onResult = { switched ->
             aiEdit = null
             corrections = NoteEditPreview(target, switched, remote = true)
         })

@@ -101,7 +101,9 @@ internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: L
     var error by remember(entry.id, digest) { mutableStateOf<String?>(null) }
     val results = remember(entry.id, digest) { mutableStateMapOf<Int, MediaOcrResult>() }
     val saved = remember(entry.id, digest) { mutableStateMapOf<Int, String>() }
-    val result = results[page]
+    val result = results[page] ?: attachment?.let { entry.researchPdfPage(it, page + 1) }?.let {
+        MediaOcrResult(it, "pdf", "Сохранённое распознавание")
+    }
     val data = remember(result) { result?.let { structureAiDocument(it.text) } }
     val preview by produceState<Result<Pair<Int, Bitmap>>?>(null, file, page) {
         value = null
@@ -145,6 +147,10 @@ internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: L
                             currentCoroutineContext().ensureActive()
                             if (scanned.text.isBlank()) error = "На странице не найден читаемый текст"
                             else {
+                                withContext(Dispatchers.IO) {
+                                    checkedFile()
+                                    store.saveResearchPdfPage(entry.id, checkNotNull(attachment), index + 1, scanned.text)
+                                }
                                 results[index] = scanned
                                 saved.remove(index)
                                 // Only the most recent pages stay in this workspace. Saved notes retain their data.

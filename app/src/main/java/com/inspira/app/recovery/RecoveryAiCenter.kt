@@ -93,6 +93,7 @@ internal fun RecoveryAiCenter(
     onOpenCitation: OpenAiCitation? = null,
     initialMaterialAttachment: String? = null,
     initialMaterialAction: MaterialAiAction? = null,
+    onOpenPage: ((String, String, Int) -> Unit)? = null,
 ) {
     val owner = LocalView.current.findViewTreeViewModelStoreOwner()
     val drafts = remember(owner, session) { owner?.let { ViewModelProvider(it)[AiWorkspaceDrafts::class.java] } ?: session.workspaceDrafts }
@@ -181,7 +182,9 @@ internal fun RecoveryAiCenter(
     when {
         importActivity -> AiImportActivity(scoped, { importActivity = false }, onOpenSaved)
         jobHistory -> AiJobCenter(store, scoped, { jobHistory = false }, onOpenSaved,
-            onOpenCitation, onReview = { retryJobs = it })
+            onOpenCitation, onReview = { retryJobs = it },
+            wholeProfile = origin == null && collectionId == null && scopeName == null && contextFilter == "library",
+            onOpenPage = onOpenPage)
         related -> DashboardConnections(scoped, store, { related = false }, onOpenSaved) { ids ->
             related = false
             openChat("Составь план действий по связанным материалам.", graphIds = ids)
@@ -209,7 +212,9 @@ internal fun RecoveryAiCenter(
             resultStore = store, onOpenResultNote = onOpenSaved,
             onOpenResultSource = { source ->
                 val target = resolveAiCenterReferenceTarget(source.reference(), scoped)
-                if (target != null && target.attachmentId != null && onOpenCitation != null) {
+                if (target?.documentPage != null && target.attachmentId != null && onOpenPage != null) {
+                    onOpenPage(target.materialId, target.attachmentId, target.documentPage)
+                } else if (target != null && target.attachmentId != null && onOpenCitation != null) {
                     onOpenCitation(target.materialId, target.attachmentId, null)
                 } else if (target != null) onOpenSaved(target.materialId)
             },
@@ -230,7 +235,7 @@ internal fun RecoveryAiCenter(
             val workspaceEntries = if (origin != null && activeMode in setOf(AiCenterMode.Research, AiCenterMode.Editor, AiCenterMode.Assistant)) entries else scoped
             AiCenterWorkspace(activeMode, workspaceEntries, store, session, origin, ::closeMode, { settings = true }, onOpenSaved,
                 draft, scopeName, onOpenVideoMark, onOpenCitation, onHistory = { jobHistory = true },
-                initialAttachment = initialMaterialAttachment, initialAction = initialMaterialAction)
+                initialAttachment = initialMaterialAttachment, initialAction = initialMaterialAction, onOpenPage = onOpenPage)
         }
         else -> CenterPage("AI-центр", Modifier.testTag("ai-center"), onBack, { settings = true },
             backLabel = "К материалу", onSearch = onSearch, historyLabel = "История диалогов", onHistory = { chatHistory = true }) {
@@ -358,6 +363,7 @@ private fun AiImportActivity(entries: List<LibraryEntry>, onBack: () -> Unit, on
 private fun CenterPage(title: String, modifier: Modifier, onBack: (() -> Unit)?, onSettings: () -> Unit,
     backLabel: String = "К AI-центру", onSearch: (() -> Unit)? = null, onHistory: (() -> Unit)? = null,
     historyLabel: String = "Задачи AI",
+    navigation: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding)) {
         HubPageHeader(title, back = onBack, backLabel = backLabel) {
@@ -365,6 +371,7 @@ private fun CenterPage(title: String, modifier: Modifier, onBack: (() -> Unit)?,
             onHistory?.let { HubIcon("history", historyLabel, it) }
             HubIcon("settings", "Настройки AI", onSettings)
         }
+        navigation?.invoke()
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(bottom = HubDimensions.PagePadding),
             verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap), content = content)
@@ -388,6 +395,7 @@ private fun AiCenterWorkspace(
     onHistory: (() -> Unit)? = null,
     initialAttachment: String? = null,
     initialAction: MaterialAiAction? = null,
+    onOpenPage: ((String, String, Int) -> Unit)? = null,
 ) {
     val app = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -437,7 +445,9 @@ private fun AiCenterWorkspace(
     val canSend = config.error == null && (session.acrossConnectionsEnabled ||
         config.provider == RecoveryAiProvider.Custom || session.hasCredential)
     val scopedResearch = researchSources.filter { it.id in byId && it.id !in excludedResearchIds }
-    val selection = if (researchSelection) scopedResearch.mapNotNull { byId[it.id] } else selected.mapNotNull(byId::get)
+    val visibleSelection = selected.mapNotNull(byId::get)
+    val selection = if (researchSelection) scopedResearch.mapNotNull { byId[it.id] } else visibleSelection
+    val oversizedResearchSelection = mode == AiCenterMode.Research && !researchSelection && selection.size > AiResearchSourceLimit
     val only = selection.singleOrNull()
     val carouselSlides = remember(only, store) {
         only?.let { carouselOcrSlides(it, store::localFile) }.orEmpty()
@@ -485,6 +495,11 @@ private fun AiCenterWorkspace(
     val sampledFrames = workspace.videoScans[videoEvidenceKey]
     val videoEvidence = workspace.videoEvidence[videoEvidenceKey]
     var editResult by rememberSaveable(answerKey) { mutableStateOf(false) }
+    var studioTab by rememberSaveable { mutableStateOf(KnowledgeStudioTab.Sources) }
+    val researchMode = mode == AiCenterMode.Research
+    val showSources = !researchMode || studioTab == KnowledgeStudioTab.Sources
+    val showDialogue = !researchMode || studioTab == KnowledgeStudioTab.Dialogue
+    val showResults = !researchMode || studioTab == KnowledgeStudioTab.Results
     val minSources = task.minimumSources
     val maxSources = when (mode) {
         AiCenterMode.Recognition, AiCenterMode.Video -> 1
@@ -515,6 +530,7 @@ private fun AiCenterWorkspace(
         draft.savedAiText = null
         draft.jobId = jobId
         editResult = false
+        if (researchMode) studioTab = KnowledgeStudioTab.Results
     }
     fun performAi(label: String, input: AiJobInput, onFinished: ((AiJobOutcome) -> Unit)? = null,
         block: suspend () -> AiJobOutcome) {
@@ -564,6 +580,7 @@ private fun AiCenterWorkspace(
             error = "Для выбранного материала нет текста. Выберите другой материал."
             return
         }
+        if (oversizedResearchSelection) return
         if (!canSend) { onSettings(); return }
         val selectedPhoto = photo.takeIf { mode == AiCenterMode.Recognition }
         val instruction = if (task.acceptsParameter) parameter else ""
@@ -653,8 +670,12 @@ private fun AiCenterWorkspace(
             status = "Документ сохранён"
         }
     }
-    CenterPage(mode.title, Modifier.imePadding().testTag("ai-workspace-${mode.name}"), onBack, onSettings, onHistory = onHistory) {
-        OutlinedButton(onClick = { picking = true }, enabled = !busy,
+    CenterPage(if (researchMode) "Knowledge Studio" else mode.title,
+        Modifier.imePadding().testTag("ai-workspace-${mode.name}"), onBack, onSettings, onHistory = onHistory,
+        navigation = if (researchMode) {
+            { KnowledgeStudioTabs(studioTab, enabled = !busy) { studioTab = it } }
+        } else null) {
+        if (showSources) OutlinedButton(onClick = { picking = true }, enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-select")) {
             Text(if (selection.isEmpty()) "Выбрать материалы" else "Выбрано материалов · ${selection.size}")
         }
@@ -678,16 +699,19 @@ private fun AiCenterWorkspace(
             Text("Новые изображения сохраняются в медиатеку", style = HubType.Metadata, color = HubPalette.Muted)
         }
         if (scopeName != null) Text(scopeName, color = HubPalette.Muted, fontSize = 13.sp)
-        if (selection.isEmpty()) Text(
+        if (showSources && selection.isEmpty()) Text(
             if (available.isEmpty()) "В библиотеке пока нет подходящих материалов"
             else if (mode == AiCenterMode.Research) "Выберите материалы вручную или найдите источники по вопросу"
             else "Выберите материал из библиотеки",
             color = HubPalette.Muted, fontSize = 13.sp,
         )
-        if (!researchSelection) selection.forEach {
+        if (showSources && oversizedResearchSelection) Text(
+            "Выбрано ${selection.size}. Задайте вопрос, чтобы подобрать до $AiResearchSourceLimit фрагментов по этим материалам.",
+            style = HubType.Body, color = HubPalette.Muted)
+        if (showSources && !researchSelection) selection.take(maxSources).forEach {
             Text(it.readerTitle, color = HubPalette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
         }
-        if (mode.tasks.size > 1) {
+        if (showSources && mode.tasks.size > 1) {
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 mode.tasks.forEach { option -> CompactChip(option.label, task == option) { if (!busy) task = option } }
@@ -812,7 +836,7 @@ private fun AiCenterWorkspace(
                 }, modifier = Modifier.fillMaxWidth()) { Text("Список таймкодов") }
             }
         }
-        if (task.acceptsParameter) {
+        if (task.acceptsParameter && (showDialogue || researchMode && showSources)) {
             OutlinedTextField(parameter, {
                 parameter = recoveryAiPrefix(it, 400)
                 if (researchSelection) {
@@ -828,11 +852,13 @@ private fun AiCenterWorkspace(
                     else -> "Цель или задача"
                 }) }, maxLines = 3)
         }
-        if (mode == AiCenterMode.Research) {
+        if (researchMode && showSources) {
             Text("Подходящих материалов · ${available.size}", style = HubType.Metadata, color = HubPalette.Muted)
             OutlinedButton(onClick = {
                 val question = parameter
-                val allowed = available.mapTo(hashSetOf(), LibraryEntry::id)
+                val selectedSet = visibleSelection.mapTo(hashSetOf(), LibraryEntry::id)
+                val allowed = available.asSequence().map(LibraryEntry::id)
+                    .filter { selectedSet.isEmpty() || it in selectedSet }.toSet()
                 performAi("Ищем источники на устройстве", AiJobInput(task, AiJobKind.Research, emptyList(), question,
                     materialIds = allowed.toList(), recoverLocally = true), onFinished = { output ->
                     val found = output.result.sources
@@ -860,7 +886,7 @@ private fun AiCenterWorkspace(
             }
         }
         val localOcr = mode == AiCenterMode.Recognition && task == AiCenterTask.Text
-        val enabled = selection.size >= minSources && (mode != AiCenterMode.Video || transcript != null)
+        val enabled = !oversizedResearchSelection && selection.size >= minSources && (mode != AiCenterMode.Video || transcript != null)
             && (mode != AiCenterMode.Recognition || photo != null)
             && (task !in setOf(AiCenterTask.Translation, AiCenterTask.ResearchAnswer) || parameter.isNotBlank())
         if (localOcr) Button(onClick = {
@@ -872,7 +898,18 @@ private fun AiCenterWorkspace(
         }, enabled = photo != null && !busy && !editedAnswer, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Распознать на устройстве") }
         val visionReady = mode != AiCenterMode.Recognition || config.supportsAiCenterVision || session.acrossConnectionsEnabled
         val needsSetup = !visionReady || !canSend
-        Button(onClick = { if (needsSetup) onSettings() else openRequest() },
+        if (researchMode && showSources) {
+            Button(onClick = { studioTab = KnowledgeStudioTab.Dialogue },
+                enabled = !busy && !oversizedResearchSelection && selection.size >= minSources,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-studio-dialogue")) {
+                Text("К диалогу")
+            }
+        }
+        if (researchMode && showDialogue) {
+            Text("Источников для запроса · ${selection.size}", style = HubType.Metadata, color = HubPalette.Muted)
+            if (selection.size < minSources) Text("Добавьте материалы во вкладке «Источники».", style = HubType.Body)
+        }
+        if (showDialogue) Button(onClick = { if (needsSetup) onSettings() else openRequest() },
             enabled = (needsSetup || enabled && !editedAnswer) && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-run")) {
             Text(when {
                 !visionReady -> "Настроить модель для изображений"
@@ -896,7 +933,8 @@ private fun AiCenterWorkspace(
         }
         error?.let { Text(it, color = HubPalette.Danger) }
         status?.let { Text(it, color = HubPalette.Accent) }
-        result?.let { output ->
+        if (researchMode && showResults && result == null) Text("Здесь появится ответ после запроса.", style = HubType.Body)
+        if (showResults) result?.let { output ->
             HorizontalDivider(color = HubPalette.Border)
             Text("Результат", style = HubType.Section)
             if (output.task == AiCenterTask.Video && output.sources.none { it.kind == AiVideoEvidenceKind } &&
@@ -912,7 +950,7 @@ private fun AiCenterWorkspace(
             } else OutlinedTextField(answer, { draft.answer = recoveryAiPrefix(it, AiCenterAnswerLimit) },
                 Modifier.fillMaxWidth().testTag("ai-center-result"), enabled = !busy, label = { Text("Текст результата") }, minLines = 5)
             if (editedAnswer) TextButton(onClick = { discardAnswer = true }, enabled = !busy) { Text("Сбросить правки результата") }
-            if (output.task.usesResearchCitations) AiResultCitations(output, answer, visibleEntries, onOpenSaved, onOpenCitation)
+            if (output.task.usesResearchCitations) AiResultCitations(output, answer, visibleEntries, onOpenSaved, onOpenCitation, onOpenPage)
             else output.sources.forEachIndexed { index, source ->
                 Text("[${index + 1}] ${source.label}", color = HubPalette.Muted, fontSize = 13.sp)
             }
@@ -965,7 +1003,7 @@ private fun AiCenterWorkspace(
             discardAnswer = false
         }) { Text("Сбросить") } },
         dismissButton = { TextButton(onClick = { discardAnswer = false }) { Text("Отмена") } })
-    if (picking) CenterSourcePicker(available, selected, maxSources, { picking = false }) { next ->
+    if (picking) CenterSourcePicker(available, selected, if (researchMode) available.size else maxSources, { picking = false }) { next ->
         clearResearch()
         if (next != selected) {
             selected = next

@@ -33,6 +33,9 @@ internal enum class AiJobState(val label: String) {
 internal enum class AiJobKind(val label: String) {
     Cloud("Облачная модель"), PhotoOcr("Локальное распознавание"), CarouselOcr("Распознавание карусели"),
     VideoLocal("Локальный анализ видео"), Research("Локальный подбор источников"),
+    Chat("Диалог"), NoteEdit("Правка заметки"), Import("AI при импорте");
+
+    val hasStoredRetry: Boolean get() = this !in setOf(Chat, NoteEdit, Import)
 }
 
 internal data class AiJobInput(
@@ -58,6 +61,7 @@ internal data class AiJobRecord(
     val result: AiCenterResult? = null,
     val noteId: String? = null,
 ) {
+    val canRetry: Boolean get() = state.retryable && input.kind.hasStoredRetry
     val referenceTitles: List<String> get() = input.references.map { it.text("title") }.filter(String::isNotBlank).distinct()
 }
 
@@ -92,7 +96,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
 
     suspend fun restoreLocalJobs(app: Context) {
         refresh()
-        records.value.filter { it.state == AiJobState.Interrupted && it.input.recoverLocally && it.input.kind != AiJobKind.Cloud }
+        records.value.filter { it.state == AiJobState.Interrupted && it.input.recoverLocally && it.input.kind.hasStoredRetry && it.input.kind != AiJobKind.Cloud }
             .asReversed().forEach { record ->
                 withContext(NonCancellable + executionDispatcher) {
                     val restored = withContext(Dispatchers.IO) {
@@ -131,6 +135,16 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
 
     suspend fun start(input: AiJobInput, work: suspend () -> AiJobOutcome): AiJobExecution =
         startWithId(input) { work() }
+
+    suspend fun execute(input: AiJobInput, work: suspend () -> AiJobOutcome): AiJobOutcome {
+        val execution = start(input, work)
+        try {
+            return execution.completion.await()
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) { cancel(execution.id) }
+            throw cancelled
+        }
+    }
 
     suspend fun startWithId(input: AiJobInput, work: suspend (String) -> AiJobOutcome): AiJobExecution {
         val id = UUID.randomUUID().toString()
