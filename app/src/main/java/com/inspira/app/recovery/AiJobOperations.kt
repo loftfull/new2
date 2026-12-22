@@ -18,7 +18,8 @@ internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pen
                 val entry = store.find(source.id) ?: return@all false
                 if (pending.photo != null) {
                     val asset = referencedAiAsset(entry, source.attachmentId, source.sha256)
-                    asset?.let(store::localFile) == pending.photo.file
+                    val file = asset?.let(store::localFile)
+                    file == pending.photo.file && source.sha256.isNotBlank() && hash(file) == source.sha256
                 } else currentAiReferenceExcerpt(source.reference(), entry) == source.excerpt
             }) { "Один из источников изменился. Подберите материалы снова." }
         }
@@ -29,20 +30,22 @@ internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pen
         val consent = withContext(Dispatchers.IO) { confirmAiCenterVision(pending.config, photo.file) }
         withContext(Dispatchers.IO) { verifySources() }
         settings.verifyRoute(pending.route)
-        AiRoutedAnswer(recognizeAiCenterPhoto(app, photo.file, pending.config, consent, pending.task, pending.route), pending.config.model)
+        recognizeRoutedCenterPhoto(app, photo.file, pending.config, consent, pending.task, pending.route, verifySources)
     } else {
         RecoveryAiOrchestrator(settings, RecoveryAiClient(app)).execute(pending.route, { target ->
             aiCenterTextPayload(target, pending.task, pending.sources, pending.parameter)
         }, verifyOwner = verifySources)
     }
+    val audit = if (pending.task.usesResearchCitations) auditResearchClaims(response.text, pending.sources) else null
     val text = when (pending.task) {
         AiCenterTask.Video -> verifiedVideoAnswer(response.text, pending.sources.single())
-        AiCenterTask.Compare -> verifiedResearchAnswer(response.text, pending.sources)
+        AiCenterTask.Compare, AiCenterTask.ResearchAnswer -> checkNotNull(audit).markdown
         else -> response.text
     }
     require(text.isNotBlank()) { "Модель вернула пустой ответ" }
     return AiJobOutcome(AiCenterResult(pending.task, text, pending.sources,
-        "${pending.config.provider.label} · ${response.requestedModel}"))
+        "${pending.config.provider.label} · ${response.requestedModel}"),
+        partial = audit != null && audit.unverifiedClaims > 0)
 }
 
 internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, record: AiJobRecord,
@@ -57,7 +60,7 @@ internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, recor
         check(id in allowedIds) { "Материал вне выбранного контекста" }
         val entry = checkNotNull(store.find(id)) { "Материал удалён или недоступен" }
         if (reference.text("kind") == "Изображение") {
-            check(input.references.size == 1 && config.supportsAiCenterVision) { "Выберите модель, которая поддерживает изображения" }
+            check(input.references.size == 1) { "Для анализа выберите одно изображение" }
             val asset = checkNotNull(referencedAiAsset(entry, reference.text("attachmentId"), reference.text("sha256"))) {
                 "Изображение изменилось. Откройте материал заново."
             }
@@ -72,9 +75,16 @@ internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, recor
         }
     }
     val configStore = RecoveryAiSettings(app)
-    check(config.provider == RecoveryAiProvider.Custom || configStore.hasCredential(config)) { "Настройте провайдера в AI-центре" }
+    val across = configStore.rules().chooseAcrossConnections && !configStore.modelPinned(config.provider)
+    check(across || config.provider == RecoveryAiProvider.Custom || configStore.hasCredential(config)) {
+        "Настройте провайдера в AI-центре"
+    }
     val payload = if (photo == null) aiCenterTextPayload(config, input.task, sources, input.parameter) else null
-    CenterRequest(input.task, configStore.prepareRoute(config, payload), sources, input.parameter, photo)
+    val route = configStore.prepareRoute(config, payload,
+        imageContext = AiCenterVisionContext.takeIf { photo != null && (config.provider == RecoveryAiProvider.OpenRouter || across) },
+        allowAcrossConnections = true)
+    check(photo == null || route.primary.supportsAiCenterVision) { "Выберите модель, которая поддерживает изображения" }
+    CenterRequest(input.task, route, sources, input.parameter, photo)
 }
 
 internal suspend fun runPhotoOcrJob(app: Context, store: LibraryStore, task: AiCenterTask, source: AiCenterSource): AiJobOutcome {
@@ -89,13 +99,13 @@ internal suspend fun runPhotoOcrJob(app: Context, store: LibraryStore, task: AiC
         listOf(source), ocr.engine), partial = ocr.text.isBlank())
 }
 
-internal suspend fun runResearchJob(store: LibraryStore, question: String, ids: Set<String>): AiJobOutcome =
+internal suspend fun runResearchJob(store: LibraryStore, question: String, ids: Set<String>, task: AiCenterTask): AiJobOutcome =
     withContext(Dispatchers.IO) {
         val searchContext = coroutineContext
         val sources = store.selectResearchSources(question, ids) { searchContext.ensureActive() }
         val result = sources.mapIndexed { index, source -> "[${index + 1}] ${source.label}\n${source.excerpt}" }
             .joinToString("\n\n").ifBlank { "Подходящих источников не найдено" }
-        AiJobOutcome(AiCenterResult(AiCenterTask.Compare, result, sources, "Локальный подбор"), partial = sources.size < 2)
+        AiJobOutcome(AiCenterResult(task, result, sources, "Локальный подбор"), partial = sources.size < task.minimumSources)
     }
 
 internal suspend fun runLocalRetry(app: Context, store: LibraryStore, job: AiJobRecord, allowed: Set<String>): AiJobOutcome {
@@ -116,7 +126,7 @@ internal suspend fun runLocalRetry(app: Context, store: LibraryStore, job: AiJob
             val result = scanAiCarousel(entry, slides) { scanAiCenterPhoto(app, it).text }
             AiJobOutcome(result, result.sources.size < slides.size || result.sources.any(AiCenterSource::truncated))
         }
-        AiJobKind.Research -> runResearchJob(store, input.parameter, input.materialIds.toSet())
+        AiJobKind.Research -> runResearchJob(store, input.parameter, input.materialIds.toSet(), input.task)
         AiJobKind.VideoLocal -> {
             val parameters = JSONObject(input.resumeData)
             val level = AiVideoLevel.valueOf(parameters.getString("level"))
@@ -124,6 +134,9 @@ internal suspend fun runLocalRetry(app: Context, store: LibraryStore, job: AiJob
             val duration = parameters.getLong("duration")
             val window = parameters.getLong("window")
             val source = aiSourceFromReference(input.references.single())
+            if (parameters.optBoolean("whole")) {
+                return runWholeVideoJob(app, store, job.id, source, duration, language, level)
+            }
             val (entry, asset, file) = currentAiJobVideo(store, source)
             val output = inspectLocalAiVideo(app, file, duration, language, windowIndex = window, level = level) {
                 check(localSpeechModelInstalled(app, language)) { "Установите модель речи в настройках видео" }
@@ -141,6 +154,54 @@ internal suspend fun currentAiJobVideo(store: LibraryStore, source: AiCenterSour
         val file = store.usableVideoFile(asset, verifySha256 = true) ?: error("Файл видео недоступен или повреждён")
         Triple(entry, asset, file)
     }
+
+internal const val AiWholeVideoWindowLimit = 20
+
+internal suspend fun runWholeVideoJob(
+    app: Context, store: LibraryStore, jobId: String, source: AiCenterSource,
+    duration: Long, language: LocalSpeechLanguage, level: AiVideoLevel,
+    onStage: (String) -> Unit = {},
+): AiJobOutcome {
+    val count = aiVideoWindowCount(duration)
+    require(count in 1..AiWholeVideoWindowLimit.toLong())
+    val jobs = store.aiJobs
+    val parts = (0L until count).map { index ->
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        onStage("Участок ${index + 1} из $count")
+        val (entry, asset, file) = currentAiJobVideo(store, source)
+        jobs.videoCheckpoint(jobId, index) ?: run {
+            val evidence = inspectLocalAiVideo(app, file, duration, language, windowIndex = index, level = level) {
+                check(localSpeechModelInstalled(app, language)) { "Установите модель речи в настройках видео" }
+            }
+            currentAiJobVideo(store, source)
+            aiJobVideoOutcome(entry, asset, evidence).also { jobs.saveVideoCheckpoint(jobId, index, it) }
+        }
+    }
+    val (entry, asset) = currentAiJobVideo(store, source)
+    return combineWholeVideoResults(entry, asset, duration, parts)
+}
+
+internal fun combineWholeVideoResults(entry: LibraryEntry, asset: JSONObject, duration: Long, parts: List<AiJobOutcome>): AiJobOutcome {
+    require(parts.isNotEmpty())
+    val partials = parts.count(AiJobOutcome::partial)
+    val limitPerPart = (AiCenterAnswerLimit - 800) / parts.size - 100
+    val content = buildString {
+        appendLine("## Всё видео · ${playbackTime(duration)}")
+        appendLine("Проверено участков: ${parts.size}. Частичный результат: $partials.")
+        parts.forEachIndexed { index, part ->
+            val window = aiVideoWindow(duration, index.toLong())
+            appendLine("\n## ${playbackTime(window.startMs)}–${playbackTime(window.endMs)}")
+            val detail = part.result.text.substringAfter("\n").trim()
+            appendLine(recoveryAiPrefix(detail, limitPerPart))
+            if (detail.length > limitPerPart) appendLine("Фрагмент отчёта сокращён.")
+        }
+    }.trim()
+    val marks = parts.flatMap { part -> part.result.sources.flatMap(AiCenterSource::videoMarks) }
+        .distinct().sortedBy(AiVideoMark::timeMs).take(AiVideoMarkLimit)
+    val sources = if (parts.all { it.result.sources.isEmpty() }) emptyList() else
+        listOf(aiCenterSource(entry, AiVideoEvidenceKind, content, asset).copy(videoMarks = marks))
+    return AiJobOutcome(AiCenterResult(AiCenterTask.Video, content, sources, "Локальный анализ всего видео"), partials > 0)
+}
 
 internal fun aiJobVideoOutcome(entry: LibraryEntry, asset: JSONObject, output: AiVideoEvidence): AiJobOutcome =
     AiJobOutcome(aiVideoEvidenceResult(entry, asset, output), partial = output.isPartial())

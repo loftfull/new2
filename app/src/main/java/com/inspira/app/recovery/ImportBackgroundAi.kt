@@ -209,32 +209,40 @@ class ImportBackgroundAiWorker(context: Context, params: WorkerParameters) : Cor
             store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
             return@withContext Result.success()
         }
-        val claimed = store.claimBackgroundAi(id, approvalId) ?: return@withContext Result.success()
-        val source = claimed.importAiExcerpt(approval.includeMediaText)
-        if (source.length < 16) {
-            store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
-            return@withContext Result.success()
-        }
         try {
-            if (!settings.hasCredential(config) && config.provider != RecoveryAiProvider.Custom) {
-                store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
-                return@withContext Result.success()
+            val reference = aiCenterSource(entry, "Публикация", "")
+            val request = AiJobInput(AiCenterTask.Summary, AiJobKind.Import, listOf(reference.reference()),
+                destination = config.provider.label, resumeData = approvalId)
+            store.aiJobs.execute(request) {
+                val claimed = checkNotNull(store.claimBackgroundAi(id, approvalId)) { "Разрешение на анализ отозвано" }
+                val source = claimed.importAiExcerpt(approval.includeMediaText)
+                if (source.length < 16 || !settings.hasCredential(config) && config.provider != RecoveryAiProvider.Custom) {
+                    store.finishBackgroundAi(id, approvalId, ImportAiState.UNAVAILABLE)
+                    AiJobOutcome(AiCenterResult(AiCenterTask.Summary, "", emptyList(), ""), partial = true)
+                } else {
+                    val destinations = approval.collections.map { (key, name) -> LibraryCollection(key, name, 0) }
+                    val route = AiModelRoute(config, approval.connectionRevision)
+                    val response = RecoveryAiOrchestrator(settings, RecoveryAiClient(applicationContext)).execute(route, { target ->
+                        importAiPayload(target, source, approval.topics, destinations, approval.tags)
+                    }, verifyOwner = {
+                        check(store.find(id)?.importAiApproval?.id == approvalId) { "Разрешение на анализ отозвано" }
+                    }).text
+                    val parsed = parseImportSuggestion(response, approval.topics, destinations)
+                    val result = parsed.copy(title = parsed.title?.let { title ->
+                        importPreviewTitle(title, "", source, "").takeIf(String::isNotBlank)
+                    })
+                    store.finishBackgroundAi(id, approvalId,
+                        if (result.topic != null) ImportAiState.COMPLETED else ImportAiState.REVIEW_REQUIRED, result)
+                    AiJobOutcome(AiCenterResult(AiCenterTask.Summary, "", emptyList(), ""), partial = result.topic == null)
+                }
             }
-            val destinations = approval.collections.map { (key, name) -> LibraryCollection(key, name, 0) }
-            val route = AiModelRoute(config, approval.connectionRevision)
-            val response = RecoveryAiOrchestrator(settings, RecoveryAiClient(applicationContext)).execute(route, { target ->
-                importAiPayload(target, source, approval.topics, destinations, approval.tags)
-            }, verifyOwner = {
-                check(store.find(id)?.importAiApproval?.id == approvalId) { "Разрешение на анализ отозвано" }
-            }).text
-            val parsed = parseImportSuggestion(response, approval.topics, destinations)
-            val result = parsed.copy(title = parsed.title?.let { title ->
-                importPreviewTitle(title, "", source, "").takeIf(String::isNotBlank)
-            })
-            store.finishBackgroundAi(id, approvalId,
-                if (result.topic != null) ImportAiState.COMPLETED else ImportAiState.REVIEW_REQUIRED, result)
             Result.success()
         } catch (cancelled: CancellationException) {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                if (store.find(id)?.importAiState == ImportAiState.ANALYZING) {
+                    store.finishBackgroundAi(id, approvalId, ImportAiState.FAILED)
+                }
+            }
             throw cancelled
         } catch (_: Exception) {
             store.finishBackgroundAi(id, approvalId, ImportAiState.FAILED)

@@ -20,9 +20,10 @@ internal class RecoveryAiOrchestrator(
             verifyOwner()
         }
         verify()
-        val key = settings.credentialForRoute(route)
         var elapsedMs = 0L
         val answer = executeAiModelRoute(route, ::verify, payload) { target, body ->
+            val key = settings.credentialForRoute(route, target)
+            verify()
             // Checked again in the transport after OAuth/body preparation and immediately before enqueue.
             val started = android.os.SystemClock.elapsedRealtime()
             val reply = if (send != null) send(target, key, body) else client.send(target, key, body, ::verify)

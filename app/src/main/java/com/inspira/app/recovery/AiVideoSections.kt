@@ -1,8 +1,5 @@
 package com.inspira.app.recovery
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,10 +12,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.dp
 
 @Composable
 private fun AiVideoTimestamp(timeMs: Long, approximate: Boolean, onOpen: ((Long) -> Unit)?) {
@@ -68,30 +61,5 @@ internal fun AiVideoFramesSection(scan: AiFrameScan, onOpen: ((Long) -> Unit)?) 
             }
             if (open) SelectionContainer { Text(corrected, style = HubType.Body) }
         }
-    }
-}
-
-@Composable
-internal fun AiVideoResultPreview(text: String) {
-    val blocks = remember(text) {
-        text.split("\n\n").filter(String::isNotBlank).map { block ->
-            val heading = block.substringBefore('\n').takeIf { it.startsWith("#") && it.contains(' ') }
-            (heading?.substringAfter(' ') to if (heading == null) block else block.substringAfter('\n', ""))
-        }
-    }
-    var limit by remember(text) { mutableIntStateOf(12) }
-    Column(Modifier.fillMaxWidth().testTag("ai-center-result"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((heading, body) in blocks.take(limit)) {
-            heading?.let { Text(it, Modifier.semantics { heading() }, style = HubType.CardTitle) }
-            if (body.isNotEmpty()) {
-                val marked = remember(body) {
-                    notePreview(AnnotatedString(body.lineSequence().joinToString("\n") {
-                        if (it.startsWith("- ")) "• " + it.drop(2) else it
-                    }))
-                }
-                SelectionContainer { Text(marked, style = HubType.Body) }
-            }
-        }
-        if (blocks.size > limit) TextButton(onClick = { limit += 12 }) { Text("Показать ещё") }
     }
 }

@@ -86,6 +86,7 @@ internal fun glyphResource(kind: String, active: Boolean = false): Int = when (k
     "loop" -> R.drawable.ic_fluent_arrow_repeat_all_24_regular
     "menu" -> R.drawable.ic_fluent_navigation_24_regular
     "mention" -> R.drawable.ic_chat_mention
+    "mic" -> R.drawable.ic_ai_mic
     "mirror" -> R.drawable.ic_fluent_flip_horizontal_24_regular
     "more" -> R.drawable.ic_fluent_more_vertical_24_regular
     "mute" -> R.drawable.ic_fluent_speaker_mute_24_regular

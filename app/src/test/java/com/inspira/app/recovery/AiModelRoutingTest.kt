@@ -21,6 +21,45 @@ class AiModelRoutingTest {
     private val cache = OpenRouterCatalog(listOf(second, first), now)
     private val payload = aiConnectionProbe(config)
 
+    @Test fun optionalCrossConnectionRouteFreezesReceiverAndRevokesWhenItsConnectionChanges() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val active = RecoveryAiConfig(RecoveryAiProvider.OpenAi)
+        settings.save(active, "", false, executionRules = AiExecutionRules(chooseAcrossConnections = true))
+        settings.save(config, "", false, makeActive = false)
+        val prefs = app.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE)
+        check(prefs.edit().putString("binding_OpenRouter", config.credentialBinding())
+            .putString("secret_OpenRouter", "route-test-no-decrypt").commit())
+        val snapshot = cache.copy(updatedAt = System.currentTimeMillis())
+        OpenRouterCatalogCache(app).save(snapshot)
+        val request = aiConnectionProbe(active)
+        val route = settings.prepareRoute(active, request, allowAcrossConnections = true)
+        assertEquals(active, route.base)
+        assertEquals(config, route.selectedConnection)
+        assertEquals(first.id, route.primary.model)
+        assertTrue(route.enforceZeroPrice)
+        assertTrue(request.has("max_completion_tokens"))
+        assertFalse(JSONObject(checkNotNull(route.frozenText)).has("max_completion_tokens"))
+        assertEquals(64, JSONObject(checkNotNull(route.frozenText)).getInt("max_tokens"))
+        assertEquals(active, settings.prepareRoute(active, request).primary)
+        settings.save(config, "", true, makeActive = false)
+        assertThrows(RecoveryAiServiceException::class.java) { settings.verifyRoute(route) }
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(active, request, allowAcrossConnections = true) }
+    }
+
+    @Test fun imageRouteOnlyAllowsFreeModelsWithVerifiedVisionAndRechecksModality() {
+        val vision = second.copy(supportsImages = true)
+        val listing = cache.copy(models = listOf(first, vision))
+        val route = planAiModelRoute(config, "rev", true, listing, now, null, imageContext = 4096)
+        assertEquals(vision.id, route.primary.model)
+        assertNull(route.reserve)
+        assertTrue(route.requiresImage && route.enforceZeroPrice && route.matchesCatalog(listing, now))
+        assertFalse(route.matchesCatalog(cache, now))
+        assertThrows(RecoveryAiServiceException::class.java) {
+            planAiModelRoute(config, "rev", true, cache, now, null, imageContext = 4096)
+        }
+    }
+
     @Test fun `automatically selects smallest eligible context and freezes distinct reserve`() {
         val route = planAiModelRoute(config, "rev", true, cache, now, payload)
         assertEquals(first.id, route.primary.model)
@@ -221,10 +260,13 @@ class AiModelRoutingTest {
         settings.verifyRoute(pending)
     }
 
-    @Test fun `quality prefers more context and pinning and reserve rules constrain the route`() {
+    @Test fun `quality does not treat larger context as a quality score and honors measured ranking`() {
         val quality = AiExecutionRules(mode = AiExecutionMode.Quality, reserveAllowed = false)
         val route = planAiModelRoute(config, "rev", true, cache, now, payload, rules = quality)
-        assertEquals(second.id, route.primary.model)
+        assertEquals(first.id, route.primary.model)
+        val measured = planAiModelRoute(config, "rev", true, cache, now, payload, rules = quality,
+            benchmarkQuality = mapOf(first.id to 30, second.id to 80))
+        assertEquals(second.id, measured.primary.model)
         assertNull(route.reserve)
         val pin = config.copy(model = first.id)
         val pinned = planAiModelRoute(pin, "rev", true, cache, now, payload, rules = quality, pinned = true)

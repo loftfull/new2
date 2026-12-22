@@ -14,6 +14,49 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiCenterTasksTest {
+    @Test fun claimAuditChecksLiteralEvidenceAndNumericalChanges() {
+        val source = AiCenterSource("1", "Инструкция", "", "Текст", "Выдерживать плитку при 25 °C после обжига.")
+        val text = """{
+            "claims":[
+              {"text":"Температура составляет 25 °C","evidence":[{"source":1,"quote":"Выдерживать плитку при 25 °C"}]},
+              {"text":"Температура составляет 52 °C","evidence":[{"source":1,"quote":"Выдерживать плитку при 25 °C"}]},
+              {"text":"Плитка портится","evidence":[{"source":1,"quote":"Плитка портится во время обжига"}]}
+            ],"inferences":["Нужен термометр"],"gaps":["Неизвестно время"]}
+        """
+        val result = auditResearchClaims(text, listOf(source))
+        assertEquals(1, result.citedClaims)
+        assertEquals(2, result.unverifiedClaims)
+        assertEquals(setOf(1), usedResearchCitations(result.markdown, 1))
+        assertTrue(result.markdown.substringAfter("Требуют сверки").contains("52 °C"))
+        assertTrue(result.markdown.contains("Нужен термометр"))
+        assertEquals(1, auditResearchClaims("Непроверяемое утверждение [1]", listOf(source)).unverifiedClaims)
+    }
+
+    @Test fun researchFindsSavedPdfPageAndRevokesOutdatedExcerpts() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val pdf = JSONObject().put("id", "pdf-a").put("sha256", "a".repeat(64)).put("mimeType", "application/pdf")
+            val id = store.saveSharedContent("Приложение к отчёту", JSONArray().put(pdf))
+            store.saveResearchPdfPage(id, pdf, 7, "Эксклюзивный метод фильтрации")
+            val source = store.selectResearchSources("фильтрация", setOf(id)).single()
+            assertEquals(7, source.documentPage)
+            assertEquals("pdf-a", source.attachmentId)
+            assertEquals(7, resolveAiCenterReferenceTarget(source.reference(), listOf(checkNotNull(store.find(id))))?.documentPage)
+            store.saveResearchPdfPage(id, pdf, 7, "Раздел исправлен")
+            assertNull(resolveAiCenterReferenceTarget(source.reference(), listOf(checkNotNull(store.find(id)))))
+        }
+    }
+
+    @Test fun directQuotesRequireExactWordsFromTheNumberedExcerpt() {
+        val source = AiCenterSource("1", "Инструкция", "", "Текст", "Покройте\nглазурью и обожгите.")
+        val answer = verifiedResearchAnswer(
+            "«Покройте глазурью» ([1]). \"Выдуманное действие\" [1]. “Изменённый текст” [1].", listOf(source))
+        assertTrue(answer.contains("«Покройте глазурью» ([1])"))
+        assertTrue(answer.contains("\"Выдуманное действие\" (дословность не подтверждена)"))
+        assertTrue(answer.contains("“Изменённый текст” (дословность не подтверждена)"))
+        assertEquals(setOf(1), usedResearchCitations(answer, 1))
+    }
+
     @Test fun videoFrameSamplingUsesBoundedDistinctPositionsWithoutOverflow() {
         assertEquals(emptyList<Long>(), aiVideoFramePositions(0))
         assertEquals(listOf(0L), aiVideoFramePositions(1))

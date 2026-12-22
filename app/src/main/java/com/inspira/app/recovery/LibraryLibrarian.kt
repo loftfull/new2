@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 
 internal data class TopicProposal(val topic: String, val confidence: Int, val evidence: String = "", val section: String? = null)
 internal data class LibrarianAssessment(val proposal: TopicProposal?, val summary: String, val reason: String?)
-internal data class LibrarianBatchProposal(val id: String, val topic: String, val expectedPayload: String)
+internal data class LibrarianBatchProposal(val id: String, val topic: String, val expectedPayload: String, val section: String? = null)
 internal data class LibrarianBatchReceipt(val appliedPayloads: Map<String, String>)
 internal val LibraryEntry.canApplyLibrarianSuggestion: Boolean get() =
     !collectionOnly && !savedInNotes && topic == "Без темы" && !json.optBoolean("recoveryTopicEdited")
@@ -50,7 +50,8 @@ internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sect
     }
     val evidence = excerpts.filter { it.first.isNotBlank() }.joinToString(" · ") { it.second }.ifBlank { channel }
     val section = inferred?.let { match ->
-        val sourceText = listOf(readerTitle, text).joinToString(" ").lowercase(java.util.Locale.ROOT)
+        val sourceText = (listOf(readerTitle) + excerpts.map { it.first }).joinToString(" ")
+            .lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), " ")
         sections[match.topic].orEmpty().singleOrNull { name ->
             val normalized = name.trim().lowercase(java.util.Locale.ROOT)
             normalized.length >= 4 && Regex("(?<![\\p{L}\\p{N}])${Regex.escape(normalized)}(?![\\p{L}\\p{N}])")
@@ -82,18 +83,19 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
     var lastBatch by remember { mutableStateOf<LibrarianBatchReceipt?>(null) }
     val unclassified = remember(entries) { entries.filter(LibraryEntry::canApplyLibrarianSuggestion) }
     val page = remember(unclassified, limit) { unclassified.take(limit) }
-    val suggestions by produceState<Map<String, LibrarianAssessment>?>(null, page, entries) {
+    val profileEntries by store.entries.collectAsState()
+    val suggestions by produceState<Map<String, LibrarianAssessment>?>(null, page, profileEntries) {
         value = null
         value = withContext(Dispatchers.Default) {
             val topics = store.instagramTopics()
-            val sections = entries.asSequence().filter { it.topicSection != null }
+            val sections = profileEntries.asSequence().filter { it.topicSection != null }
                 .groupBy(LibraryEntry::topic).mapValues { (_, materials) -> materials.mapNotNull(LibraryEntry::topicSection).distinct() }
             page.associate { entry -> ensureActive(); entry.id to entry.librarianAssessment(topics, sections) }
         }
     }
     val group = remember(page, suggestions) {
         page.mapNotNull { entry -> suggestions?.get(entry.id)?.proposal?.let {
-            LibrarianBatchProposal(entry.id, it.topic, entry.json.toString())
+            LibrarianBatchProposal(entry.id, it.topic, entry.json.toString(), it.section)
         } }
     }
     val groups = remember(page, suggestions) {
@@ -154,7 +156,7 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
                     LazyColumn {
                         items(pending, key = LibrarianBatchProposal::id) { proposal ->
                             val title = unclassified.firstOrNull { it.id == proposal.id }?.readerTitle.orEmpty()
-                            CollectionCheck("$title · ${proposal.topic}", proposal.id !in excludedBatchIds, true) { included ->
+                            CollectionCheck("$title · ${listOfNotNull(proposal.topic, proposal.section).joinToString(" / ")}", proposal.id !in excludedBatchIds, true) { included ->
                                 excludedBatchIds = if (included) excludedBatchIds - proposal.id else excludedBatchIds + proposal.id
                             }
                         }

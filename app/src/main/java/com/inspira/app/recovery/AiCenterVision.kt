@@ -16,9 +16,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal const val AiCenterMaxPhotoSide = 1920
 internal const val AiCenterMaxPhotoBytes = 2 * 1024 * 1024
 private const val AiCenterReplyTokens = 2400
+internal const val AiCenterVisionContext = AiCenterReplyTokens + 8_192L
 
 internal val RecoveryAiConfig.supportsAiCenterVision: Boolean
-    get() = error == null && provider in setOf(RecoveryAiProvider.OpenAi, RecoveryAiProvider.Custom)
+    get() = error == null && provider in setOf(RecoveryAiProvider.OpenAi, RecoveryAiProvider.Custom, RecoveryAiProvider.OpenRouter)
 
 /** One approval covers one local photo and one destination/model. Keep it for a single request. */
 internal class AiCenterVisionConsent private constructor(
@@ -36,7 +37,7 @@ internal class AiCenterVisionConsent private constructor(
 
     companion object {
         internal fun confirm(config: RecoveryAiConfig, file: File): AiCenterVisionConsent {
-            require(config.supportsAiCenterVision) { "Выберите OpenAI или свой сервер с моделью для изображений" }
+            require(config.supportsAiCenterVision) { "Выберите модель с поддержкой изображений" }
             return AiCenterVisionConsent(config, aiCenterPhotoSnapshot(file))
         }
     }
@@ -69,22 +70,28 @@ internal suspend fun recognizeAiCenterPhoto(
     consent: AiCenterVisionConsent,
     task: AiCenterTask = AiCenterTask.Text,
     route: AiModelRoute,
-): String {
-    require(config.supportsAiCenterVision) { "Выберите OpenAI или свой сервер с моделью для изображений" }
+    verifyOwner: () -> Unit = {},
+): String = recognizeRoutedCenterPhoto(context, file, config, consent, task, route, verifyOwner).text
+
+internal suspend fun recognizeRoutedCenterPhoto(
+    context: Context, file: File, config: RecoveryAiConfig, consent: AiCenterVisionConsent,
+    task: AiCenterTask, route: AiModelRoute, verifyOwner: () -> Unit,
+): AiRoutedAnswer {
+    require(config.supportsAiCenterVision) { "Выберите модель с поддержкой изображений" }
     val app = context.applicationContext
-    require(route.base == config && !route.automatic)
+    require(route.primary == config && (config.provider != RecoveryAiProvider.OpenRouter || route.requiresImage))
     val settings = RecoveryAiSettings(app)
     val image = withContext(Dispatchers.IO) {
         consent.consume(config, file)
         settings.verifyRoute(route)
         if (!settings.hasCredential(config) && config.provider != RecoveryAiProvider.Custom) {
-            throw RecoveryAiServiceException("Добавьте ключ OpenAI в настройках AI.")
+            throw RecoveryAiServiceException("Добавьте ключ ${config.provider.label} в настройках AI.")
         }
         aiCenterVisionJpeg(file)
     }
     return try {
         RecoveryAiOrchestrator(settings, RecoveryAiClient(app))
-            .execute(route, { target -> aiCenterVisionPayload(target, image, task = task) }).text
+            .execute(route, { target -> aiCenterVisionPayload(target, image, task = task) }, verifyOwner = verifyOwner)
     } catch (failure: RecoveryAiServiceException) {
         if (failure.status in setOf(400, 415, 422)) throw RecoveryAiServiceException(
             "Сервис отклонил изображение. Проверьте, что модель принимает фото в Chat Completions.", failure.status,

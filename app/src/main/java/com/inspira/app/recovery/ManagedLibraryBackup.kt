@@ -118,6 +118,9 @@ internal class ManagedLibraryBackup(context: Context, private val projectId: Str
         }
     }
 
+    fun latestVersion(tree: Uri): BackupVersion =
+        versions(tree).firstOrNull() ?: error("В папке нет копий Knowledge Hub")
+
     fun versions(tree: Uri): List<BackupVersion> {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val id = DocumentsContract.Document.COLUMN_DOCUMENT_ID

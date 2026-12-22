@@ -21,6 +21,8 @@ import kotlinx.coroutines.launch
 internal fun NoteAiEditSheet(
     action: NoteAiAction,
     target: NoteEditTarget,
+    store: LibraryStore,
+    noteId: String?,
     onClose: () -> Unit,
     onResult: (AnnotatedString) -> Unit,
 ) {
@@ -33,7 +35,8 @@ internal fun NoteAiEditSheet(
     var error by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     val configured = config.error == null &&
-        (config.provider == RecoveryAiProvider.Custom || settings.hasCredential(config))
+        (config.provider == RecoveryAiProvider.Custom || settings.hasCredential(config) ||
+            settings.rules().chooseAcrossConnections && !settings.modelPinned(config.provider))
     val validText = target.original.text.isNotBlank() && target.original.length <= NoteAiInputLimit
     val busy = job != null
     RecoverySheet(onDismiss = onClose, busy = busy) {
@@ -59,7 +62,7 @@ internal fun NoteAiEditSheet(
             }
             else HubPrimaryButton("Проверить отправку", onClick = {
                 error = null
-                try { route = settings.prepareRoute(config, noteAiEditPayload(config, action, target, parameter.trim())) }
+                try { route = settings.prepareRoute(config, noteAiEditPayload(config, action, target, parameter.trim()), allowAcrossConnections = true) }
                 catch (failure: Exception) { error = failure.message ?: "Не удалось подготовить запрос" }
             }, modifier = Modifier.padding(vertical = 8.dp),
                 enabled = configured && validText && (action.parameterLabel == null || parameter.isNotBlank()))
@@ -69,11 +72,11 @@ internal fun NoteAiEditSheet(
         val instruction = parameter.trim()
         AlertDialog(
             onDismissRequest = { route = null },
-            title = { Text("Отправить текст в ${config.provider.label}?") },
+            title = { Text("Отправить текст в ${approved.primary.provider.label}?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AiModelRouteConsent(approved)
-                    if (!approved.automatic) Text(config.provider.tariffFor(config.model), style = HubType.Metadata)
+                    if (!approved.automatic) Text(approved.primary.provider.tariffFor(approved.primary.model), style = HubType.Metadata)
                     action.parameterLabel?.let { Text("$it · $instruction", style = HubType.CardTitle) }
                     Text(target.original, style = HubType.Body)
                 }
@@ -82,8 +85,13 @@ internal fun NoteAiEditSheet(
                 route = null
                 job = scope.launch {
                     try {
-                        val result = reviseNoteWithAi(settings, RecoveryAiClient(context), approved, action, target, instruction)
-                        onResult(result)
+                        var replacement: AnnotatedString? = null
+                        store.aiJobs.execute(AiJobInput(AiCenterTask.Text, AiJobKind.NoteEdit, emptyList(),
+                            destination = approved.primary.provider.label, materialIds = listOfNotNull(noteId))) {
+                            replacement = reviseNoteWithAi(settings, RecoveryAiClient(context), approved, action, target, instruction)
+                            AiJobOutcome(AiCenterResult(AiCenterTask.Text, "", emptyList(), ""))
+                        }
+                        onResult(checkNotNull(replacement))
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) { error = failure.message ?: "Не удалось обработать текст" }
                     finally { job = null }

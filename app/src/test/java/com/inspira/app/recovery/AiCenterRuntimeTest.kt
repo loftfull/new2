@@ -3,8 +3,11 @@ package com.inspira.app.recovery
 import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -22,6 +25,27 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w360dp-h720dp-xhdpi")
 class AiCenterRuntimeTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-xhdpi")
+    fun dashboardKeepsHistoryAndToolsReachableAtDoubleTextSize() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            compose.setContent {
+                val density = LocalDensity.current.density
+                CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+                    RecoveryTheme { RecoveryAiCenter(emptyList(), store, rememberRecoveryAiChatSession(), onOpenSaved = {},
+                        onImportSettings = {}) }
+                }
+            }
+            compose.onNodeWithTag("ai-dashboard-execution-mode").assertIsDisplayed()
+            compose.onRoot().captureRoboImage("recovery-ai-dashboard-large-font.png")
+            compose.onNodeWithTag("ai-dashboard-scenarios").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Задачи AI").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("История диалогов").performClick()
+            compose.onNodeWithText("Рекомендации по истории").assertIsOn().performClick().assertIsOff()
+        }
+    }
 
     @Test fun savedVideoMarksPassMillisecondPositionToThePlayerAction() {
         var opened: AiVideoMark? = null
@@ -65,6 +89,9 @@ class AiCenterRuntimeTest {
                 compose.onNodeWithTag("ai-research-find").performScrollTo().performClick()
                 compose.waitUntil(10_000) { compose.onAllNodesWithText(third.readerTitle).fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText(third.readerTitle).performScrollTo().performClick()
+                compose.onNodeWithTag("ai-studio-dialogue").performScrollTo().performClick()
+                compose.onNodeWithTag("ai-center-parameter").assertTextContains("Сравни керамика ремонт")
+                compose.onRoot().captureRoboImage("knowledge-studio-dialogue.png")
                 compose.onNodeWithTag("ai-center-run").performScrollTo().performClick()
                 val dialog = hasAnyAncestor(isDialog())
                 compose.onNode(hasText(first.readerTitle) and dialog).assertExists()
@@ -95,17 +122,31 @@ class AiCenterRuntimeTest {
             }
             compose.waitForIdle()
             compose.onRoot().captureRoboImage("recovery-ai-dashboard.png")
+            compose.onNodeWithText("Все инструменты").assertDoesNotExist()
+            compose.onNodeWithTag("ai-dashboard-scenarios").assertIsDisplayed()
             compose.onNodeWithTag("ai-dashboard-context").performClick()
-            compose.onNodeWithText("Ремонт").performClick()
+            compose.onNodeWithText("Темы").performClick()
+            compose.onNodeWithTag("ai-context-search").performTextInput("Ремонт")
+            compose.onNodeWithText("Ремонт · 2").performClick()
             compose.waitUntil(5_000) { compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag("ai-dashboard-connections").performScrollTo().performClick()
             compose.onNodeWithText("Выбрать материал").performClick()
             compose.onNodeWithText(entries.first().readerTitle).performScrollTo().performClick()
             compose.onNodeWithText("Готово").performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText(entries[1].readerTitle, substring = true).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText(entries[1].readerTitle, substring = true).performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("ai-connection-graph").fetchSemanticsNodes().isNotEmpty() }
+            compose.onAllNodesWithText(entries.first().readerTitle).assertCountEquals(1)
+            compose.onRoot().captureRoboImage("ai-connections-graph.png")
+            compose.onNodeWithTag("ai-graph-node-$related").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("ai-graph-node-$source").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("ai-graph-node-$source").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("ai-graph-node-$related").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasText(entries[1].readerTitle) and hasText("Общая тема · Ремонт")).performScrollTo().performClick()
             compose.runOnIdle { assertEquals(related, opened) }
             compose.onNodeWithText(entries.last().readerTitle, substring = true).assertDoesNotExist()
+            compose.onNodeWithText("План по связанным материалам").performScrollTo().performClick()
+            compose.onNodeWithText("Связи · 2 материала").assertIsDisplayed()
+            compose.onNodeWithTag("ai-chat-input").assertTextContains("Составь план действий по связанным материалам.")
+            compose.onNodeWithContentDescription("Добавить вложение").assertDoesNotExist()
         }
     }
 
@@ -118,6 +159,7 @@ class AiCenterRuntimeTest {
             compose.onNodeWithTag("ai-center-question").performTextInput("Что сохранено о ремонте?")
             compose.onNodeWithTag("ai-center-chat").performClick()
             compose.onNodeWithTag("ai-chat-input").assertTextContains("Что сохранено о ремонте?")
+            compose.onRoot().captureRoboImage("recovery-ai-draft.png")
             compose.onNodeWithContentDescription("К AI-центру").performClick()
             compose.onNodeWithTag("ai-center-question").assertTextContains("Что сохранено о ремонте?")
         }
@@ -175,9 +217,12 @@ class AiCenterRuntimeTest {
             }
             compose.onNodeWithTag("ai-center-question").performTextInput("Что сохранено о ремонте?")
             compose.onNodeWithTag("ai-center-chat").performClick()
-            compose.onNodeWithText("Автовыбор модели").assertExists()
+            compose.onNodeWithContentDescription("Автовыбор модели").assertExists()
             compose.onNodeWithTag("ai-chat-send").performClick()
+            compose.onNodeWithText("Источники не найдены").assertIsDisplayed()
+            compose.onNodeWithText("Задать общий вопрос").performClick()
             val dialog = hasAnyAncestor(isDialog())
+            compose.waitUntil(5_000) { compose.onAllNodes(hasText(primary.id + " · openrouter.ai") and dialog).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(primary.id + " · openrouter.ai") and dialog).assertExists()
             compose.onNode(hasText(reserve.id, substring = true) and dialog).assertExists()
             compose.onNode(hasText("Предел цены", substring = true) and dialog).assertExists()
@@ -276,7 +321,7 @@ class AiCenterRuntimeTest {
             }
             compose.onNodeWithTag("ai-mode-Video").performClick()
             compose.onNodeWithText("Список таймкодов").performScrollTo().performClick()
-            compose.onNodeWithText("Редактировать результат").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Редактировать результат").performScrollTo().performClick()
             compose.onNodeWithTag("ai-center-result").performScrollTo().performTextReplacement("Мои правки")
             compose.runOnIdle { active.value = false }
             compose.waitForIdle()
@@ -329,12 +374,14 @@ class AiCenterRuntimeTest {
                         origin = store.find(a), onOpenSaved = {})
                 }
             }
-            compose.onNodeWithTag("ai-mode-Research").performClick()
-            compose.onNodeWithTag("ai-center-run").assertIsNotEnabled()
+            compose.onNodeWithTag("ai-mode-Research").performScrollTo().performClick()
+            compose.onNodeWithText(AiCenterTask.Compare.label).performClick()
+            compose.onNodeWithTag("ai-studio-dialogue").assertIsNotEnabled()
             compose.onNodeWithTag("ai-center-select").performClick()
             compose.onNodeWithText("Второй источник").performClick()
             compose.onNodeWithText("Готово").performClick()
-            compose.onNodeWithTag("ai-center-run").performClick()
+            compose.onNodeWithTag("ai-studio-dialogue").performScrollTo().performClick()
+            compose.onNodeWithTag("ai-center-run").performScrollTo().performClick()
             compose.onNodeWithText("Отправить в Свой сервер?").assertIsDisplayed()
             compose.onNodeWithText("Конец первого источника", substring = true).assertDoesNotExist()
             compose.onNodeWithTag("ai-confirm-source-0").performScrollTo().performClick()

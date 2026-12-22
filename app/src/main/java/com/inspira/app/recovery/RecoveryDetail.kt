@@ -83,11 +83,13 @@ internal fun displayText(raw: String): String =
     onExitInitialFullscreen: (() -> Unit)? = null,
     initialFullscreenPlayback: VideoPlayback? = null,
     onReturnFullscreenPlayback: ((LibraryEntry, JSONObject, VideoPlayback) -> Unit)? = null,
-    onAnalyze: ((String) -> Unit)? = null,
+    onAnalyze: ((String, String?) -> Unit)? = null,
+    onContextualAi: ((String, String?, MaterialAiAction?) -> Unit)? = null,
     initialMediaAttachment: String? = null,
     onOpenReference: ((String) -> Unit)? = null,
     onOpenReferenceAttachment: ((String, String) -> Unit)? = null,
     onOpenReferenceTime: ((String, String, Long) -> Unit)? = null,
+    onOpenReferencePage: ((String, String, Int) -> Unit)? = null,
     referenceLibrary: List<LibraryEntry> = entries,
     foreground: Boolean = true,
     playbackAllowed: Boolean = foreground,
@@ -524,7 +526,10 @@ internal fun displayText(raw: String): String =
             @Composable
             fun Header() {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val title = catalogTitle(e)
+                    val rawTitle = catalogTitle(e)
+                    val title = if (rawTitle.isNotBlank() && e.url.isBlank() && e.attachments.isNotEmpty()) materialAiTitle(rawTitle,
+                        e.attachments.flatMap { listOf(it.text("fileName"), it.text("displayName")) }, e.readerBody,
+                        if (e.aiPdfAttachment() != null) "Документ" else e.format) else rawTitle
                     if (title.isNotBlank()) Text(title, Modifier.semantics { heading() }, style = HubType.ReaderTitle)
                     if (!needsRecovery) ImportAiDetails()
                     val format = e.filterFormat()
@@ -599,6 +604,7 @@ internal fun displayText(raw: String): String =
             val hasInlineImage = inlineCoverIndex >= 0
             val singleHeroVideo = !article && !sourcePlayback && heroAssets.singleOrNull()?.text("mimeType")
                 ?.startsWith("video/") == true
+            var aiSlide by rememberSaveable(e.id, requested) { mutableStateOf(requested ?: heroAssets.firstOrNull()?.text("id")) }
             @Composable
             fun Hero() {
                 if (!sourcePlayback && heroAssets.isNotEmpty()) {
@@ -619,7 +625,7 @@ internal fun displayText(raw: String): String =
                         onCollect = { collectMedia(e, it) }, onSave = onSave, onShare = onSend,
                         onRemove = { confirmMediaRemoval(e, it) }, initialAssetId = requested, onFrameImage = ::frameImage,
                         animateCatalogCover = pager.settledPage == page, viewportHeight = playerViewportHeight,
-                        fullWidthVideo = singleHeroVideo)
+                        fullWidthVideo = singleHeroVideo, onSlideSettled = { aiSlide = it })
                     return
                 }
                 val corners = RoundedCornerShape(12.dp)
@@ -660,6 +666,8 @@ internal fun displayText(raw: String): String =
             val related = remember(relatedIndex, e, onOpenReference != null) {
                 if (onOpenReference == null) emptyList() else relatedIndex?.forEntry(e).orEmpty()
             }
+            val contextualSourceOffered = needsRecovery || (e.url.isNotBlank() && !videoHidden &&
+                (e.state in setOf("PARTIAL", "FAILED", "ERROR", "CANCELLED") || onlineVideo && video == null))
             val readerScroll = rememberLazyListState()
             var acceptedJump by rememberSaveable(e.id, requested) { mutableStateOf(false) }
             if (requestedBlock >= 0 && !acceptedJump) LaunchedEffect(readerScroll, requestedBlock) {
@@ -711,6 +719,18 @@ internal fun displayText(raw: String): String =
                 }
                 item { Header() }
                 if (article && file != null && !hasInlineImage) item { Hero() }
+                if (onContextualAi != null) item(key = "material-ai-${e.id}") {
+                    MaterialAiPanel(e, store, aiSlide, onAsk = { action, attachment ->
+                        onContextualAi(e.id, attachment, action)
+                    }, onOriginal = { openSource() }, onScan = { id ->
+                        e.visualAttachments.firstOrNull { it.text("id") == id }?.let { openImage(e, it, scan = true) }
+                    }, onCollection = { onCollection(e.id) }, onRelated = if (related.isEmpty()) null else {{
+                        scope.launch {
+                            val last = readerScroll.layoutInfo.totalItemsCount - 1
+                            readerScroll.animateScrollToItem(last.coerceAtLeast(0))
+                        }
+                    }}, onWorkspace = onAnalyze?.let { open -> { open(e.id, aiSlide) } }, sourceAlreadyOffered = contextualSourceOffered)
+                }
                 if (derived.isNotEmpty()) item(key = "derived-${e.id}") {
                     Text("Кадры и копии · ${derived.size}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -967,13 +987,16 @@ internal fun displayText(raw: String): String =
                         Text(e.json.text("recoveryAiEngine"), color = HubPalette.Muted, fontSize = 13.sp)
                         references.forEachIndexed { index, reference ->
                             val position = reference.optInt("mediaPosition").takeIf { it > 0 }
+                            val page = reference.optInt("documentPage").takeIf { it > 0 }
                             val label = "[${index + 1}] ${reference.text("title")}" +
-                                (position?.let { " · Слайд $it" } ?: "")
+                                (position?.let { " · Слайд $it" } ?: page?.let { " · Страница $it" } ?: "")
                             val target = remember(reference, referenceLibrary) { resolveAiCenterReferenceTarget(reference, referenceLibrary) }
                             if (target != null && onOpenReference != null) {
                                 TextButton(onClick = {
                                     val attachment = target.attachmentId
-                                    if (attachment != null && onOpenReferenceAttachment != null) {
+                                    if (attachment != null && target.documentPage != null && onOpenReferencePage != null) {
+                                        onOpenReferencePage(target.materialId, attachment, target.documentPage)
+                                    } else if (attachment != null && onOpenReferenceAttachment != null) {
                                         onOpenReferenceAttachment(target.materialId, attachment)
                                     } else onOpenReference(target.materialId)
                                 }) { Text(label) }
@@ -1401,13 +1424,10 @@ internal fun displayText(raw: String): String =
     }
     if (menu) PostActionSheet("Действия", { menu = false }) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Text("Материал", style = HubType.Navigation, color = HubPalette.Muted, modifier = Modifier.padding(8.dp))
             PostAction("favorite", if (current.favorite) "Убрать из избранного" else "В избранное") {
                 menu = false
                 perform("Избранное", work = { store.edit(current.id) { it.put("favorite", !current.favorite) } })
-            }
-            if (current.hiddenMedia.isNotEmpty()) PostAction("undo", "Вернуть убранные вложения") {
-                menu = false
-                perform("Восстановление вложений", work = { store.restoreHiddenMedia(current.id) })
             }
             PostAction("edit", "Название, тема, теги и заметка") {
                 menu = false
@@ -1417,17 +1437,30 @@ internal fun displayText(raw: String): String =
                 menu = false
                 editText = current.id
             }
-            if (onAnalyze != null && current.readerBody.isNotBlank()) PostAction("star", "Открыть в AI-центре") {
+            if (onContextualAi == null && onAnalyze != null && current.readerBody.isNotBlank()) PostAction("star", "Рабочие инструменты AI") {
                 menu = false
-                onAnalyze(current.id)
+                onAnalyze(current.id, null)
             }
-            current.cover?.takeIf { cover -> store.localFile(cover) != null &&
-                current.content.none { it.text("id") == cover.text("id") } }?.let { cover ->
+            val separateCover = current.cover?.takeIf { cover -> store.localFile(cover) != null &&
+                current.content.none { it.text("id") == cover.text("id") } }
+            val canAttach = onAttach != null && (supportsExternalMedia(current.url) || current.source in setOf("VK", "MAX"))
+            if (separateCover != null || canAttach || current.hiddenMedia.isNotEmpty())
+                Text("Файлы", style = HubType.Navigation, color = HubPalette.Muted, modifier = Modifier.padding(8.dp))
+            if (current.hiddenMedia.isNotEmpty()) PostAction("undo", "Вернуть убранные вложения") {
+                menu = false
+                perform("Восстановление вложений", work = { store.restoreHiddenMedia(current.id) })
+            }
+            separateCover?.let { cover ->
                 PostAction("download", "Скачать обложку") {
                     menu = false
                     onSave(cover)
                 }
             }
+            if (canAttach) PostAction("attach", "Прикрепить скачанные файлы") {
+                menu = false
+                onAttach(current.id)
+            }
+            if (entries.size > 1) Text("Навигация", style = HubType.Navigation, color = HubPalette.Muted, modifier = Modifier.padding(8.dp))
             if (pager.currentPage > 0) PostAction("back", "Предыдущий материал") {
                 menu = false
                 scope.launch { pager.animateScrollToPage(pager.currentPage - 1, animationSpec = tween(SelectionMotionMs)) }
@@ -1435,10 +1468,6 @@ internal fun displayText(raw: String): String =
             if (pager.currentPage < entries.lastIndex) PostAction("next", "Следующий материал") {
                 menu = false
                 scope.launch { pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(SelectionMotionMs)) }
-            }
-            if (onAttach != null && (supportsExternalMedia(current.url) || current.source in setOf("VK", "MAX"))) PostAction("attach", "Прикрепить скачанные файлы") {
-                menu = false
-                onAttach(current.id)
             }
             HorizontalDivider(color = HubPalette.Border)
             PostAction("trash", "Удалить материал", destructive = true) {

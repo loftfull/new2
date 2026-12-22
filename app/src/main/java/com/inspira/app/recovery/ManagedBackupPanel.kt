@@ -38,6 +38,7 @@ internal fun ManagedBackupPanel(project: LibraryProject, busy: Boolean, onRestor
     var status by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var sharing by remember { mutableStateOf(false) }
+    var readingVersions by remember { mutableStateOf(false) }
     fun shareZip() {
         sharing = true
         scope.launch {
@@ -78,15 +79,22 @@ internal fun ManagedBackupPanel(project: LibraryProject, busy: Boolean, onRestor
             }
         }
     }
-    fun listVersions(uri: Uri) {
+    fun listVersions(uri: Uri, latest: Boolean = false) {
+        if (readingVersions) return
+        readingVersions = true
         scope.launch {
             try {
-                versions = withContext(Dispatchers.IO) { backup.versions(uri) }
+                if (latest) {
+                    val version = withContext(Dispatchers.IO) {
+                        backup.latestVersion(uri).also(backup::verifyVersion)
+                    }
+                    onRestore(version.uri)
+                } else versions = withContext(Dispatchers.IO) { backup.versions(uri) }
                 status = null
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
-                status = "Не удалось прочитать папку"
-            }
+                status = failure.localizedMessage?.take(140) ?: "Не удалось прочитать папку"
+            } finally { readingVersions = false }
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -130,7 +138,10 @@ internal fun ManagedBackupPanel(project: LibraryProject, busy: Boolean, onRestor
                     status = "Копирование поставлено в очередь"
                     change { backup.backupNow(disk) }
                 }, enabled = !busy) { Text("Создать копию") }
-                TextButton(onClick = { listVersions(folder) }, enabled = !busy) { Text("Найти версии") }
+                TextButton(onClick = { listVersions(folder, latest = true) }, enabled = !busy && !readingVersions) {
+                    Text("Последняя копия")
+                }
+                TextButton(onClick = { listVersions(folder) }, enabled = !busy && !readingVersions) { Text("Найти версии") }
                 TextButton(onClick = { change { backup.disconnect(disk) } }, enabled = !busy) { Text("Отключить папку") }
             }
         }
@@ -139,7 +150,8 @@ internal fun ManagedBackupPanel(project: LibraryProject, busy: Boolean, onRestor
             last?.let { Text(it, style = HubType.Metadata, color = HubPalette.Muted) }
         }
     }
-    TextButton(onClick = { choose() }, enabled = !busy) { Text("Найти копии в другой папке") }
+    if (readingVersions) HubLoadingState("Читаем копии")
+    TextButton(onClick = { choose() }, enabled = !busy && !readingVersions) { Text("Найти копии в другой папке") }
     TextButton(onClick = ::shareZip, enabled = !busy && !sharing) { Text("Отправить ZIP через меню Android") }
     if (sharing) HubLoadingState("Подготавливаем ZIP")
 

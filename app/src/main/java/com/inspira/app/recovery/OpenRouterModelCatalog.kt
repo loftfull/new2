@@ -23,6 +23,7 @@ import org.json.JSONObject
 
 internal data class OpenRouterModel(
     val id: String, val name: String, val contextLength: Int?, val supportsOutputLimit: Boolean = false,
+    val supportsImages: Boolean = false,
 )
 
 internal data class OpenRouterCatalog(val models: List<OpenRouterModel>, val updatedAt: Long) {
@@ -49,7 +50,8 @@ internal fun parseOpenRouterFreeModels(response: JSONObject): List<OpenRouterMod
             return@mapNotNull null
         }
         OpenRouterModel(id, item.optString("name").trim().take(100).ifBlank { id },
-            item.optInt("context_length").takeIf { it > 0 }, item.hasOption("supported_parameters", "max_tokens"))
+            item.optInt("context_length").takeIf { it > 0 }, item.hasOption("supported_parameters", "max_tokens"),
+            architecture.hasOption("input_modalities", "image"))
     }
     return models.distinctBy(OpenRouterModel::id).sortedBy(OpenRouterModel::id).take(100)
 }
@@ -106,7 +108,7 @@ internal class OpenRouterCatalogCache(context: Context) {
         val snapshot = JSONObject(raw)
         val models = snapshot.getJSONArray("models").objects().map {
             OpenRouterModel(it.getString("id"), it.getString("name"), it.optInt("context").takeIf { size -> size > 0 },
-                it.optBoolean("supportsOutputLimit"))
+                it.optBoolean("supportsOutputLimit"), it.optBoolean("supportsImages"))
         }
         OpenRouterCatalog(models, snapshot.getLong("updatedAt"))
     }.getOrNull()
@@ -114,7 +116,7 @@ internal class OpenRouterCatalogCache(context: Context) {
     fun save(catalog: OpenRouterCatalog) {
         val rows = JSONArray(catalog.models.map { model ->
             JSONObject().put("id", model.id).put("name", model.name).put("context", model.contextLength)
-                .put("supportsOutputLimit", model.supportsOutputLimit)
+                .put("supportsOutputLimit", model.supportsOutputLimit).put("supportsImages", model.supportsImages)
         })
         val snapshot = JSONObject().put("updatedAt", catalog.updatedAt).put("models", rows)
         check(prefs.edit().putString("catalog", snapshot.toString()).commit()) { "Не удалось сохранить каталог моделей" }

@@ -101,6 +101,7 @@ private fun RecoveryLibrary(
     val context = LocalContext.current
     val store = remember(context, project.id) { LibraryStore.get(context, project.id) }
     val all by store.entries.collectAsState();val collections by store.collections.collectAsState();val scope=rememberCoroutineScope()
+    LaunchedEffect(store) { store.aiJobs.restoreLocalJobs(context.applicationContext) }
     val fileJobs by store.fileJobs.collectAsState()
     val pendingImportCount = remember(all, fileJobs) {
         all.pendingPublicationImports().size + fileJobs.count(ImportFileJob::pending)
@@ -120,6 +121,10 @@ private fun RecoveryLibrary(
     var readerToken by rememberSaveable { mutableStateOf<String?>(null) }
     var initialCollectionAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     var aiMaterialId by rememberSaveable { mutableStateOf<String?>(null) }
+    var aiMaterialAttachment by rememberSaveable { mutableStateOf<String?>(null) }
+    var aiMaterialPage by rememberSaveable { mutableIntStateOf(0) }
+    var aiMaterialAction by rememberSaveable { mutableStateOf<MaterialAiAction?>(null) }
+    var contextualAi by rememberSaveable { mutableStateOf(false) }
     var management by rememberSaveable { mutableStateOf<LibraryManagement?>(null) }
     var trashReload by remember { mutableIntStateOf(0) }
     var initialFullscreenPosition by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -448,10 +453,16 @@ private fun RecoveryLibrary(
             searchOpen = true
         }
     }
-    fun returnFromAi() { aiMaterialId = null }
+    fun returnFromAi() {
+        aiMaterialId = null
+        aiMaterialAttachment = null
+        aiMaterialPage = 0
+        aiMaterialAction = null
+        contextualAi = false
+    }
     fun openReferencedMaterial(id: String, attachment: String?, timeMs: Long? = null) {
         if (aiMaterialId == id && attachment == null) {
-            aiMaterialId = null
+            returnFromAi()
             return
         }
         val target = materialById[id] ?: return
@@ -471,7 +482,7 @@ private fun RecoveryLibrary(
             readerHistory = ArrayList(readerHistory.takeLast(11) +
                 ReaderReturn(previous, detailIds, readerToken, initialCollectionAttachment, selectedFromCatalog))
         }
-        aiMaterialId = null
+        returnFromAi()
         readerToken = UUID.randomUUID().toString()
         initialCollectionAttachment = attachment
         initialFullscreenPosition = timeMs
@@ -481,6 +492,13 @@ private fun RecoveryLibrary(
         selected = id
     }
     fun openReferencedMaterial(id: String) = openReferencedMaterial(id, null)
+    fun openReferencedPage(material: String, attachment: String, page: Int) {
+        aiMaterialPage = page - 1
+        aiMaterialAttachment = attachment
+        aiMaterialAction = MaterialAiAction.DocumentText
+        contextualAi = true
+        aiMaterialId = material
+    }
     fun task(onSuccess: () -> Unit = {}, block: suspend () -> String?) {
         scope.launch {
             try {
@@ -765,10 +783,18 @@ private fun RecoveryLibrary(
             RecoveryDetail(
                 entries, id, store, onBack = ::closeDetail,
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
-                onAnalyze = { id -> aiMaterialId = id },
+                onAnalyze = { id, attachment -> returnFromAi(); aiMaterialId = id; aiMaterialAttachment = attachment },
+                onContextualAi = { id, attachment, action ->
+                    aiMaterialPage = 0
+                    aiMaterialAttachment = attachment
+                    aiMaterialAction = action
+                    contextualAi = true
+                    aiMaterialId = id
+                },
                 onOpenReference = ::openReferencedMaterial,
                 onOpenReferenceAttachment = { material, attachment -> openReferencedMaterial(material, attachment) },
                 onOpenReferenceTime = { material, attachment, time -> openReferencedMaterial(material, attachment, time) },
+                onOpenReferencePage = ::openReferencedPage,
                 referenceLibrary = all,
                 relatedIndex = relatedIndex,
                 topicDisplayLabels = topicLabels,
@@ -1115,9 +1141,31 @@ private fun RecoveryLibrary(
                                 }
                             }
                             else if (aiMaterialId != null) stateHolder.SaveableStateProvider("ai-center-material:$aiMaterialId") {
-                                RecoveryAiCenter(all, store, aiChatSession, materialById[aiMaterialId], ::returnFromAi,
-                                    ::openReferencedMaterial, onOpenVideoMark = ::openReferencedMaterial,
-                                    onOpenCitation = ::openReferencedMaterial)
+                                val material = materialById[aiMaterialId]
+                                val action = aiMaterialAction
+                                val mode = when (action) {
+                                    MaterialAiAction.Frames, MaterialAiAction.Speech -> AiCenterMode.Video
+                                    MaterialAiAction.Slides -> AiCenterMode.Recognition
+                                    else -> null
+                                }
+                                if (material == null) Column {
+                                    HubPageHeader("AI", back = ::returnFromAi)
+                                    HubScreenState("info", "Материал недоступен")
+                                }
+                                else if (contextualAi && action == MaterialAiAction.DocumentText) {
+                                    AiPdfWorkspace(material, aiMaterialAttachment, store, ::returnFromAi,
+                                        onOpenNote = { id -> openReferencedMaterial(id) }, initialPage = aiMaterialPage)
+                                }
+                                else if (contextualAi && mode == null) {
+                                    MaterialAiChat(material, aiMaterialAttachment, action, store, aiChatSession, all,
+                                        onOpenNote = { id -> openReferencedMaterial(id) }, onOpenVideoMark = ::openReferencedMaterial,
+                                        onBack = ::returnFromAi)
+                                } else key(aiMaterialAttachment, action) {
+                                    RecoveryAiCenter(all, store, aiChatSession, material, ::returnFromAi,
+                                        ::openReferencedMaterial, initialMode = mode, onOpenVideoMark = ::openReferencedMaterial,
+                                        onOpenCitation = ::openReferencedMaterial, onOpenPage = ::openReferencedPage, initialMaterialAttachment = aiMaterialAttachment,
+                                        initialMaterialAction = action)
+                                }
                             }
                             else if (selected != null) DetailScreen(selected!!, detailIds, readerKey(selected!!, readerToken),
                                 foreground = true, playbackAllowed = !overlayOpen && !drawerVisible)
@@ -1209,6 +1257,7 @@ private fun RecoveryLibrary(
                                         collectionAnalysis = null
                                         openReferencedMaterial(id, attachment, time)
                                     },
+                                    onOpenPage = ::openReferencedPage,
                                     initialMode = AiCenterMode.Research, scopeName = currentCollection?.name, collectionId = collection)
                             } else if (collection != null) stateHolder.SaveableStateProvider("collection:$collection") {
                                 var collectionFolders by rememberSaveable { mutableStateOf(false) }
@@ -1260,7 +1309,8 @@ private fun RecoveryLibrary(
                                 "AI" -> stateHolder.SaveableStateProvider("ai-center") {
                                     RecoveryAiCenter(all, store, aiChatSession, onOpenSaved = ::openReferencedMaterial,
                                         onSearch = { openSearch() }, onImportSettings = { importSettingsOpen = true },
-                                        onOpenVideoMark = ::openReferencedMaterial, onOpenCitation = ::openReferencedMaterial)
+                                        onOpenVideoMark = ::openReferencedMaterial, onOpenCitation = ::openReferencedMaterial,
+                                        onOpenPage = ::openReferencedPage)
                                 }
                                 "Заметки" -> stateHolder.SaveableStateProvider("notes") {
                                     RecoveryNotes(all, notesLinks, store, onSearch = { openSearch() }, onOpen = { id, attachment ->

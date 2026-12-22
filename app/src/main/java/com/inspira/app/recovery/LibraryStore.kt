@@ -572,7 +572,7 @@ internal class LibraryStore(
         db.insertOrThrow("material_fts", null, ContentValues().apply {
             put("id", e.id)
             put("title", if (e.hasReaderBodyOverride) e.readerTitle else e.title)
-            put("body", (listOf(e.note, e.source, e.url, author) + e.indexedReaderSearchText() + e.activeSearchScans()).joinToString("\n"))
+            put("body", (listOf(e.note, e.source, e.url, author) + e.indexedReaderSearchText() + e.activeSearchScans() + e.researchPdfPages().map { it.text }.toList()).joinToString("\n"))
             put("topic", listOfNotNull(e.topic, e.topicSection).joinToString(" "))
             put("tags", e.tags.joinToString(" "))
         })
@@ -737,7 +737,12 @@ internal class LibraryStore(
             for (proposal in proposals.distinctBy(LibrarianBatchProposal::id)) {
                 val current = find(proposal.id) ?: continue
                 if (!current.canApplyLibrarianSuggestion || current.json.toString() != proposal.expectedPayload) continue
+                val section = proposal.section
+                if (section != null && topicSections(entries.value, proposal.topic).none {
+                        topicSectionKey(it.name) == topicSectionKey(section)
+                    }) continue
                 if (!applyLibrarianTopic(proposal.id, proposal.topic)) continue
+                if (section != null) setMaterialTopicAndSection(proposal.id, proposal.topic, section)
                 applied[proposal.id] = checkNotNull(find(proposal.id)).json.toString()
             }
             db.setTransactionSuccessful()
@@ -980,6 +985,21 @@ internal class LibraryStore(
             val replacements = record.optJSONObject("recoveryImageReplacements") ?: JSONObject()
             if (versionId == originalId) replacements.remove(originalId) else replacements.put(originalId, versionId)
             record.put("recoveryImageReplacements", replacements)
+        }
+    }
+
+    @Synchronized fun saveResearchPdfPage(id: String, asset: JSONObject, page: Int, text: String) {
+        val entry = checkNotNull(find(id)) { "Материал недоступен" }
+        val attachment = referencedAiAsset(entry, asset.text("id"), asset.text("sha256"))
+        require(attachment?.text("mimeType") == "application/pdf" && page > 0)
+        val body = recoveryAiPrefix(text.trim(), 12_000)
+        require(body.isNotBlank())
+        edit(id) { record ->
+            val old = record.optJSONArray(ResearchPdfPagesKey)?.objects().orEmpty()
+            val updated = JSONObject().put("id", asset.text("id")).put("sha256", asset.text("sha256"))
+                .put("page", page).put("text", body)
+            val pages = old.filterNot { raw -> raw.text("id") == asset.text("id") && raw.optInt("page") == page }
+            record.put(ResearchPdfPagesKey, JSONArray((pages + updated).takeLast(40)))
         }
     }
 
@@ -2062,7 +2082,7 @@ internal class LibraryStore(
                 }
                 val contentFields = setOf(
                     "attachments", "webPublication", "publication", "externalPublication", "originalText", "state", "error",
-                    "recoverySnapshotAttachmentId", "recoveryMediaOcr", "recoveryMediaOcrHistory", OCR_VERSIONS_KEY, "recoveryImageReplacements",
+                    "recoverySnapshotAttachmentId", ResearchPdfPagesKey, "recoveryMediaOcr", "recoveryMediaOcrHistory", OCR_VERSIONS_KEY, "recoveryImageReplacements",
                     "recoveryReadingText", READER_LITERAL_EDIT_KEY, "recoveryHiddenMedia", "ocr",
                     POST_PROOFREAD_KEY,
                     "recoveryImageFraming",

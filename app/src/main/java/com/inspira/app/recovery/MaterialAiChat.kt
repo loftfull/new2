@@ -1,0 +1,90 @@
+package com.inspira.app.recovery
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal const val AiMaterialChatTextKind = "Текст контекстного диалога"
+internal const val AiMaterialChatPhotoKind = "Изображение контекстного диалога"
+
+@Composable
+internal fun MaterialAiChat(
+    entry: LibraryEntry,
+    attachmentId: String?,
+    action: MaterialAiAction?,
+    store: LibraryStore,
+    session: RecoveryAiChatSession,
+    entries: List<LibraryEntry>,
+    onOpenNote: ((String) -> Unit)? = null,
+    onOpenVideoMark: ((String, String, Long) -> Unit)? = null,
+    onBack: () -> Unit,
+) {
+    val context by produceState<MaterialAiContext?>(null, entry, attachmentId, store) {
+        value = null
+        value = withContext(Dispatchers.IO) { resolveMaterialAiContext(entry, store, attachmentId, audio = { MaterialAudio.Unknown }) }
+    }
+    val current = context
+    val token = current?.let { materialConversationKey(store.projectId, entry.id, it) }
+    var prepared by remember(token, action) { mutableStateOf(false) }
+    var originalAttachment by remember(token, action) { mutableStateOf<RecoveryChatAttachment?>(null) }
+    var error by remember(token, action) { mutableStateOf<String?>(null) }
+    LaunchedEffect(token, session.pending, action) {
+        if (token == null || prepared || session.pending != null && !session.isConversationScope(token)) return@LaunchedEffect
+        session.selectConversationScope(token, carryDraft = false)
+        val wantsPhoto = action == MaterialAiAction.Description || current.source == null
+        if (session.pending == null) {
+            session.attachment = if (wantsPhoto && current.photo != null) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val file = current.photo
+                        check(!current.photoSha256.isNullOrBlank() && hash(file) == current.photoSha256) {
+                            "Изображение изменилось или повреждено."
+                        }
+                        RecoveryChatAttachment.Photo(current.title, aiCenterVisionJpeg(file))
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    error = "Не удалось открыть выбранное изображение."
+                    null
+                }
+            } else current.source?.let(RecoveryChatAttachment::Source)
+        }
+        originalAttachment = session.attachment
+        prepared = true
+    }
+    if (!prepared || current == null || token == null || error != null || !session.isConversationScope(token)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding)) {
+            HubPageHeader("Спросить AI", back = onBack, backLabel = "К материалу")
+            Text(error ?: if (session.pending != null && (token == null || !session.isConversationScope(token))) "Дождитесь ответа в другом диалоге."
+                else "Открываем материал…", modifier = Modifier.padding(vertical = 8.dp), color = HubPalette.Muted)
+        }
+        return
+    }
+    val photo = session.attachment is RecoveryChatAttachment.Photo
+    val suggestions = current.suggestions.filter { photo || it != MaterialAiAction.Description }
+    RecoveryAiChat(session = session, entries = entries, onBack = onBack, scopeLabel = current.title,
+        contextualSuggestions = suggestions, materialContext = true,
+        materialSourceKind = if (session.attachment !== originalAttachment) "Приложенный источник" else if (photo) "Изображение" else current.sourceKind,
+        initialAction = action?.takeIf { it.prompt != null && current.options.any { option -> option.action == it } },
+        materialThumbnail = current.thumbnail.takeIf { session.attachment === originalAttachment },
+        materialVideo = current.thumbnailVideo.takeIf { session.attachment === originalAttachment },
+        resultStore = store, onOpenResultNote = onOpenNote, onOpenVideoMark = onOpenVideoMark,
+        referencesFor = { attached ->
+            if (attached == null || attached !== originalAttachment) emptyList() else {
+                val asset = entry.visualAttachments.firstOrNull { it.text("id") == current.attachmentId }
+                val text = (attached as? RecoveryChatAttachment.Source)?.context?.excerpt().orEmpty()
+                val marks = if (asset?.text("mimeType")?.startsWith("video/") == true) {
+                    entry.availableVideoTranscript(asset.text("id"))?.cues.orEmpty().mapNotNull { cue ->
+                        cue.startMs?.takeIf { "[${playbackTime(it)}]" in text }?.let { AiVideoMark(it, false) }
+                    }.take(AiVideoMarkLimit)
+                } else emptyList()
+                listOf(aiCenterSource(entry, if (attached is RecoveryChatAttachment.Photo) AiMaterialChatPhotoKind else AiMaterialChatTextKind,
+                    text, asset).copy(inputHash = aiCenterHash(text), videoMarks = marks))
+            }
+        }, verifyMaterialSource = { verifyMaterialAiSource(store, entry.id, attachmentId, token, photo && current.photo != null) })
+}
