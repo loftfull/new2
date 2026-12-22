@@ -1,0 +1,63 @@
+1
+9
+x86_64
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/block/dm-0 1.4G  826M  559M  60% /data
+app/outputs/apk/debug/app-debug.apk: 1 file pushed, 0 skipped. 8.2 MB/s (112301624 bytes in 13.043s)
+Performing Push Install
+Success
+app/outputs/apk/androidTest/debug/app-debug-androidTest.apk: 1 file pushed, 0 skipped. 94.4 MB/s (1427771 bytes in 0.014s)
+Performing Push Install
+Success
+    versionName=0.101.26-recovery
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.AiAndroidInputTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=3
+INSTRUMENTATION_STATUS: stream=
+com.inspira.app.recovery.AiAndroidInputTest:
+INSTRUMENTATION_STATUS: test=androidLibraryRetainsPdfTablesAndManualClassification
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.AiAndroidInputTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=3
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=androidLibraryRetainsPdfTablesAndManualClassification
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.AiAndroidInputTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=3
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=correctedTicketSurvivesReopenAndNoteCreation
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.AiAndroidInputTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=3
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=correctedTicketSurvivesReopenAndNoteCreation
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.AiAndroidInputTest
+INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=3
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=androidOcrRecognizesRussianPhotoText
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.inspira.app.recovery.AiAndroidInputTest
+INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=3
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=androidOcrRecognizesRussianPhotoText
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 161.619
+
+OK (3 tests)
+
+
+INSTRUMENTATION_CODE: -1
