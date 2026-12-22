@@ -216,8 +216,14 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                                 style = HubType.Metadata, color = HubPalette.Muted,
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         }
-                        Text(if (candidate.supportsChatVision) "Текст и изображения в чате" else "Текст",
-                            color = HubPalette.Muted, style = HubType.Metadata)
+                        val listed = catalog?.takeIf { selected == RecoveryAiProvider.OpenRouter && it.isFresh(System.currentTimeMillis()) }
+                            ?.models?.find { it.id == candidate.model }
+                        Text(when {
+                            listed?.supportsImages == true -> "По каталогу · текст и изображения"
+                            listed != null -> "По каталогу · текст"
+                            candidate.supportsChatVision -> "Поддержка изображений у модели не подтверждена"
+                            else -> "Текст"
+                        }, color = HubPalette.Muted, style = HubType.Metadata)
                         if (selected.keyConsoleUrl.isNotEmpty()) {
                             OutlinedButton(onClick = { openPage(selected.keyConsoleUrl) }, enabled = !busy,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-provider-console")) {
@@ -286,15 +292,17 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                         Text(selected.label, style = HubType.Section)
                         val public = selected == RecoveryAiProvider.OpenRouter
                         val snapshot = selectedModels[selected]
-                        val options = if (public) catalog?.models.orEmpty().map {
-                            ProviderModel(it.id, it.name, it.contextLength, setOf("text"), setOf("text"), zeroPrice = true)
-                        } else snapshot?.models.orEmpty()
                         val fetchedAt = if (public) catalog?.updatedAt else snapshot?.updatedAt
                         val fresh = if (public) catalog?.isFresh(System.currentTimeMillis()) else snapshot?.isFresh(System.currentTimeMillis())
+                        val options = if (public) catalog?.models.orEmpty().map {
+                            val inputs = if (it.supportsImages) setOf("text", "image") else setOf("text")
+                            ProviderModel(it.id, it.name, it.contextLength, inputs, setOf("text"), zeroPrice = fresh == true)
+                        } else snapshot?.models.orEmpty()
                         OutlinedTextField(model, { model = recoveryAiPrefix(it, 160) },
                             Modifier.fillMaxWidth().testTag("ai-model-id"), enabled = !busy, label = { Text("ID модели") },
                             singleLine = true, shape = fieldShape, colors = fieldColors)
-                        HubSelectionRow("Закрепить модель", pinned, { pinned = !pinned }, enabled = !busy, multiple = true)
+                        HubSelectionRow("Закрепить модель", pinned && candidate.canPinModel, { pinned = !pinned },
+                            enabled = !busy && candidate.canPinModel, multiple = true)
                         TextButton(onClick = {
                             catalogLoading = true
                             catalogError = null
@@ -341,7 +349,9 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                             matches.take(limit).forEach { option ->
                                 val supporting = buildList {
                                     if (option.name != option.id) add(option.id)
-                                    if (option.input.isNotEmpty() && option.output.isNotEmpty()) add("Текст")
+                                    if (fresh == true && option.input.isNotEmpty() && option.output.isNotEmpty()) {
+                                        add(if ("image" in option.input) "Текст и изображения" else "Текст")
+                                    }
                                     option.contextWindow?.let { add("$it токенов") }
                                     add(if (option.zeroPrice) "Нулевая цена" else "Тариф и возможности не указаны")
                                 }.joinToString(" · ")

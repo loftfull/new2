@@ -27,17 +27,17 @@ internal val LibraryEntry.canApplyLibrarianSuggestion: Boolean get() =
 
 internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = emptySet()): TopicProposal? {
     if (collectionOnly || topic != "Без темы") return null
-    if (source == "Instagram") {
-        return InstagramTopicEvidence.match(listOf(description, sharedCaption), activeSearchScans().take(4), availableTopics,
-            boundTopicSpeech())
-            ?.let { TopicProposal(it.topic, it.score) }
-    }
     val scans = activeSearchScans().take(4)
     if (scans.any(::railTicketFields)) {
         val travel = availableTopics.singleOrNull {
             it.equals("Путешествия", ignoreCase = true) || it.equals("Путешествия и отдых", ignoreCase = true)
         }
         if (travel != null) return TopicProposal(travel, 8)
+    }
+    if (source == "Instagram") {
+        return InstagramTopicEvidence.match(listOf(description, sharedCaption), scans, availableTopics,
+            boundTopicSpeech())
+            ?.let { TopicProposal(it.topic, it.score) }
     }
     val pages = researchPdfPages().take(4).map { it.text }.toList()
     val speech = boundTopicSpeech().take(4)
@@ -105,13 +105,15 @@ private fun LibraryEntry.learnedLibrarianTopic(examples: List<LibrarianExample>)
 internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sections: Map<String, List<String>>,
     examples: List<LibrarianExample> = emptyList(),
 ): LibrarianAssessment {
-    val scans = activeSearchScans().filter(String::isNotBlank).take(4)
-    val speech = boundTopicSpeech().filter(String::isNotBlank)
+    val profile = MaterialIntelligence(this)
+    val scans = profile.scans.take(4).map { it.text }
+    val speech = profile.speech.filter(String::isNotBlank)
     val body = readerBody.ifBlank { description }.ifBlank { sharedCaption }
-    val pages = researchPdfPages().take(4).joinToString(" ") { it.text }
+    val pages = profile.pages.take(4).joinToString(" ") { it.text }
     val excerpts = listOf(body to "Текст публикации", scans.joinToString(" ") to "Распознанный текст",
         pages to "Страницы документа", speech.joinToString(" ") to "Транскрипция")
-    val (text, channel) = excerpts.firstOrNull { it.first.isNotBlank() } ?: ("" to "Заголовок")
+    val (text, channel) = scans.firstOrNull(::railTicketFields)?.let { it to "Распознанный текст" }
+        ?: excerpts.firstOrNull { it.first.isNotBlank() } ?: ("" to "Заголовок")
     val compact = text.replace(Regex("\\s+"), " ").trim().take(180)
     val learned = learnedLibrarianTopic(examples)
     val inferred = (learned ?: librarianProposal(availableTopics))?.let { proposal ->

@@ -239,11 +239,15 @@ internal fun resolveAiCenterReference(reference: JSONObject, entries: List<Libra
 
 internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List<LibraryEntry>): AiCenterReferenceTarget? {
     val url = reference.text("url")
-    val candidates = if (url.isBlank()) entries.filter { it.id == reference.text("materialId") }
+    val candidates = if (url.isBlank() || reference.text("kind") == "Изображение") entries.filter { it.id == reference.text("materialId") }
         else entries.filter { runCatching { canonicalUrl(it.url) }.getOrNull() == url }
     val entry = candidates.singleOrNull() ?: return null
     val attachment = reference.text("attachmentId")
     val digest = reference.text("sha256")
+    if (reference.text("kind") == "Изображение") {
+        val image = entry.exactAiImage(attachment, digest) ?: return null
+        return AiCenterReferenceTarget(entry.id, image.text("id"))
+    }
     val asset = if (attachment.isBlank()) null else referencedAiAsset(entry, attachment, digest) ?: return null
     val kind = reference.text("kind")
     if (kind == AiPdfPageKind && asset?.text("mimeType") == "application/pdf") {

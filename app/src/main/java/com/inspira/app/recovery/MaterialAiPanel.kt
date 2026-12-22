@@ -55,6 +55,9 @@ internal fun MaterialAiPanel(
             else -> onAsk(action, current.attachmentId)
         }
     }
+    fun actionLabel(option: MaterialAiOption): String =
+        if (option.action == MaterialAiAction.Slides && current.slideCoverage?.let { it.first == it.second } == true)
+            "Собрать текст слайдов" else option.action.label
     val actions = current.options.filter { option ->
         option.action !in setOf(MaterialAiAction.Attach, MaterialAiAction.Retry) &&
             (option.action != MaterialAiAction.SavedPdfText || onPdfPage != null) &&
@@ -72,8 +75,9 @@ internal fun MaterialAiPanel(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AiToolMark("star", size = 32.dp)
                 Column(Modifier.weight(1f)) {
-                    Text("Действия с AI", style = HubType.CardTitle, color = HubPalette.Ink)
-                    val detail = listOfNotNull(current.subject?.label, current.localStatus).joinToString(" · ")
+                    Text("Knowledge AI", style = HubType.CardTitle, color = HubPalette.Ink)
+                    val status = current.slideCoverage?.let { (ready, total) -> "Распознано $ready из $total" } ?: current.localStatus
+                    val detail = listOfNotNull(current.subject?.label ?: entry.format, status).joinToString(" · ")
                     if (detail.isNotBlank()) Text(detail, style = HubType.Metadata, color = HubPalette.Muted)
                 }
                 if (extras.isNotEmpty()) Row(
@@ -101,14 +105,14 @@ internal fun MaterialAiPanel(
                         "text", { onAsk(null, current.attachmentId) },
                         Modifier.weight(1f).testTag("material-ai-ask"))
                     primary.filterNot { it == featured }.forEach { option ->
-                        AiActionTile(option.action.label, option.action.icon, { runAction(option.action) },
+                        AiActionTile(actionLabel(option), option.action.icon, { runAction(option.action) },
                             Modifier.weight(1f).testTag("material-ai-${option.action.name}"))
                     }
                 }
             }
             if (more && extras.isNotEmpty()) {
                 extras.forEach { option ->
-                    AiActionTile(option.action.label, option.action.icon, { runAction(option.action) },
+                    AiActionTile(actionLabel(option), option.action.icon, { runAction(option.action) },
                         Modifier.fillMaxWidth().testTag("material-ai-${option.action.name}"),
                         detail = option.unavailable, enabled = option.unavailable == null)
                 }

@@ -129,6 +129,7 @@ internal data class MaterialAiContext(
     val video: Boolean = false,
     val videoAvailable: Boolean = false,
     val videoAnalysisSource: AiCenterSource? = null,
+    val slideCoverage: Pair<Int, Int>? = null,
 ) {
     val canAsk get() = source != null || photo != null
     val suggestions get() = options.filter { it.unavailable == null && it.action.prompt != null }.map { it.action }.take(3)
@@ -189,11 +190,9 @@ internal fun resolveMaterialAiContext(
     useVideoAnalysis: Boolean = true,
     audio: (File) -> MaterialAudio = ::inspectMaterialAudio,
 ): MaterialAiContext {
-    val visuals = galleryAssets(entry, null)
+    val profile = MaterialIntelligence(entry)
     val videos = entry.visualAttachments.filter { it.text("mimeType").startsWith("video/") }
-    val pictures = visuals.filter {
-        it.text("mimeType").startsWith("image/") && it.text("role") !in setOf("COVER", "POSTER", "ICON")
-    }
+    val pictures = profile.pictures
     val selectedVideo = videos.firstOrNull { it.text("id") == preferredAttachmentId }
     val selectedPicture = entry.visualAttachments.firstOrNull {
         it.text("id") == preferredAttachmentId && it.text("mimeType").startsWith("image/") &&
@@ -203,7 +202,7 @@ internal fun resolveMaterialAiContext(
     val isVideo = selectedVideo != null || selectedPdf == null && selectedPicture == null && (videos.isNotEmpty() || entry.isReel() ||
         youtubeVideoId(entry.url) != null || isDirectVideoUrl(entry.url) || entry.expectsInstagramVideo())
     val video = (selectedVideo ?: videos.firstOrNull()).takeIf { isVideo }
-    val image = if (isVideo || selectedPdf != null) null else selectedPicture ?: pictures.firstOrNull()
+    val image = if (isVideo || selectedPdf != null) null else selectedPicture ?: profile.preferredPicture(preferredAttachmentId)
     val videoFile = video?.let { store.usableVideoFile(it) }
     val transcript = if (isVideo) entry.availableVideoTranscript(video?.text("id")) else null
     val prepared = video?.takeIf { transcript == null && useVideoAnalysis }?.let { store.preparedVideoSource(entry, it) }
@@ -245,6 +244,9 @@ internal fun resolveMaterialAiContext(
         retry = canRetry, attach = canAttach, subject = subject, canOrganize = true,
         offerVideoAnalysis = isVideo && videoFile != null && transcript == null && prepared == null)
     val asset = video ?: image ?: pdf
+    val coverage = pictures.takeIf { image != null && it.size > 1 }?.let { slides ->
+        slides.count { entry.researchScanText(it) != null } to slides.size
+    }
     return MaterialAiContext(asset?.text("id"), title,
         kind?.let { RecoveryAiContext(title, entry.url, recoveryAiPrefix(it + "\n\n" + snippet, AiSourceLimit)) },
         kind, photoFile, image?.text("sha256"), asset?.text("sha256").orEmpty(),
@@ -257,7 +259,7 @@ internal fun resolveMaterialAiContext(
             isVideo && videoFile == null -> "Исходное видео недоступно"
             else -> null
         }, photoFile ?: entry.localCover(store)?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile), videoFile,
-        savedPdfPage = savedPage?.number, video = isVideo, videoAvailable = videoFile != null || transcript != null || prepared != null,
+        slideCoverage = coverage, savedPdfPage = savedPage?.number, video = isVideo, videoAvailable = videoFile != null || transcript != null || prepared != null,
         videoAnalysisSource = prepared)
 }
 

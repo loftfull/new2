@@ -98,6 +98,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
     val records = mutableJobs.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + executionDispatcher)
     private val queue = Mutex()
+    private val enqueue = Mutex()
     private val executing = ConcurrentHashMap<String, Deferred<AiJobOutcome>>()
     private val startedAt = ConcurrentHashMap<String, Long>()
     private var loaded = false
@@ -124,7 +125,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
                             } finally { if (!changed) LiveAiJobs.remove(record.id) }
                         }
                     }
-                    if (restored) launchJob(record.id) { runLocalRetry(app, library, record, record.input.materialIds.toSet()) }
+                    if (restored) launchJob(record.id, record.input) { runLocalRetry(app, library, record, record.input.materialIds.toSet()) }
                 }
             }
     }
@@ -159,6 +160,17 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
     }
 
     suspend fun startWithId(input: AiJobInput, work: suspend (String) -> AiJobOutcome): AiJobExecution {
+        return enqueue.withLock {
+            val key = input.ocrOperation()
+            if (key != null) {
+                val current = records.value.firstOrNull { it.state.active && it.input.ocrOperation() == key }
+                if (current != null) executing[current.id]?.let { return@withLock AiJobExecution(current.id, it) }
+            }
+            enqueueJob(input, work)
+        }
+    }
+
+    private suspend fun enqueueJob(input: AiJobInput, work: suspend (String) -> AiJobOutcome): AiJobExecution {
         val id = UUID.randomUUID().toString()
         // Attach the runnable even if its screen disappears immediately after enqueueing.
         return withContext(NonCancellable + executionDispatcher) {
@@ -178,18 +190,28 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
                 LiveAiJobs.remove(id)
                 throw failure
             }
-            launchJob(id) { work(id) }
+            launchJob(id, input) { work(id) }
         }
     }
 
-    private fun launchJob(id: String, work: suspend () -> AiJobOutcome): AiJobExecution {
+    private fun launchJob(id: String, input: AiJobInput, work: suspend () -> AiJobOutcome): AiJobExecution {
         val completion = scope.async(start = CoroutineStart.LAZY) {
             try {
                 queue.withLock {
                     if (!transition(id, AiJobState.Running)) throw CancellationException("Задача отменена")
                     val output = work()
                     val terminal = if (output.partial) AiJobState.Partial else AiJobState.Done
-                    if (!transition(id, terminal, result = output.result, executionInfo = output.executionInfo)) {
+                    val scan = input.takeIf { !output.partial && it.kind == AiJobKind.Cloud &&
+                        it.task == AiCenterTask.Text && it.references.singleOrNull()?.text("kind") == "Изображение" }
+                    if (scan != null) withContext(Dispatchers.IO) {
+                        val source = output.result.sources.single()
+                        val asset = library.find(source.id)?.exactAiImage(source.attachmentId, source.sha256)
+                        val file = asset?.let(library::localFile)
+                        check(file != null && file.length() > 0 && hash(file) == source.sha256) {
+                            "Файл изображения изменился во время распознавания"
+                        }
+                    }
+                    if (!transition(id, terminal, result = output.result, executionInfo = output.executionInfo, scan = scan)) {
                         throw CancellationException("Задача отменена")
                     }
                     output
@@ -278,7 +300,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
     }
 
     private suspend fun transition(id: String, state: AiJobState, result: AiCenterResult? = null,
-        diagnostic: String = "", executionInfo: AiJobExecutionInfo? = null,
+        diagnostic: String = "", executionInfo: AiJobExecutionInfo? = null, scan: AiJobInput? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         synchronized(library) {
             loadOrRecover()
@@ -291,6 +313,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
             val db = library.writableDatabase
             val duration = if (state.active) null else startedAt[id]?.let { SystemClock.elapsedRealtime() - it }
             db.beginTransaction()
+            var changedMaterial: String? = null
             val rows = try {
                 val updated = db.update(JobTable, ContentValues().apply {
                     put("state", state.name)
@@ -298,6 +321,9 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
                     if (diagnostic.isNotBlank()) put("diagnostic", diagnostic)
                     put("updated_at", System.currentTimeMillis())
                 }, "id=? AND state IN ($marks)", arrayOf(id, *states))
+                if (updated == 1 && scan != null) {
+                    changedMaterial = library.commitCloudScan(id, scan, checkNotNull(result), executionInfo?.model.orEmpty())
+                }
                 if (updated == 1 && duration != null) {
                     db.insertOrThrow("ai_job_execution", null, ContentValues().apply {
                         put("job_id", id)
@@ -313,6 +339,7 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
             } finally {
                 db.endTransaction()
             }
+            changedMaterial?.let { library.refreshMaterials(listOf(it)) }
             if (rows == 1 && state == AiJobState.Running) startedAt[id] = SystemClock.elapsedRealtime()
             if (rows != 0) publish()
             rows == 1

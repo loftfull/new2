@@ -40,7 +40,7 @@ internal fun librarySearchHighlights(text: String, query: String): List<IntRange
 /** Index and ranking read the same OCR revision. Removed images and superseded drafts are excluded. */
 internal fun LibraryEntry.activeSearchScans(): List<String> {
     if ((json.optJSONObject("recoveryMediaOcr")?.length() ?: 0) == 0) return emptyList()
-    return visualAttachments.mapNotNull(::researchScanText)
+    return MaterialIntelligence(this).scans.map { it.text }
 }
 
 internal fun LibraryEntry.indexedReaderSearchText(): List<String> {

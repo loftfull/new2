@@ -29,7 +29,7 @@ internal data class AiModelRoute(
     }
 }
 
-private fun OpenRouterModel.fits(context: Long, image: Boolean) = supportsOutputLimit && (!image || supportsImages) && id.endsWith(":free") &&
+internal fun OpenRouterModel.fits(context: Long, image: Boolean) = supportsOutputLimit && (!image || supportsImages) && id.endsWith(":free") &&
     RecoveryAiConfig(RecoveryAiProvider.OpenRouter, id).error == null && (contextLength ?: 0) >= context
 
 internal fun planAiModelRoute(

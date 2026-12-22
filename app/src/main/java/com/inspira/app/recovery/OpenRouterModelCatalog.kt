@@ -66,6 +66,7 @@ private fun JSONObject.hasOption(key: String, value: String): Boolean {
 internal class OpenRouterCatalogCache(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("openrouter_public_catalog", Context.MODE_PRIVATE)
+    @Volatile private var lastParsed: Pair<String, OpenRouterCatalog>? = null
 
     fun automatic(): Boolean = prefs.getBoolean("automatic", false)
 
@@ -99,18 +100,26 @@ internal class OpenRouterCatalogCache(context: Context) {
             catalogRefreshLock.withLock {
                 val current = read()
                 if (!force && current?.isFresh(System.currentTimeMillis()) == true) current
-                else fetch().also(::save)
+                else {
+                    val settings = RecoveryAiSettings(app)
+                    settings.rules().verifyCloud(RecoveryAiProvider.OpenRouter)
+                    fetch().also {
+                        settings.rules().verifyCloud(RecoveryAiProvider.OpenRouter)
+                        save(it)
+                    }
+                }
             }
         }
 
     fun read(): OpenRouterCatalog? = runCatching {
         val raw = prefs.getString("catalog", null) ?: return null
+        lastParsed?.let { if (it.first == raw) return it.second }
         val snapshot = JSONObject(raw)
         val models = snapshot.getJSONArray("models").objects().map {
             OpenRouterModel(it.getString("id"), it.getString("name"), it.optInt("context").takeIf { size -> size > 0 },
                 it.optBoolean("supportsOutputLimit"), it.optBoolean("supportsImages"))
         }
-        OpenRouterCatalog(models, snapshot.getLong("updatedAt"))
+        OpenRouterCatalog(models, snapshot.getLong("updatedAt")).also { lastParsed = raw to it }
     }.getOrNull()
 
     fun save(catalog: OpenRouterCatalog) {
@@ -126,7 +135,7 @@ internal class OpenRouterCatalogCache(context: Context) {
 class OpenRouterCatalogWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val cache = OpenRouterCatalogCache(applicationContext)
-        if (!cache.automatic()) return Result.success()
+        if (!cache.automatic() || !RecoveryAiSettings(applicationContext).rules().allowsCloud) return Result.success()
         return try {
             cache.refresh(force = false) { RecoveryAiClient(applicationContext).openRouterFreeCatalog() }
             Result.success()

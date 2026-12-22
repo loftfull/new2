@@ -8,7 +8,13 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal fun CenterRequest.jobInput() = AiJobInput(task, AiJobKind.Cloud, sources.map(AiCenterSource::reference), parameter,
-    "${config.provider.label} · ${if (route.automatic) "бесплатный автовыбор" else config.model}")
+    "${config.provider.label} · ${if (route.automatic) "бесплатный автовыбор" else config.model}",
+    resumeData = if (task == AiCenterTask.Text && photo != null) route.ocrFingerprint() else "")
+
+internal fun AiModelRoute.ocrFingerprint(): String = aiCenterHash(org.json.JSONArray(listOf(
+    primary.provider.name, primary.model, primary.customUrl, reserve?.provider?.name, reserve?.model, reserve?.customUrl,
+    revision, policyRevision, selectedConnectionRevision, enforceZeroPrice, minimumContext, requiresImage,
+)).toString())
 
 internal fun AiModelRoute.jobExecutionInfo(answer: AiRoutedAnswer) =
     AiJobExecutionInfo(answer.requestedModel, primary.provider == RecoveryAiProvider.OpenRouter)
@@ -21,7 +27,7 @@ internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pen
             check(pending.sources.all { source ->
                 val entry = store.find(source.id) ?: return@all false
                 if (pending.photo != null) {
-                    val asset = referencedAiAsset(entry, source.attachmentId, source.sha256)
+                    val asset = entry.exactAiImage(source.attachmentId, source.sha256)
                     val file = asset?.let(store::localFile)
                     file == pending.photo.file && source.sha256.isNotBlank() && hash(file) == source.sha256
                 } else if (source.kind == AiVideoAnalysisTextKind) store.verifiedPreparedVideoExcerpt(entry, source.reference()) == source.excerpt
@@ -40,6 +46,12 @@ internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pen
         RecoveryAiOrchestrator(settings, RecoveryAiClient(app)).execute(pending.route, { target ->
             aiCenterTextPayload(target, pending.task, pending.sources, pending.parameter)
         }, verifyOwner = verifySources)
+    }
+    if (photo != null && pending.task == AiCenterTask.Text) {
+        val text = cloudTranscription(response.text)
+        return AiJobOutcome(AiCenterResult(pending.task, text.ifBlank { "Текст не найден" }, pending.sources,
+            "${pending.config.provider.label} · ${response.requestedModel}"),
+            partial = text.isBlank(), executionInfo = pending.route.jobExecutionInfo(response))
     }
     val audit = if (pending.task.usesResearchCitations) auditResearchClaims(response.text, pending.sources) else null
     val text = when (pending.task) {
@@ -66,7 +78,7 @@ internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, recor
         val entry = checkNotNull(store.find(id)) { "Материал удалён или недоступен" }
         if (reference.text("kind") == "Изображение") {
             check(input.references.size == 1) { "Для анализа выберите одно изображение" }
-            val asset = checkNotNull(referencedAiAsset(entry, reference.text("attachmentId"), reference.text("sha256"))) {
+            val asset = checkNotNull(entry.exactAiImage(reference.text("attachmentId"), reference.text("sha256"))) {
                 "Изображение изменилось. Откройте материал заново."
             }
             val file = checkNotNull(store.localFile(asset)) { "Изображение недоступно на устройстве" }

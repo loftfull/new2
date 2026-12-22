@@ -21,6 +21,79 @@ class AiModelRoutingTest {
     private val cache = OpenRouterCatalog(listOf(second, first), now)
     private val payload = aiConnectionProbe(config)
 
+    @Test fun automaticAliasCannotBePinnedAndRecognitionRoutesAreDistinct() {
+        val settings = RecoveryAiSettings(ApplicationProvider.getApplicationContext<Context>())
+        settings.save(config, "", false, pinned = true)
+        assertFalse(settings.modelPinned(config.provider))
+        val route = AiModelRoute(config, "first", primary = config.copy(model = first.id))
+        assertNotEquals(route.ocrFingerprint(), route.copy(primary = config.copy(model = second.id)).ocrFingerprint())
+        assertNotEquals(route.ocrFingerprint(), route.copy(revision = "second").ocrFingerprint())
+        assertNotEquals(route.ocrFingerprint(), route.copy(enforceZeroPrice = true).ocrFingerprint())
+    }
+
+    @Test fun materialBudgetIsCheckedBeforeConsentAgainstTheActualRecipient() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val paid = RecoveryAiConfig(RecoveryAiProvider.OpenAi, "gpt-6.2-sol")
+        settings.save(paid, "", false)
+        val request = aiConnectionProbe(paid)
+        val message = settings.routeBlocker(paid, false, true, requireZeroPrice = true)
+        assertTrue(message.orEmpty().contains("нулевую цену"))
+        assertEquals(message, assertThrows(RecoveryAiServiceException::class.java) {
+            settings.prepareRoute(paid, request, allowAcrossConnections = true, requireZeroPrice = true)
+        }.message)
+        assertThrows(RecoveryAiServiceException::class.java) {
+            settings.verifyRoute(AiModelRoute(paid, settings.connectionRevision(), enforceZeroPrice = true))
+        }
+        val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "m1", "https://example.org/v1/chat/completions")
+        settings.save(custom, "", false)
+        assertNull(settings.routeBlocker(custom, false, true))
+        assertNotNull(settings.routeBlocker(custom, false, true, requireZeroPrice = true))
+        settings.save(config, "", false)
+        assertThrows(RecoveryAiServiceException::class.java) {
+            settings.prepareRoute(config, payload, requireZeroPrice = true)
+        }
+        OpenRouterCatalogCache(app).save(cache.copy(updatedAt = System.currentTimeMillis()))
+        val route = settings.prepareRoute(config, payload, requireZeroPrice = true)
+        assertTrue(route.enforceZeroPrice)
+        assertEquals(first.id, route.primary.model)
+    }
+
+    @Test fun explicitFreeModelRequiresCurrentCompatibleListingAndCannotSilentlySwitch() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val model = config.copy(model = second.id)
+        val catalog = OpenRouterCatalogCache(app)
+        for (pinned in listOf(false, true)) {
+            settings.save(model, "", false, pinned = pinned)
+            catalog.save(cache.copy(updatedAt = System.currentTimeMillis() - 86_400_000))
+            assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(model, payload) }
+            catalog.save(cache.copy(updatedAt = System.currentTimeMillis()))
+            val route = settings.prepareRoute(model, payload)
+            assertEquals(second.id, route.primary.model)
+            assertNull(route.reserve)
+            catalog.save(cache.copy(models = listOf(first, second.copy(supportsOutputLimit = false)), updatedAt = System.currentTimeMillis()))
+            assertThrows(RecoveryAiServiceException::class.java) { settings.verifyRoute(route) }
+            assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(model, payload) }
+        }
+    }
+
+    @Test fun modelRemovedFromCurrentAccountRevokesPendingConsent() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val custom = RecoveryAiConfig(RecoveryAiProvider.Custom, "m1", "https://example.org/v1/chat/completions")
+        settings.save(custom, "", false)
+        val models = ProviderModelCatalog(app)
+        models.refresh(custom.provider, true) { _, _, _ -> listOf(ProviderModel("m1", "Listed")) }
+        val route = settings.prepareRoute(custom, aiConnectionProbe(custom))
+        assertNull(settings.lastCheck(custom.provider))
+        models.refresh(custom.provider, true) { _, _, _ -> listOf(ProviderModel("m2", "Replacement")) }
+        assertNotNull(settings.routeBlocker(custom, false, false))
+        assertThrows(RecoveryAiServiceException::class.java) { settings.verifyRoute(route) }
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(custom, aiConnectionProbe(custom)) }
+        assertNull(settings.lastCheck(custom.provider))
+    }
+
     @Test fun optionalCrossConnectionRouteFreezesReceiverAndRevokesWhenItsConnectionChanges() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val settings = RecoveryAiSettings(app)
@@ -35,6 +108,8 @@ class AiModelRoutingTest {
         assertNull(settings.routeBlocker(active, image = false, allowAcrossConnections = true))
         assertTrue(settings.routeBlocker(active, image = true, allowAcrossConnections = true).orEmpty().contains("нет подходящей"))
         OpenRouterCatalogCache(app).save(snapshot.copy(models = listOf(first.copy(supportsImages = true), second)))
+        assertNotNull(settings.routeBlocker(active, image = true, allowAcrossConnections = true))
+        OpenRouterCatalogCache(app).save(snapshot.copy(models = listOf(first, second.copy(supportsImages = true))))
         assertNull(settings.routeBlocker(active, image = true, allowAcrossConnections = true))
         val request = aiConnectionProbe(active)
         val route = settings.prepareRoute(active, request, allowAcrossConnections = true)
@@ -283,7 +358,7 @@ class AiModelRoutingTest {
     }
 
     @Test fun `catalog entries do not imply checked modalities price or account generation`() {
-        val rows = JSONObject("""{"data":[{"id":"first","name":"Model name"},{"id":"first"},{"id":"wrong id"},{"id":"second","pricing":{"prompt":"0"}}]}""")
+        val rows = JSONObject("""{"data":[{"id":null},{"id":42},{"id":"first","name":"Model name"},{"id":"first"},{"id":"wrong id"},{"id":"second","pricing":{"prompt":"0"}}]}""")
         val models = parseAccountModels(rows)
         assertEquals(listOf("first", "second"), models.map(ProviderModel::id))
         assertEquals("Model name", models.first().name)

@@ -99,6 +99,23 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                 }
                 detail.result?.takeIf { it.text.isNotBlank() }?.let { output ->
                     item { AiResultDocument(output.text, Modifier.testTag("ai-job-result")) { openAiResultLink(context, it) } }
+                    val currentEntry = output.sources.singleOrNull()?.let { source -> profileEntries.find { it.id == source.id } }
+                    if (detail.recoverableScan(currentEntry) != null) item {
+                        TextButton(enabled = !savingNote, onClick = {
+                            savingNote = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    val material = store.confirmJournalScan(detail)
+                                    onOpen(material)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    error = "Не удалось привязать текст. Проверьте исходное изображение и текущую версию."
+                                } finally { savingNote = false }
+                            }
+                        }) { Text("Использовать как распознанный текст") }
+                    }
                     if (output.sources.isNotEmpty()) item {
                         AiResultCitations(output, output.text, entries, onOpen, onCitation, onOpenPage)
                     }

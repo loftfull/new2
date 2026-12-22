@@ -32,15 +32,17 @@ internal data class ProviderModelSnapshot(val models: List<ProviderModel>, val u
     fun isFresh(now: Long) = updatedAt in 1..now && now - updatedAt < 24 * 60 * 60 * 1000L
 }
 
+internal const val AccountModelLimit = 1000
+
 internal fun parseAccountModels(response: JSONObject): List<ProviderModel> {
     val rows = response.optJSONArray("data") ?: throw RecoveryAiServiceException("Сервис не вернул список моделей.")
     return rows.objects().mapNotNull { item ->
-        val id = item.optString("id")
+        val id = item.opt("id") as? String ?: return@mapNotNull null
         if (!validRecoveryAiModelId(id)) return@mapNotNull null
-        val displayName = item.optString("name").trim().take(120).ifBlank { id }
+        val displayName = (item.opt("name") as? String).orEmpty().trim().take(120).ifBlank { id }
         // Catalog membership does not establish generation access, modalities or price.
         ProviderModel(id, displayName)
-    }.distinctBy(ProviderModel::id).sortedBy(ProviderModel::id).take(1000)
+    }.distinctBy(ProviderModel::id).sortedBy(ProviderModel::id).take(AccountModelLimit)
 }
 
 private val modelCatalogLock = Mutex()
@@ -49,6 +51,8 @@ internal class ProviderModelCatalog(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("recovery_ai_provider_catalog", Context.MODE_PRIVATE)
     private val settings = RecoveryAiSettings(app)
+    private data class Parsed(val raw: String, val revision: String, val snapshot: ProviderModelSnapshot)
+    @Volatile private var lastParsed: Parsed? = null
 
     fun automatic() = prefs.getBoolean("automatic", false)
 
@@ -71,13 +75,14 @@ internal class ProviderModelCatalog(context: Context) {
     fun read(provider: RecoveryAiProvider): ProviderModelSnapshot? {
         val revision = settings.catalogRevision(provider)
         val raw = prefs.getString(provider.name, null) ?: return null
+        lastParsed?.let { if (it.raw == raw && it.revision == revision) return it.snapshot }
         return runCatching {
             val snapshot = JSONObject(raw)
             if (snapshot.getString("revision") != revision) return null
             val items = snapshot.getJSONArray("models").objects().map {
                 ProviderModel(it.getString("id"), it.getString("name"))
             }
-            ProviderModelSnapshot(items, snapshot.getLong("updatedAt"))
+            ProviderModelSnapshot(items, snapshot.getLong("updatedAt")).also { lastParsed = Parsed(raw, revision, it) }
         }.getOrNull()
     }
 

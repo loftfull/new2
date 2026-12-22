@@ -1015,7 +1015,7 @@ internal class LibraryStore(
 
     @Synchronized fun saveMediaOcr(id: String, asset: JSONObject, text: String, region: ImageEdit = ImageEdit(),
         model: String = "tessdata_best", engine: String = "Tesseract 5.5.1", editedText: String? = null,
-        grid: List<List<String>>? = null,
+        grid: List<List<String>>? = null, cloudJobId: String? = null,
     ): Boolean {
         val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
         val active = activeOcrAsset(entry,asset)
@@ -1029,6 +1029,10 @@ internal class LibraryStore(
             val result = JSONObject().put("text", text).put("sha256", asset.text("sha256"))
                 .put("language", "rus+eng").put("engine", engine).put("at", System.currentTimeMillis())
                 .put("model", model).put("scanId", UUID.randomUUID().toString())
+            if (cloudJobId != null) {
+                result.put("cloudJobId", cloudJobId)
+                result.remove("language")
+            }
             if (region.changed) result.put("region", region.editMetadata())
             grid?.let { table -> result.put("grid", JSONArray(table.map(::JSONArray))) }
             if (editedText != null) {

@@ -95,6 +95,7 @@ internal class AiAnswerDraft {
     var savedAnswer by mutableStateOf<String?>(null)
     var savedAiText by mutableStateOf<AiNoteText?>(null)
     var jobId by mutableStateOf<String?>(null)
+    var scanRevision by mutableStateOf<String?>(null)
 
     val hasUnsavedEdits: Boolean
         get() = result != null && answer != recoveryAiPrefix(result?.text.orEmpty(), AiCenterAnswerLimit) && answer != savedAnswer
@@ -471,7 +472,8 @@ private fun AiCenterWorkspace(
     val projectEntries by store.entries.collectAsState()
     var importedImageIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val visibleEntries = remember(entries, projectEntries, importedImageIds) {
-        (entries + projectEntries.filter { it.id in importedImageIds }).distinctBy(LibraryEntry::id)
+        val current = projectEntries.associateBy(LibraryEntry::id)
+        (entries.map { current[it.id] ?: it } + importedImageIds.mapNotNull(current::get)).distinctBy(LibraryEntry::id)
     }
     val byId = remember(visibleEntries) { visibleEntries.associateBy(LibraryEntry::id) }
     val available = remember(visibleEntries, mode) { visibleEntries.filter { entry ->
@@ -537,7 +539,11 @@ private fun AiCenterWorkspace(
         }
     }
     var carouselProgress by remember { mutableStateOf<CarouselOcrProgress?>(null) }
-    val photo = photos.find { it.asset.text("id") == photoId } ?: photos.firstOrNull()
+    val photo = remember(photos, photoId) {
+        photos.find { it.asset.text("id") == photoId }
+            ?: photos.firstOrNull { photoId == null && it.entry.researchScanText(it.asset) != null }
+            ?: photos.firstOrNull()
+    }
     val savedPhotoOcr = remember(photo) { photo?.let { it.entry.researchScanText(it.asset) } != null }
     val videos = remember(only) { only?.content.orEmpty().filter { it.text("mimeType").startsWith("video/") } }
     val video = videos.find { it.text("id") == videoId } ?: videos.firstOrNull()
@@ -634,6 +640,24 @@ private fun AiCenterWorkspace(
         workspace.rememberAnswer(answerKey, draft)
         editResult = false
         if (researchMode) studioTab = KnowledgeStudioTab.Results
+    }
+    val activeScan = remember(mode, photo, task) {
+        photo?.takeIf { mode == AiCenterMode.Recognition && task == AiCenterTask.Text }?.let {
+            it.entry.activeMediaOcr(it.asset)?.takeIf { scan -> scan.mediaOcrText().isNotBlank() }
+        }
+    }
+    LaunchedEffect(answerKey, activeScan, busy, editedAnswer) {
+        if (!busy && !editedAnswer && activeScan != null && photo != null &&
+            draft.scanRevision != activeScan.ocrRevision() &&
+            draft.result?.sources?.any { it.kind == AiCarouselSourceKind } != true) {
+            val source = aiCenterSource(photo.entry, "Изображение", "", photo.asset)
+            val restored = withContext(Dispatchers.Default) { activeScan.restoredRecognition(source) }
+            if (draft.result?.text != restored.text) {
+                // The stored job may contain uncorrected text or lack the structured fields displayed here.
+                showResult(restored)
+            }
+            draft.scanRevision = activeScan.ocrRevision()
+        }
     }
     LaunchedEffect(answerKey, storedVideo, busy) {
         if (mode == AiCenterMode.Video && !busy && draft.result == null && storedVideo != null) {
@@ -839,7 +863,14 @@ private fun AiCenterWorkspace(
                         } finally { carouselProgress = null }
                     }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-carousel-ocr"),
-            ) { Text("Распознать изображения карусели · ${carouselSlides.size}") }
+            ) {
+                val ready = carouselSlides.count { only.researchScanText(it.asset) != null }
+                Text(when (ready) {
+                    0 -> "Распознать изображения карусели · ${carouselSlides.size}"
+                    carouselSlides.size -> "Собрать текст слайдов · $ready"
+                    else -> "Продолжить распознавание · $ready из ${carouselSlides.size}"
+                })
+            }
 
         }
         if (mode == AiCenterMode.Video && only != null) {
@@ -1103,7 +1134,7 @@ private fun AiCenterWorkspace(
                     val jobId = draft.jobId
                     val originalText = recoveryAiPrefix(output.text, AiCenterAnswerLimit)
                     perform("Сохранение заметки") {
-                        if (saved == null && text == originalText && journalJob != null) {
+                        if (saved == null && text == originalText && journalJob != null && journalJob.result?.text == text) {
                             onOpenSaved(store.aiJobs.saveResultNote(journalJob.id))
                         } else {
                             val (savedId, savedAiText) = withContext(Dispatchers.IO) {

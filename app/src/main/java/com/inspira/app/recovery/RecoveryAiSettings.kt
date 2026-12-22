@@ -49,11 +49,14 @@ internal enum class AiConnectionCheckStatus(val label: String) {
 
 internal data class AiConnectionCheck(val status: AiConnectionCheckStatus, val checkedAt: Long)
 
+internal val RecoveryAiConfig.canPinModel get() = provider != RecoveryAiProvider.OpenRouter || model != provider.model
+
 private val aiConnectionLock = Any()
 
 /** Metadata and encrypted credentials stay in an app-private preference outside library exports. */
 internal class RecoveryAiSettings(context: Context) {
     private val catalog = OpenRouterCatalogCache(context)
+    private val accounts by lazy { ProviderModelCatalog(context.applicationContext) }
     private val prefs = context.applicationContext.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE)
 
     fun config(): RecoveryAiConfig {
@@ -88,7 +91,8 @@ internal class RecoveryAiSettings(context: Context) {
         chooseAcrossConnections = prefs.getBoolean("choose_across_connections", false),
     )
 
-    fun modelPinned(provider: RecoveryAiProvider): Boolean = prefs.getBoolean("pinned_${provider.name}", false)
+    fun modelPinned(provider: RecoveryAiProvider): Boolean =
+        prefs.getBoolean("pinned_${provider.name}", false) && config(provider).canPinModel
     fun catalogRevision(provider: RecoveryAiProvider): String = prefs.getString("catalog_revision_${provider.name}", "").orEmpty()
 
     private fun recentOpenRouterLatency(catalog: OpenRouterCatalog?, now: Long): Map<String, Long> =
@@ -106,25 +110,38 @@ internal class RecoveryAiSettings(context: Context) {
             .putLong("latency_at_$usedModel", System.currentTimeMillis()).apply()
     }
 
-    fun routeBlocker(config: RecoveryAiConfig, image: Boolean, allowAcrossConnections: Boolean): String? {
-        val policy = rules()
+    private fun verifyAccountModel(target: RecoveryAiConfig) {
+        if (target.provider == RecoveryAiProvider.OpenRouter) return
+        val snapshot = accounts.read(target.provider) ?: return
+        if (snapshot.isFresh(System.currentTimeMillis()) && snapshot.models.size < AccountModelLimit &&
+            snapshot.models.none { it.id == target.model }) {
+            throw RecoveryAiServiceException("В каталоге подключения нет модели ${target.model}. Обновите каталог или выберите другую модель.")
+        }
+    }
+
+    private fun useAutomaticSelection(policy: AiExecutionRules, across: Boolean, image: Boolean): Boolean =
+        across || image || autoOpenRouter() || policy.mode != AiExecutionMode.Automatic || policy.zeroCost
+
+    fun routeBlocker(config: RecoveryAiConfig, image: Boolean, allowAcrossConnections: Boolean,
+        requireZeroPrice: Boolean = false): String? {
+        val policy = rules().forRequest(requireZeroPrice)
         val across = allowAcrossConnections && policy.chooseAcrossConnections && !modelPinned(config.provider)
         val target = if (across) config(RecoveryAiProvider.OpenRouter) else config
         return try {
             policy.verifyCloud(target.provider)
             if (target.error != null) return target.error
+            verifyAccountModel(target)
             if (target.provider != RecoveryAiProvider.Custom && !hasCredential(target)) {
                 return "Добавьте ключ ${target.provider.label} в настройках AI."
             }
             if (image && !target.supportsChatVision) return "Выберите подключение с поддержкой изображений."
-            if (target.provider == RecoveryAiProvider.OpenRouter && (image || policy.requiresFree || across ||
-                    !modelPinned(target.provider) && (autoOpenRouter() || policy.mode != AiExecutionMode.Automatic))) {
+            val auto = useAutomaticSelection(policy, across, image)
+            if (target.provider == RecoveryAiProvider.OpenRouter && (auto || target.model != target.provider.model)) {
                 val snapshot = catalog.read()
                 if (snapshot?.isFresh(System.currentTimeMillis()) != true) return "Обновите каталог бесплатных моделей в настройках AI."
-                val pinned = modelPinned(target.provider)
+                val pinned = modelPinned(target.provider) || !auto
                 val compatible = snapshot.models.any { model ->
-                    model.supportsOutputLimit && (!image || model.supportsImages) && model.id.endsWith(":free") &&
-                        (model.contextLength ?: 0) > 0 && (!pinned || target.model == model.id)
+                    model.fits(if (image) AiCenterVisionContext else 1L, image) && (!pinned || target.model == model.id)
                 }
                 if (!compatible) return "В каталоге нет подходящей бесплатной модели. Проверьте настройки AI."
             }
@@ -135,14 +152,17 @@ internal class RecoveryAiSettings(context: Context) {
     }
 
     fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?, imageContext: Long? = null,
-        allowAcrossConnections: Boolean = false, qualityScores: Map<String, Int> = emptyMap()): AiModelRoute {
+        allowAcrossConnections: Boolean = false, qualityScores: Map<String, Int> = emptyMap(),
+        requireZeroPrice: Boolean = false): AiModelRoute {
         val revision = connectionRevision()
         verifyConnection(config, revision)
         val policy = routePolicyRevision()
-        val rules = rules()
+        val rules = rules().forRequest(requireZeroPrice)
         val pinned = modelPinned(config.provider)
+        val across = allowAcrossConnections && rules.chooseAcrossConnections && !pinned
         val openRouter = config(RecoveryAiProvider.OpenRouter)
-        if (allowAcrossConnections && rules.chooseAcrossConnections && !pinned && config.provider != RecoveryAiProvider.OpenRouter) {
+        if (across && config.provider != RecoveryAiProvider.OpenRouter) {
+            rules.verifyCloud(openRouter.provider)
             if (!hasCredential(openRouter) || openRouter.error != null) {
                 throw RecoveryAiServiceException("Для автовыбора между подключениями сохраните ключ OpenRouter Free или измените правила AI.")
             }
@@ -159,12 +179,11 @@ internal class RecoveryAiSettings(context: Context) {
             return route.copy(base = config, selectedConnection = openRouter,
                 selectedConnectionRevision = catalogRevision(openRouter.provider)).also(::verifyRoute)
         }
-        val auto = config.provider == RecoveryAiProvider.OpenRouter && (imageContext != null || textPayload != null &&
-            (autoOpenRouter() || rules.mode != AiExecutionMode.Automatic || rules.zeroCost) &&
-            (!pinned || config.model != RecoveryAiProvider.OpenRouter.model))
-        val snapshot = if (auto) catalog.read() else null
+        val auto = useAutomaticSelection(rules, across, imageContext != null)
+        val useCatalog = config.provider == RecoveryAiProvider.OpenRouter && (auto || config.model != config.provider.model)
+        val snapshot = if (useCatalog) catalog.read() else null
         val now = System.currentTimeMillis()
-        return planAiModelRoute(config, revision, auto, snapshot, now, textPayload, policy, rules, pinned,
+        return planAiModelRoute(config, revision, useCatalog, snapshot, now, textPayload, policy, rules, pinned || !auto,
             observedLatency = if (rules.mode == AiExecutionMode.Fast) recentOpenRouterLatency(snapshot, now) else emptyMap(),
             imageContext = imageContext, benchmarkQuality = qualityScores,
         ).also(::verifyRoute)
@@ -186,7 +205,10 @@ internal class RecoveryAiSettings(context: Context) {
                 (route.reserve != null && (route.reserve.provider != selected.provider || route.reserve.endpoint != selected.endpoint)))) {
             throw RecoveryAiServiceException("Подключение для автовыбора изменилось. Подтвердите запрос заново.")
         }
-        rules().verifyCloud(route.primary.provider)
+        val policy = rules().forRequest(route.enforceZeroPrice)
+        policy.verifyCloud(route.primary.provider)
+        route.reserve?.let { policy.verifyCloud(it.provider) }
+        verifyAccountModel(route.primary)
         if (route.policyRevision != null && route.policyRevision != routePolicyRevision()) {
             throw RecoveryAiServiceException("Автовыбор модели изменился. Подтвердите запрос заново.")
         }
@@ -247,7 +269,8 @@ internal class RecoveryAiSettings(context: Context) {
                 .putBoolean("zero_cost", it.zeroCost).putBoolean("approved_reserve", it.reserveAllowed)
                 .putBoolean("choose_across_connections", it.chooseAcrossConnections)
         }
-        pinned?.let { editor.putBoolean("pinned_${provider.name}", it) }
+        if (!config.canPinModel) editor.putBoolean("pinned_${provider.name}", false)
+        else pinned?.let { editor.putBoolean("pinned_${provider.name}", it) }
         val active = this.config()
         if (rulesChanged ||
             makeActive && config != active ||

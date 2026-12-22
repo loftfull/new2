@@ -78,7 +78,7 @@ internal fun LibraryEntry.importAiExcerpt(includeMediaText: Boolean = false): St
     val publicDescription = document?.text("description").orEmpty()
         .ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }
     val mediaText = if (includeMediaText) {
-        activeSourceOcr().take(2).map { it.take(230) } +
+        MaterialIntelligence(this).importExcerpts().map { it.take(230) } +
             (boundTopicSpeech() + listOfNotNull(availableVideoTranscript(null)?.evidenceExcerpt())).take(2).map { it.take(230) }
     } else emptyList()
     return (listOf(title.take(140), publicDescription.take(800), document?.text("readableText").orEmpty().take(500)) + mediaText)
@@ -143,15 +143,6 @@ internal fun LibraryStore.acceptBackgroundAi(
         if (confirmed.isNotEmpty()) record.put("tags", JSONArray(cleanTags(entry.manualTags + confirmed)))
         record.remove("recoveryImportAiSuggestion")
     }
-}
-
-/** Use recognition of active original media. User revisions may contain private edits. */
-private fun LibraryEntry.activeSourceOcr(): List<String> {
-    val scans = json.optJSONObject("recoveryMediaOcr") ?: return emptyList()
-    return content.asSequence().mapNotNull { asset ->
-        scans.optJSONObject(asset.text("id"))?.takeIf { it.text("sha256") == asset.text("sha256") }
-            ?.text("text")?.takeIf(String::isNotBlank)
-    }.take(2).toList()
 }
 
 internal fun scheduleBackgroundImportAi(context: Context, projectId: String, entry: LibraryEntry) {

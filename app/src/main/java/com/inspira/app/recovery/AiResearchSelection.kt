@@ -160,11 +160,9 @@ private fun LibraryEntry.researchEvidence(): Sequence<ResearchText> = sequence {
     } else {
         yield(ResearchText(if (authoredNote) "Заметка" else "Фрагмент текста", aiCenterMaterialText(this@researchEvidence)))
     }
-    for (page in researchPdfPages()) yield(ResearchText(AiPdfPageKind, page.text, page.asset, documentPage = page.number))
-    for (asset in visualAttachments) {
-        val scan = researchScanText(asset) ?: continue
-        yield(ResearchText(AiResearchScanKind, scan, asset))
-    }
+    val profile = MaterialIntelligence(this@researchEvidence)
+    for (page in profile.pages) yield(ResearchText(AiPdfPageKind, page.text, page.asset, documentPage = page.number))
+    for (scan in profile.scans) yield(ResearchText(AiResearchScanKind, scan.text, scan.asset))
 }
 
 internal fun LibraryEntry.hasResearchEvidence(): Boolean = researchEvidence().any { it.body.isNotBlank() }

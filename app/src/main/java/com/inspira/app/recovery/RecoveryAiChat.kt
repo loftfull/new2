@@ -135,11 +135,12 @@ internal class RecoveryAiChatSession(
     val acrossConnectionsEnabled: Boolean
         get() = executionRules.chooseAcrossConnections && executionRules.allowsCloud && !settings.modelPinned(config.provider)
 
-    fun routeBlocker(image: Boolean): String? = settings.routeBlocker(config, image, allowAcrossConnections = true)
+    fun routeBlocker(image: Boolean, requireZeroPrice: Boolean = false): String? =
+        settings.routeBlocker(config, image, allowAcrossConnections = true, requireZeroPrice = requireZeroPrice)
 
     fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?,
         retainAttachment: Boolean = false, references: List<AiCenterSource> = emptyList(), indexedSources: Boolean = false,
-        action: MaterialAiAction? = null, includeHistory: Boolean = true): RecoveryChatRequest {
+        action: MaterialAiAction? = null, includeHistory: Boolean = true, requireZeroPrice: Boolean = false): RecoveryChatRequest {
         val history = if (includeHistory) aiChatHistory(turns) else emptyList()
         val text = if (attached is RecoveryChatAttachment.Photo) null else {
             aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context,
@@ -152,7 +153,8 @@ internal class RecoveryAiChatSession(
             conversationBytes + AiReplyTokenLimit + 8_192
         } else null
         val ratings = aiChatQualityScores(this.history, attached is RecoveryChatAttachment.Photo, action)
-        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext, allowAcrossConnections = true, qualityScores = ratings),
+        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext, allowAcrossConnections = true,
+            qualityScores = ratings, requireZeroPrice = requireZeroPrice),
             question, attached, history, retainAttachment, references, indexedSources, action, includeHistory)
     }
 

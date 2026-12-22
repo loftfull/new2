@@ -18,6 +18,11 @@ internal data class AiExecutionRules(
     val requiresFree get() = zeroCost || mode == AiExecutionMode.Free
     val allowsCloud get() = cloudAllowed && mode != AiExecutionMode.Private
 
+    // Material chat has no monetary allowance. The effective policy follows the actual
+    // recipient (including an approved alternate connection), not the active provider.
+    fun forRequest(requireZeroPrice: Boolean): AiExecutionRules =
+        if (requireZeroPrice && !requiresFree) copy(zeroCost = true) else this
+
     fun verifyCloud(provider: RecoveryAiProvider) {
         if (!allowsCloud) throw RecoveryAiServiceException(
             "Облачная обработка выключена. Для OCR и видео доступны локальные инструменты.",

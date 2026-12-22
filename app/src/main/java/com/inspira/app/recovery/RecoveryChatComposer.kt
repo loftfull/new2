@@ -101,7 +101,7 @@ internal fun RecoveryAiChat(
     val config = session.config
     val needsSetup = config.error != null || (!session.acrossConnectionsEnabled && config.provider != RecoveryAiProvider.Custom && !session.hasCredential)
     val busy = session.pending != null
-    val routeBlocker = session.routeBlocker(session.attachment is RecoveryChatAttachment.Photo)
+    val routeBlocker = session.routeBlocker(session.attachment is RecoveryChatAttachment.Photo, requireZeroPrice = materialContext)
     val draft = session.draft
     val turns = session.turns
     val entriesWithText = remember(entries) { entries.filter { it.hasResearchEvidence() } }
@@ -156,6 +156,7 @@ internal fun RecoveryAiChat(
         focus.clearFocus()
         keyboard?.hide()
         if (needsSetup) { settings = true; return }
+        if (routeBlocker != null) return
         val attached = session.attachment
         if (attached is RecoveryChatAttachment.Photo && !config.supportsChatVision && !session.acrossConnectionsEnabled) {
             feedback = "Выберите подключение с поддержкой изображений."
@@ -168,7 +169,7 @@ internal fun RecoveryAiChat(
         val prepare: (RecoveryChatAttachment?, List<AiCenterSource>, Boolean) -> Unit = { source, refs, researched ->
             try {
                 consent = session.prepareRequest(config, question, source, retainAttachment = materialContext,
-                    references = refs, indexedSources = researched, action = chosenAction)
+                    references = refs, indexedSources = researched, action = chosenAction, requireZeroPrice = materialContext)
             } catch (problem: RecoveryAiServiceException) {
                 feedback = problem.message
             }
@@ -478,7 +479,8 @@ internal fun RecoveryAiChat(
             text = { Text("В выбранной области нет подходящих фрагментов. Можно изменить вопрос, добавить материал или задать общий вопрос без данных медиатеки.") },
             confirmButton = { TextButton(onClick = {
                 missingSources = null
-                try { consent = session.prepareRequest(config, question, null, action = action, includeHistory = false) }
+                try { consent = session.prepareRequest(config, question, null, action = action, includeHistory = false,
+                    requireZeroPrice = materialContext) }
                 catch (problem: RecoveryAiServiceException) { feedback = problem.message }
             }) { Text("Задать общий вопрос") } },
             dismissButton = { TextButton(onClick = { missingSources = null }) { Text("Вернуться к вопросу") } })
@@ -522,10 +524,6 @@ internal fun RecoveryAiChat(
                         }
                         null -> Unit
                     }
-                    if (materialContext && request.route.primary.provider != RecoveryAiProvider.OpenRouter) {
-                        Text("Для отправки из материала выберите OpenRouter Free. Денежный бюджет для этого сценария пока недоступен.",
-                            color = HubPalette.Muted, style = HubType.Metadata)
-                    }
                     if (!request.route.automatic) Text(request.route.primary.provider.tariffFor(request.route.primary.model),
                         style = HubType.Metadata, color = HubPalette.Muted)
                 }
@@ -536,8 +534,7 @@ internal fun RecoveryAiChat(
                     if (request.indexedSources) requireNotNull(resultStore).verifyChatResearchSources(request.references)
                 })
                 else feedback = "Настройки модели изменились. Подтвердите отправку заново."
-            }, enabled = !materialContext || request.route.primary.provider == RecoveryAiProvider.OpenRouter,
-                modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
+            }, modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
             dismissButton = { TextButton(onClick = { consent = null }) { Text("Отмена") } })
     }
 }

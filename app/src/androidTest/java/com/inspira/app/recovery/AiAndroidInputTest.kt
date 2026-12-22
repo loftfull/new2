@@ -21,6 +21,46 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class AiAndroidInputTest {
+    @Test fun correctedTicketSurvivesReopenAndNoteCreation() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val profile = UUID.randomUUID().toString()
+        val original = "ПОЕЗД ВАГОН МЕСТО\n107 05 033\nКупе"
+        val photo = File.createTempFile("rail", ".png", app.cacheDir)
+        val pixels = Bitmap.createBitmap(96, 48, Bitmap.Config.ARGB_8888)
+        photo.outputStream().use { check(pixels.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        pixels.recycle()
+        val source = withTestProfile(app, profile) { store ->
+            val file = installVerifiedMediaDownload(photo, store.mediaRoot)
+            val asset = JSONObject().put("id", "ticket").put("mimeType", "image/png")
+                .put("role", "CONTENT").put("sha256", file.name)
+            val id = store.saveSharedContent("", JSONArray().put(asset))
+            val source = aiCenterSource(store.find(id)!!, "Изображение", "", asset)
+            kotlinx.coroutines.runBlocking {
+                val jobs = AiJobStore(store, kotlinx.coroutines.Dispatchers.Default)
+                jobs.execute(AiJobInput(AiCenterTask.Text, AiJobKind.Cloud, listOf(source.reference()))) {
+                    AiJobOutcome(AiCenterResult(AiCenterTask.Text, original, listOf(source), "fixture"),
+                        executionInfo = AiJobExecutionInfo("fixture", true))
+                }
+            }
+            store.editMediaOcr(id, asset, original.replace("107", "101"))
+            source
+        }
+        withTestProfile(app, profile) { store ->
+            val entry = store.find(source.id)!!
+            assertEquals(setOf(source.id), store.search("Купе"))
+            val context = resolveMaterialAiContext(entry, store, null)
+            assertTrue(context.source?.text?.contains("101") == true)
+            val scan = entry.activeMediaOcr(entry.visualAttachments.single())!!
+            assertEquals(original, scan.text("text"))
+            val restored = scan.restoredRecognition(source)
+            val id = store.saveAiCenterResult(restored, restored.text)
+            val note = store.find(id)!!
+            assertTrue(note.readerBody.contains("101"))
+            assertFalse(note.readerBody.contains("107"))
+            assertEquals(source.id, note.json.getJSONArray(AiCenterRefsKey).getJSONObject(0).getString("materialId"))
+        }
+    }
+
     @Test fun androidVoiceIntentAndReplyContract() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val contract = AiVoiceInput()

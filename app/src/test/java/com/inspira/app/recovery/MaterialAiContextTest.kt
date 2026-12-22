@@ -223,7 +223,7 @@ class MaterialAiContextTest {
                         origin = entry, onOpenSaved = {}, initialMode = AiCenterMode.Recognition)
                 }
             }
-            compose.onNodeWithText("Открыть распознанный текст").performScrollTo().performClick()
+            // On reopen the active revision is shown without clicking or launching a new job.
             compose.waitUntil(7_000) {
                 compose.onAllNodesWithText("Железнодорожный билет").fetchSemanticsNodes().isNotEmpty()
             }
@@ -236,7 +236,13 @@ class MaterialAiContextTest {
     @Test fun materialReaderOpensChatWithItsOwnTextAndExplicitConsent() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val settings = RecoveryAiSettings(app)
-        settings.save(RecoveryAiConfig(RecoveryAiProvider.Custom, "test-model", "https://example.org/v1/chat/completions"), "", false)
+        val config = RecoveryAiConfig(RecoveryAiProvider.OpenRouter)
+        settings.save(config, "", false)
+        // Consent preview only. No credential access or network request is needed.
+        check(app.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE).edit()
+            .putString("binding_OpenRouter", config.credentialBinding()).putString("secret_OpenRouter", "preview-only").commit())
+        OpenRouterCatalogCache(app).save(OpenRouterCatalog(
+            listOf(OpenRouterModel("example/text:free", "Text", 32768, true)), System.currentTimeMillis()))
         LibraryStore(app).use { store ->
             val id = store.saveSharedContent("Доказательная нагрузка для одной заметки", JSONArray(), saveInNotes = true)
             val entry = checkNotNull(store.find(id))
@@ -270,7 +276,7 @@ class MaterialAiContextTest {
             compose.onNodeWithTag("ai-chat-send").performClick()
             compose.onNode(hasText("— Начало цитаты —", substring = true) and hasAnyAncestor(isDialog()))
                 .assertTextContains("Доказательная нагрузка для одной заметки", substring = true)
-            compose.onNodeWithTag("ai-chat-send-confirm").assertIsNotEnabled()
+            compose.onNodeWithTag("ai-chat-send-confirm").assertIsEnabled()
             compose.onNodeWithText("Отмена").performClick()
             compose.onNodeWithText("Ответ AI").assertDoesNotExist()
         }
