@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,6 +40,10 @@ internal enum class AiJobFilter(val label: String) {
     }
 }
 
+internal fun AiJobRecord.visibleInAiContext(ids: Set<String>, wholeProfile: Boolean): Boolean =
+    input.materialIds.any(ids::contains) || noteId in ids || wholeProfile && input.materialIds.isEmpty()
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBack: () -> Unit,
     onOpen: (String) -> Unit, onCitation: OpenAiCitation?,
@@ -50,10 +55,9 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val visibleIds = remember(entries) { entries.mapTo(hashSetOf(), LibraryEntry::id) }
-    val visible = remember(jobs, visibleIds, wholeProfile) { jobs.filter { job ->
-        job.input.materialIds.any(visibleIds::contains) || job.noteId in visibleIds ||
-            wholeProfile && job.input.materialIds.isEmpty()
-    } }
+    val visible = remember(jobs, visibleIds, wholeProfile) { jobs.filter { it.visibleInAiContext(visibleIds, wholeProfile) } }
+    val profileEntries by store.entries.collectAsState()
+    var savingNote by remember(store) { mutableStateOf(false) }
     var opening by rememberSaveable(store.projectId) { mutableStateOf<String?>(null) }
     var selecting by rememberSaveable(store.projectId) { mutableStateOf(false) }
     var selected by rememberSaveable(store.projectId) { mutableStateOf(listOf<String>()) }
@@ -99,22 +103,23 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                         AiResultCitations(output, output.text, entries, onOpen, onCitation, onOpenPage)
                     }
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
                             TextButton(onClick = {
                                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
                                     ClipData.newPlainText("Результат AI", output.text))
                             }) { Text("Копировать") }
-                            val note = detail.noteId?.takeIf(visibleIds::contains)
+                            val note = detail.noteId?.takeIf { id -> profileEntries.any { it.id == id } }
                             if (note != null) TextButton(onClick = { onOpen(note) }) { Text("Открыть заметку") }
-                            else if (output.sources.isNotEmpty() && detail.input.kind != AiJobKind.Research) TextButton(onClick = {
-                                scope.launch {
-                                    error = null
-                                    try {
-                                        val id = withContext(Dispatchers.IO) { store.saveAiCenterResult(output, output.text) }
-                                        store.aiJobs.attachNote(detail.id, id)
-                                        onOpen(id)
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                    catch (_: Exception) { error = "Не удалось сохранить заметку" }
+                            else if (output.sources.isNotEmpty() && detail.input.kind != AiJobKind.Research) TextButton(enabled = !savingNote, onClick = {
+                                if (!savingNote) {
+                                    savingNote = true
+                                    scope.launch {
+                                        error = null
+                                        try { onOpen(store.aiJobs.saveResultNote(detail.id)) }
+                                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                        catch (_: Exception) { error = "Не удалось сохранить заметку" }
+                                        finally { savingNote = false }
+                                    }
                                 }
                             }) { Text("Сохранить заметку") }
                         }
@@ -163,7 +168,7 @@ internal fun AiJobCenter(store: LibraryStore, entries: List<LibraryEntry>, onBac
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (availableRetries.size > 1) TextButton(onClick = {
+                if (selecting || availableRetries.size > 1) TextButton(onClick = {
                     selecting = !selecting
                     selected = emptyList()
                 }, modifier = Modifier.testTag("ai-job-multi")) { Text(if (selecting) "Отмена" else "Повторить несколько") }
@@ -230,7 +235,10 @@ internal fun AiResearchMaterialRow(entry: LibraryEntry?, source: AiCenterSource,
     val file = remember(entry, store) { entry?.cover?.let(store::localFile) }
     val information = listOfNotNull(source.kind, entry?.format, entry?.topic?.takeUnless { it == "Без темы" })
         .distinct().joinToString(" · ")
-    HubSelectionRow(source.title, selected, onSelect, enabled = enabled, multiple = true, supporting = information,
+    val excerpt = source.excerpt.replace(Regex("\\s+"), " ").trim()
+    val summary = listOf(information, recoveryAiPrefix(excerpt, 160) + if (excerpt.length > 160) "…" else "")
+        .filter(String::isNotBlank).joinToString("\n")
+    HubSelectionRow(source.label, selected, onSelect, enabled = enabled, multiple = true, supporting = summary,
         leading = {
             if (file == null) Glyph("document", HubPalette.Muted, 22.dp)
             else LocalPicture(file, "", Modifier.size(38.dp), target = 90)
@@ -254,6 +262,8 @@ internal fun CenterRetryReview(records: List<AiJobRecord>, store: LibraryStore, 
         else { position++; cloud = null; error = null; busy = false }
     }
     val approved = cloud
+    val cloudTask = next.input.kind == AiJobKind.Cloud
+    val preparing = cloudTask && approved == null && error == null
     LaunchedEffect(next.id) {
         if (next.input.kind == AiJobKind.Cloud) {
             busy = true
@@ -263,14 +273,15 @@ internal fun CenterRetryReview(records: List<AiJobRecord>, store: LibraryStore, 
             finally { busy = false }
         }
     }
-    androidx.compose.material3.AlertDialog(onDismissRequest = onClose,
+    androidx.compose.material3.AlertDialog(onDismissRequest = { if (!busy) onClose() },
         title = { Text(if (records.size == 1) "Повторить задачу" else "Повтор · ${position + 1} из ${records.size}") },
         text = {
             Column(Modifier.heightIn(max = 460.dp).fillMaxWidth()) {
                 Text(next.input.task.label, style = HubType.Section)
-                if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (preparing) HubLoadingState("Проверяем модель и источники")
+                else if (busy) HubLoadingState("Добавляем задачу в очередь")
                 error?.let { Text(it, color = HubPalette.Danger) }
-                if (approved == null && !busy && error == null) {
+                if (!cloudTask && !busy && error == null) {
                     Text("Задача будет выполнена на устройстве.", style = HubType.Body)
                 }
                 if (approved != null) LazyColumn(Modifier.fillMaxWidth(),
@@ -301,7 +312,7 @@ internal fun CenterRetryReview(records: List<AiJobRecord>, store: LibraryStore, 
                         catch (_: Exception) { error = "Не удалось добавить задачу в очередь"; busy = false }
                     }
                 }) { Text(if (approved == null) "Повторить" else "Отправить в ${approved.config.provider.label}") }
-        }, dismissButton = { TextButton(onClick = { if (records.size == 1) onClose() else advance() }) {
+        }, dismissButton = { TextButton(enabled = !busy, onClick = { if (records.size == 1) onClose() else advance() }) {
             Text(if (records.size == 1) "Отмена" else "Пропустить")
         } })
 }

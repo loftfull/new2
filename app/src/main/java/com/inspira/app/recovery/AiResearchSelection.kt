@@ -176,6 +176,16 @@ internal fun LibraryEntry.defaultResearchSource(): AiCenterSource? = researchEvi
             .map { (_, mark) -> mark }.take(AiVideoMarkLimit))
     }
 
+internal fun LibraryEntry.hasAiEditorSource(): Boolean =
+    aiCenterMaterialText(this).isNotBlank() || hasResearchEvidence()
+
+internal fun LibraryEntry.aiEditorSource(): AiCenterSource? {
+    val text = aiCenterMaterialText(this)
+    if (text.isBlank()) return defaultResearchSource()
+    val kind = if (hasReaderBodyOverride) "Текст с правками пользователя" else "Сохранённый текст"
+    return aiCenterSource(this, kind, text)
+}
+
 internal const val ResearchPdfPagesKey = "recoveryResearchPdfPages"
 internal data class ResearchPdfPage(val asset: JSONObject, val number: Int, val text: String, val grid: List<List<String>>? = null, val truncated: Boolean = false)
 

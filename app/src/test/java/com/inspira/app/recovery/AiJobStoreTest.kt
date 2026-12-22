@@ -3,6 +3,7 @@ package com.inspira.app.recovery
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -18,6 +19,26 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiJobStoreTest {
+    @Test fun savingTheSameJournalResultConcurrentlyReturnsOneNote() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val jobs = AiJobStore(store, Dispatchers.Default)
+            val id = store.saveSharedContent("Сведения о PDF", JSONArray())
+            val source = checkNotNull(store.find(id)).defaultResearchSource()!!
+            val input = AiJobInput(AiCenterTask.Summary, AiJobKind.Cloud, listOf(source.reference()))
+            val execution = jobs.start(input) {
+                AiJobOutcome(AiCenterResult(AiCenterTask.Summary, "Конспект PDF", listOf(source), "Тестовый результат"))
+            }
+            withTimeout(10_000) { execution.completion.await() }
+            val first = async { jobs.saveResultNote(execution.id) }
+            val second = async { jobs.saveResultNote(execution.id) }
+            val note = first.await()
+            assertEquals(note, second.await())
+            assertEquals(note, jobs.records.value.single().noteId)
+            assertEquals(listOf(note), store.entries.value.filter { id in it.noteMaterialIds }.map { it.id })
+        }
+    }
+
     @Test fun videoCheckpointsPersistCoverageAndStayBoundToTheJob() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(app).use { store ->

@@ -14,6 +14,47 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AiCenterTasksTest {
+    @Test fun workspaceKeepsAnswersAssociatedWithTheirQuestionsAndSources() {
+        val first = AiAnswerKey(AiCenterTask.ResearchAnswer, listOf("item"), "revision", "  Где маяк? ")
+        val same = AiAnswerKey(AiCenterTask.ResearchAnswer, listOf("item"), "revision", "Где маяк?")
+        val otherQuestion = AiAnswerKey(AiCenterTask.ResearchAnswer, listOf("item"), "revision", "Где порт?")
+        val otherSource = AiAnswerKey(AiCenterTask.ResearchAnswer, listOf("item"), "updated", "Где маяк?")
+        val workspace = AiWorkspaceDraft()
+        workspace.answers[first.normalized()] = AiAnswerDraft().apply { answer = "У причала" }
+        assertEquals("У причала", workspace.answers[same.normalized()]?.answer)
+        assertNull(workspace.answers[otherQuestion.normalized()])
+        assertNull(workspace.answers[otherSource.normalized()])
+        val edited = AiAnswerDraft().apply {
+            result = AiCenterResult(AiCenterTask.ResearchAnswer, "Первый ответ", emptyList(), "Тест")
+            answer = "Моя правка"
+        }
+        workspace.rememberAnswer(first.normalized(), edited)
+        repeat(14) { index ->
+            workspace.rememberAnswer(first.copy(parameter = "Вопрос $index"), AiAnswerDraft())
+        }
+        assertEquals("Моя правка", workspace.answers[same]?.answer)
+        assertEquals(12, workspace.answers.size)
+    }
+
+    @Test fun editorUsesFullReadablePostAndFallsBackToPdfText() {
+        val body = "Инструкция по материалу. ".repeat(170).trim()
+        val video = LibraryEntry(JSONObject().put("id", "reel").put("sourceUrl", "https://www.instagram.com/reel/Example/")
+            .put("originalText", body))
+        assertTrue(video.hasAiEditorSource())
+        val entirePost = checkNotNull(video.aiEditorSource())
+        assertEquals(body, entirePost.excerpt)
+        assertEquals(body, currentAiReferenceExcerpt(entirePost.reference(), video))
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val pdf = JSONObject().put("id", "editor-pdf").put("sha256", "c".repeat(64)).put("mimeType", "application/pdf")
+            val id = store.saveSharedContent("", JSONArray().put(pdf))
+            store.saveResearchPdfPage(id, pdf, 2, "Номер заказа и контрольные величины")
+            val document = checkNotNull(store.find(id)).aiEditorSource()
+            assertEquals(2, document?.documentPage)
+            assertEquals("Номер заказа и контрольные величины", document?.excerpt)
+        }
+    }
+
     @Test fun claimAuditChecksLiteralEvidenceAndNumericalChanges() {
         val source = AiCenterSource("1", "Инструкция", "", "Текст", "Выдерживать плитку при 25 °C после обжига.")
         val text = """{

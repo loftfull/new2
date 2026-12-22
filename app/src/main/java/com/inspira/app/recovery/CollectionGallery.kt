@@ -525,9 +525,8 @@ internal fun CollectionGallery(
         var sorting by rememberSaveable { mutableStateOf(false) }
         KnowledgeBottomSheet({ showOptions = false }, busy = false, page = sorting) {
             RecoverySheetHeader("Вид коллекции", "Закрыть вид коллекции", { showOptions = false })
-            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                CollectionFilterChip("Вид", "grid2", !sorting, Modifier.weight(1f).selectable(!sorting, role = Role.Tab) { sorting = false })
-                CollectionFilterChip("Порядок", "list", sorting, Modifier.weight(1f).selectable(sorting, role = Role.Tab) { sorting = true })
+            HubSectionTabs(listOf(false, true), sorting, { if (it) "Порядок" else "Вид" }) {
+                sorting = it
             }
             val scroll = key(sorting) { rememberScrollState() }
             Column(Modifier.weight(1f, fill = false).captureFade(sorting).verticalScroll(scroll).navigationBarsPadding(),

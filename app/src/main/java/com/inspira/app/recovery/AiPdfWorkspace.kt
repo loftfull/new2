@@ -79,7 +79,8 @@ private fun scanPdfPage(context: Context, file: File, index: Int): MediaOcrResul
 internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: LibraryStore,
     onBack: () -> Unit, onOpenNote: (String) -> Unit, initialPage: Int = 0,
     renderer: (File, Int) -> Pair<Int, Bitmap> = ::renderPdfPreview,
-) {
+    openRequest: Int = 0,
+) = key(entry.id, attachmentId, openRequest) {
     val app = LocalContext.current.applicationContext
     val attachment = remember(entry, attachmentId) { entry.aiPdfAttachment(attachmentId) }
     val digest = attachment?.text("sha256").orEmpty()

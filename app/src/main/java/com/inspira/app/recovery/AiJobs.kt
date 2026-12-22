@@ -234,6 +234,40 @@ internal class AiJobStore(private val library: LibraryStore, private val executi
         }
     }
 
+    suspend fun saveResultNote(id: String): String = withContext(Dispatchers.IO) {
+        synchronized(library) {
+            loadOrRecover()
+            val db = library.writableDatabase
+            db.beginTransaction()
+            var createdNote = false
+            val noteId = try {
+                val (stored, input, encoded) = db.rawQuery(
+                    "SELECT note_id, input, result FROM $JobTable WHERE id=? AND state IN (?,?)",
+                    arrayOf(id, AiJobState.Partial.name, AiJobState.Done.name),
+                ).use { rows ->
+                    check(rows.moveToFirst()) { "Результат задачи недоступен" }
+                    Triple(rows.getString(0), decodeAiJobInput(JSONObject(rows.getString(1))), rows.getString(2))
+                }
+                val note = stored?.takeIf { library.find(it) != null } ?: run {
+                    val result = decodeAiJobResult(JSONObject(checkNotNull(encoded)), input.task)
+                    val created = library.saveAiCenterResult(result, result.text)
+                    check(db.update(JobTable, ContentValues().apply { put("note_id", created) }, "id=?", arrayOf(id)) == 1)
+                    createdNote = true
+                    created
+                }
+                db.setTransactionSuccessful()
+                note
+            } finally {
+                db.endTransaction()
+            }
+            if (createdNote) {
+                library.refreshMaterials(listOf(noteId))
+                publish()
+            }
+            noteId
+        }
+    }
+
     suspend fun attachNote(id: String, noteId: String) = withContext(Dispatchers.IO) {
         synchronized(library) {
             loadOrRecover()

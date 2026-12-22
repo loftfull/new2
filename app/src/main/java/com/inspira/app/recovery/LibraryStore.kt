@@ -428,7 +428,7 @@ internal class LibraryStore(
     }
 
     /** Writers sharing this project store call this only after their outer transaction commits. */
-    private fun refreshMaterials(ids: Collection<String>, membershipMayHaveChanged: Boolean = false) {
+    internal fun refreshMaterials(ids: Collection<String>, membershipMayHaveChanged: Boolean = false) {
         if (ids.isEmpty()) return
         val db = readableDatabase
         if (db.inTransaction()) return
