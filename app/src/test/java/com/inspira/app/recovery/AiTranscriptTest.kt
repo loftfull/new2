@@ -24,6 +24,34 @@ class AiTranscriptTest {
     }
     @After fun cleanup() { store.close(); context.deleteDatabase("recovery-library.db") }
 
+    @Test fun whisperDraftsKeepOriginalTimesAndResolveInStudioAfterReopen() {
+        val fixtures = System.getenv("KH_WHISPER_VTT")
+        org.junit.Assume.assumeTrue("Requires local whisper.cpp output", fixtures != null)
+        val files = java.io.File(checkNotNull(fixtures)).listFiles().orEmpty().filter { it.extension == "vtt" }
+        assertTrue(files.isNotEmpty())
+        for (file in files) {
+            val draft = parseAiTranscript(file.readText())
+            assertEquals(TranscriptFormat.WEBVTT, draft.format)
+            assertTrue(draft.cues.size > 1)
+            assertTrue(draft.cues.all { it.startMs != null && it.endMs != null && it.endMs > it.startMs })
+            val id = store.saveUrl("https://www.instagram.com/reel/${file.nameWithoutExtension}/")
+            val sha = aiCenterHash(file.name)
+            store.edit(id) { it.put("attachments", JSONArray().put(JSONObject().put("id", "clip")
+                .put("mimeType", "video/mp4").put("role", "CONTENT").put("sha256", sha))) }
+            assertTrue(store.saveVideoTranscript(id, "clip", sha, draft))
+            store.close()
+            store = LibraryStore(context)
+            val restored = checkNotNull(store.find(id))
+            assertEquals(draft.cues, restored.availableVideoTranscript("clip")?.cues)
+            val term = researchTerms(draft.text).first { it.length >= 5 }
+            assertTrue(id in store.search(term))
+            val source = store.selectResearchSources(term, setOf(id)).single()
+            assertEquals(id, resolveAiCenterReference(source.reference(), listOf(restored)))
+            assertTrue(source.videoMarks.any { mark -> draft.cues.any { it.startMs == mark.timeMs } })
+            println("VTT clip=${file.nameWithoutExtension} cues=${draft.cues.size} marks=${source.videoMarks.size}")
+        }
+    }
+
     @Test fun srtPreservesTimingAndRemovesSubtitleMarkupWithoutChangingWords() {
         val result = parseAiTranscript("\uFEFF1\r\n00:00:01,250 --> 00:00:03,500\r\n<b>Привет</b> &amp; welcome\r\nвсем\r\n\r\n2\r\n00:01:05,000 --> 00:01:07,000\r\nВторая тема")
         assertEquals(TranscriptFormat.SRT, result.format)
