@@ -91,7 +91,7 @@ private fun containsResearchPhrase(words: List<String>, phrase: List<String>): B
         phrase.indices.all { startsWithResearchTerm(words[start + it], phrase[it]) }
     }
 
-private val russianResearchEnding = Regex("(?:иями|ями|ами|ыми|ими|ого|ему|ому|ией|иям|иях|ость|ться|ать|ять|ить|еть|иях|ов|ев|ей|ам|ям|ах|ях|ое|ая|ую|ий|ый|ие|ия|ию|ом|ем|ою|ею|а|я|ы|и|у|ю|е|о)$")
+private val russianResearchEnding = Regex("(?:иями|ями|ами|ыми|ими|ого|ему|ому|ией|иям|иях|ость|ться|ать|ять|ить|еть|ов|ев|ей|ам|ям|ах|ях|ое|ая|ую|ий|ый|ие|ии|ия|ию|ом|ем|ою|ею|а|я|ы|и|у|ю|е|о)$")
 
 private fun researchTermRoot(term: String): String =
     if (term.length >= 6 && term.all { it in 'а'..'я' }) {
