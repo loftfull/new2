@@ -106,6 +106,7 @@ internal fun RecoveryAiCenter(
     var chatHistory by rememberSaveable(store.projectId) { mutableStateOf(false) }
     var historyItem by rememberSaveable(store.projectId) { mutableStateOf<String?>(null) }
     var showTools by rememberSaveable { mutableStateOf(false) }
+    val useHistory = session.historyRecommendationsEnabled
     var retryJobs by remember(store) { mutableStateOf<List<AiJobRecord>>(emptyList()) }
     var related by rememberSaveable { mutableStateOf(false) }
     var choosingContext by remember { mutableStateOf(false) }
@@ -263,14 +264,23 @@ internal fun RecoveryAiCenter(
             }
             }
             if (chatBlocked) Text("В другом диалоге выполняется запрос", style = HubType.Metadata, color = HubPalette.Muted)
-            val focusMaterial by produceState<LibraryEntry?>(origin, scoped, origin) {
-                value = origin ?: withContext(Dispatchers.Default) { dashboardFocus(scoped) }
+            val aliases by store.tagAliases.collectAsState()
+            val hidden by store.hiddenLegacyTagKeys.collectAsState()
+            val history = session.history
+            val focusMaterial by produceState<AiHistoryRecommendation?>(null, scoped, origin, useHistory, history, aliases, hidden) {
+                value = null
+                value = withContext(Dispatchers.Default) {
+                    (if (useHistory && origin == null) historyRecommendation(scoped, history, aliases, hidden) else null)
+                        ?: (origin ?: dashboardFocus(scoped))?.let { AiHistoryRecommendation(it, "Выделить главное") }
+                }
             }
-            focusMaterial?.let { item ->
+            focusMaterial?.let { suggestion ->
+                val item = suggestion.entry
                 val title = recoveryAiPrefix(item.readerTitle, 100)
-                DashboardResult(title, "Выделить главное", item, store, "star") { openChat("Выдели главное из материала «$title».", item) }
+                DashboardResult(title, suggestion.reason, item, store, "star") { openChat("Выдели главное из материала «$title».", item) }
             }
             if (session.history.isNotEmpty()) {
+                CompactChip("Рекомендации по истории", useHistory, onClick = session::toggleHistoryRecommendations)
                 Text("Последние диалоги", style = HubType.Section)
                 session.history.take(2).forEach { item ->
                     DashboardResult(item.title, "Последняя переписка", null, store, "text") { historyItem = item.scope; chatHistory = true }

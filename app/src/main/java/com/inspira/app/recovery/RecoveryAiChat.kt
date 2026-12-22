@@ -53,6 +53,11 @@ internal class RecoveryAiChatSession(
     )
     private val scopedConversations = linkedMapOf<String, ScopeConversation>()
     private var conversationScope = "library"
+    // A result from a previous process or a different conversation must never fill this draft.
+    var voiceDraftOwner by mutableStateOf(java.util.UUID.randomUUID().toString())
+        private set
+    var historyRecommendationsEnabled by mutableStateOf(historyStore?.recommendationsEnabled ?: true)
+        private set
     var history by mutableStateOf(emptyList<AiChatHistoryEntry>())
         private set
     var historyError by mutableStateOf(false)
@@ -89,10 +94,16 @@ internal class RecoveryAiChatSession(
 
     fun isConversationScope(scope: String): Boolean = conversationScope == scope
 
+    fun toggleHistoryRecommendations() {
+        historyRecommendationsEnabled = !historyRecommendationsEnabled
+        historyStore?.recommendationsEnabled = historyRecommendationsEnabled
+    }
+
     fun selectConversationScope(next: String, carryDraft: Boolean = true) {
         if (next == conversationScope || pending != null) return
         scopedConversations[conversationScope] = ScopeConversation(turns, attachment, draft)
         conversationScope = next
+        voiceDraftOwner = java.util.UUID.randomUUID().toString()
         val restored = scopedConversations.remove(next)
         if (scopedConversations.size > 12) scopedConversations.remove(scopedConversations.keys.first())
         turns = restored?.turns ?: history.firstOrNull { it.scope == next }?.turns.orEmpty()
@@ -106,6 +117,8 @@ internal class RecoveryAiChatSession(
     fun hasSavedCredential(config: RecoveryAiConfig) = settings.hasCredential(config)
     fun lastConnectionCheck(provider: RecoveryAiProvider) = settings.lastCheck(provider)
     fun modelPinned(provider: RecoveryAiProvider) = settings.modelPinned(provider)
+    val acrossConnectionsEnabled: Boolean
+        get() = executionRules.chooseAcrossConnections && executionRules.allowsCloud && !settings.modelPinned(config.provider)
 
     fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?,
         retainAttachment: Boolean = false, references: List<AiCenterSource> = emptyList(), indexedSources: Boolean = false,
@@ -114,13 +127,14 @@ internal class RecoveryAiChatSession(
         val text = if (attached is RecoveryChatAttachment.Photo) null else {
             aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context, action = action)
         }
-        val imageContext = if (attached is RecoveryChatAttachment.Photo && chosen.provider == RecoveryAiProvider.OpenRouter) {
+        val imageContext = if (attached is RecoveryChatAttachment.Photo && (chosen.provider == RecoveryAiProvider.OpenRouter || acrossConnectionsEnabled)) {
             val conversationBytes = history.sumOf {
                 it.question.toByteArray(Charsets.UTF_8).size.toLong() + it.answer.toByteArray(Charsets.UTF_8).size
             } + question.toByteArray(Charsets.UTF_8).size
             conversationBytes + AiReplyTokenLimit + 8_192
         } else null
-        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext), question, attached, history, retainAttachment, references, indexedSources, action)
+        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext, allowAcrossConnections = true),
+            question, attached, history, retainAttachment, references, indexedSources, action)
     }
 
     fun reloadSettings() {
@@ -160,6 +174,7 @@ internal class RecoveryAiChatSession(
 
     fun startNewConversation() {
         if (pending != null) return
+        voiceDraftOwner = java.util.UUID.randomUUID().toString()
         val current = history.firstOrNull { it.scope == conversationScope }
         if (current != null) history = history.map { entry ->
             if (entry.scope == conversationScope) entry.copy(scope = "archive:${java.util.UUID.randomUUID()}") else entry
@@ -191,7 +206,7 @@ internal class RecoveryAiChatSession(
 
     fun send(request: RecoveryChatRequest, verifySource: () -> Unit = {}) {
         if (pending != null || request.config != config || config.error != null) return
-        val chosen = request.config
+        val chosen = request.route.primary
         val question = request.question
         val attached = request.attachment
         val source = (attached as? RecoveryChatAttachment.Source)?.context
@@ -269,6 +284,7 @@ internal class RecoveryChatSessions : ViewModel() {
 @Composable
 internal fun AiModelRouteConsent(route: AiModelRoute) {
     Text(listOfNotNull(route.primary.model, route.primary.endpoint?.host).joinToString(" · "), style = HubType.CardTitle)
+    if (route.selectedConnection != null) Text("Автовыбор · ${route.primary.provider.label}", style = HubType.Metadata)
     route.reserve?.let { reserve ->
         Text("При недоступности модели или временном лимите тот же запрос может один раз получить ${reserve.model}.",
             style = HubType.Body)

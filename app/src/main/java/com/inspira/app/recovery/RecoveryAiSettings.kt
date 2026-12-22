@@ -85,6 +85,7 @@ internal class RecoveryAiSettings(context: Context) {
         cloudAllowed = prefs.getBoolean("cloud_processing", true),
         zeroCost = prefs.getBoolean("zero_cost", false),
         reserveAllowed = prefs.getBoolean("approved_reserve", true),
+        chooseAcrossConnections = prefs.getBoolean("choose_across_connections", false),
     )
 
     fun modelPinned(provider: RecoveryAiProvider): Boolean = prefs.getBoolean("pinned_${provider.name}", false)
@@ -105,12 +106,31 @@ internal class RecoveryAiSettings(context: Context) {
             .putLong("latency_at_$usedModel", System.currentTimeMillis()).apply()
     }
 
-    fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?, imageContext: Long? = null): AiModelRoute {
+    fun prepareRoute(config: RecoveryAiConfig, textPayload: JSONObject?, imageContext: Long? = null,
+        allowAcrossConnections: Boolean = false): AiModelRoute {
         val revision = connectionRevision()
         verifyConnection(config, revision)
         val policy = routePolicyRevision()
         val rules = rules()
         val pinned = modelPinned(config.provider)
+        val openRouter = config(RecoveryAiProvider.OpenRouter)
+        if (allowAcrossConnections && rules.chooseAcrossConnections && !pinned && config.provider != RecoveryAiProvider.OpenRouter) {
+            if (!hasCredential(openRouter) || openRouter.error != null) {
+                throw RecoveryAiServiceException("Для автовыбора между подключениями сохраните ключ OpenRouter Free или измените правила AI.")
+            }
+            val snapshot = catalog.read()
+            val now = System.currentTimeMillis()
+            val compatiblePayload = textPayload?.let { JSONObject(it.toString()).apply {
+                val output = optInt("max_tokens", optInt("max_completion_tokens"))
+                remove("max_completion_tokens")
+                remove("thinking")
+                put("model", openRouter.model).put("max_tokens", output)
+            } }
+            val route = planAiModelRoute(openRouter, revision, true, snapshot, now, compatiblePayload, policy, rules,
+                pinned = modelPinned(openRouter.provider), observedLatency = recentOpenRouterLatency(snapshot, now), imageContext = imageContext)
+            return route.copy(base = config, selectedConnection = openRouter,
+                selectedConnectionRevision = catalogRevision(openRouter.provider)).also(::verifyRoute)
+        }
         val auto = config.provider == RecoveryAiProvider.OpenRouter && (imageContext != null || textPayload != null &&
             (autoOpenRouter() || rules.mode != AiExecutionMode.Automatic || rules.zeroCost) &&
             (!pinned || config.model != RecoveryAiProvider.OpenRouter.model))
@@ -130,7 +150,15 @@ internal class RecoveryAiSettings(context: Context) {
 
     fun verifyRoute(route: AiModelRoute) {
         verifyConnection(route.base, route.revision)
-        rules().verifyCloud(route.base.provider)
+        val selected = route.selectedConnection
+        if (selected != null && (!rules().chooseAcrossConnections || modelPinned(route.base.provider) ||
+                selected != config(selected.provider) || route.selectedConnectionRevision != catalogRevision(selected.provider) ||
+                !hasCredential(selected) || selected.provider != RecoveryAiProvider.OpenRouter || !route.automatic ||
+                route.primary.provider != selected.provider || route.primary.endpoint != selected.endpoint ||
+                (route.reserve != null && (route.reserve.provider != selected.provider || route.reserve.endpoint != selected.endpoint)))) {
+            throw RecoveryAiServiceException("Подключение для автовыбора изменилось. Подтвердите запрос заново.")
+        }
+        rules().verifyCloud(route.primary.provider)
         if (route.policyRevision != null && route.policyRevision != routePolicyRevision()) {
             throw RecoveryAiServiceException("Автовыбор модели изменился. Подтвердите запрос заново.")
         }
@@ -139,13 +167,16 @@ internal class RecoveryAiSettings(context: Context) {
         }
     }
 
-    suspend fun credentialForRoute(route: AiModelRoute): String = withContext(Dispatchers.IO) {
+    suspend fun credentialForRoute(route: AiModelRoute, target: RecoveryAiConfig = route.primary): String = withContext(Dispatchers.IO) {
         verifyRoute(route)
-        val access = try { credential(route.base) }
+        check(target == route.primary || target == route.reserve)
+        val owner = route.selectedConnection ?: route.base
+        check(target.credentialBinding() == owner.credentialBinding())
+        val access = try { credential(owner) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { throw RecoveryAiServiceException("Ключ на устройстве недоступен. Сохраните его заново.") }
-        verifyConnection(route.base, route.revision)
-        if (access.isBlank() && route.base.provider != RecoveryAiProvider.Custom) {
+        verifyRoute(route)
+        if (access.isBlank() && owner.provider != RecoveryAiProvider.Custom) {
             throw RecoveryAiServiceException("Добавьте ключ в настройках провайдера.")
         }
         access
@@ -186,6 +217,7 @@ internal class RecoveryAiSettings(context: Context) {
         executionRules?.let {
             editor.putString("execution_mode", it.mode.name).putBoolean("cloud_processing", it.cloudAllowed)
                 .putBoolean("zero_cost", it.zeroCost).putBoolean("approved_reserve", it.reserveAllowed)
+                .putBoolean("choose_across_connections", it.chooseAcrossConnections)
         }
         pinned?.let { editor.putBoolean("pinned_${provider.name}", it) }
         val active = this.config()

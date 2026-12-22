@@ -21,6 +21,32 @@ class AiModelRoutingTest {
     private val cache = OpenRouterCatalog(listOf(second, first), now)
     private val payload = aiConnectionProbe(config)
 
+    @Test fun optionalCrossConnectionRouteFreezesReceiverAndRevokesWhenItsConnectionChanges() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val settings = RecoveryAiSettings(app)
+        val active = RecoveryAiConfig(RecoveryAiProvider.OpenAi)
+        settings.save(active, "", false, executionRules = AiExecutionRules(chooseAcrossConnections = true))
+        settings.save(config, "", false, makeActive = false)
+        val prefs = app.getSharedPreferences("recovery_ai_chat_v1", Context.MODE_PRIVATE)
+        check(prefs.edit().putString("binding_OpenRouter", config.credentialBinding())
+            .putString("secret_OpenRouter", "route-test-no-decrypt").commit())
+        val snapshot = cache.copy(updatedAt = System.currentTimeMillis())
+        OpenRouterCatalogCache(app).save(snapshot)
+        val request = aiConnectionProbe(active)
+        val route = settings.prepareRoute(active, request, allowAcrossConnections = true)
+        assertEquals(active, route.base)
+        assertEquals(config, route.selectedConnection)
+        assertEquals(first.id, route.primary.model)
+        assertTrue(route.enforceZeroPrice)
+        assertTrue(request.has("max_completion_tokens"))
+        assertFalse(JSONObject(checkNotNull(route.frozenText)).has("max_completion_tokens"))
+        assertEquals(64, JSONObject(checkNotNull(route.frozenText)).getInt("max_tokens"))
+        assertEquals(active, settings.prepareRoute(active, request).primary)
+        settings.save(config, "", true, makeActive = false)
+        assertThrows(RecoveryAiServiceException::class.java) { settings.verifyRoute(route) }
+        assertThrows(RecoveryAiServiceException::class.java) { settings.prepareRoute(active, request, allowAcrossConnections = true) }
+    }
+
     @Test fun imageRouteOnlyAllowsFreeModelsWithVerifiedVisionAndRechecksModality() {
         val vision = second.copy(supportsImages = true)
         val listing = cache.copy(models = listOf(first, vision))

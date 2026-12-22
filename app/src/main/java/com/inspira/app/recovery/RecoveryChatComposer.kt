@@ -5,11 +5,7 @@ package com.inspira.app.recovery
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.result.ActivityResult
-import android.app.Activity
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.speech.RecognizerIntent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -90,7 +86,8 @@ internal fun RecoveryAiChat(
     var attachMenu by remember { mutableStateOf(false) }
     var toolMenu by remember { mutableStateOf(false) }
     var action by rememberSaveable(initialAction) { mutableStateOf(initialAction) }
-    var voiceConsent by rememberSaveable { mutableStateOf(false) }
+    var voiceConsentOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingVoiceOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var sourcePicker by rememberSaveable { mutableStateOf(false) }
     var notePicker by rememberSaveable { mutableStateOf(false) }
     var consent by remember { mutableStateOf<RecoveryChatRequest?>(null) }
@@ -100,7 +97,7 @@ internal fun RecoveryAiChat(
     var mentionDismissed by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     val config = session.config
-    val needsSetup = config.error != null || (config.provider != RecoveryAiProvider.Custom && !session.hasCredential)
+    val needsSetup = config.error != null || (!session.acrossConnectionsEnabled && config.provider != RecoveryAiProvider.Custom && !session.hasCredential)
     val busy = session.pending != null
     val draft = session.draft
     val turns = session.turns
@@ -157,7 +154,7 @@ internal fun RecoveryAiChat(
         keyboard?.hide()
         if (needsSetup) { settings = true; return }
         val attached = session.attachment
-        if (attached is RecoveryChatAttachment.Photo && !config.supportsChatVision) {
+        if (attached is RecoveryChatAttachment.Photo && !config.supportsChatVision && !session.acrossConnectionsEnabled) {
             feedback = "Выберите подключение с поддержкой изображений."
             return
         }
@@ -204,17 +201,15 @@ internal fun RecoveryAiChat(
             }
         }
     }
-    val voiceIntent = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1) }
+    val voiceContract = remember { AiVoiceInput() }
+    val voiceIntent = remember(app) { voiceContract.createIntent(app, Unit) }
     val voiceAvailable = session.executionRules.allowsCloud && remember(app) {
         app.packageManager.resolveActivity(voiceIntent, PackageManager.MATCH_DEFAULT_ONLY) != null
     }
-    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result: ActivityResult ->
-        if (result.resultCode == Activity.RESULT_OK && !busy) {
-            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { insert(it) }
-        }
+    val voice = rememberLauncherForActivityResult(voiceContract) { result ->
+        val owner = pendingVoiceOwner
+        pendingVoiceOwner = null
+        if (owner == session.voiceDraftOwner && !busy && session.executionRules.allowsCloud) result?.let { insert(it) }
     }
 
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = HubDimensions.PagePadding).testTag("ai-chat")) {
@@ -377,7 +372,7 @@ internal fun RecoveryAiChat(
                             })
                             DropdownMenuItem(text = { Text("Изображение") }, onClick = {
                                 attachMenu = false
-                                if (config.supportsChatVision) pickFile.launch(arrayOf("image/*"))
+                                if (config.supportsChatVision || session.acrossConnectionsEnabled) pickFile.launch(arrayOf("image/*"))
                                 else feedback = "Выберите подключение с поддержкой изображений."
                             })
                         }
@@ -403,7 +398,8 @@ internal fun RecoveryAiChat(
                             }
                         }
                     }
-                    if (voiceAvailable) HubIcon("mic", "Голосовой ввод", { voiceConsent = true }, enabled = !busy && !reading)
+                    if (voiceAvailable) HubIcon("mic", "Голосовой ввод", { voiceConsentOwner = session.voiceDraftOwner },
+                        enabled = !busy && !reading && pendingVoiceOwner == null)
                     Spacer(Modifier.weight(1f))
                     Box(Modifier.weight(4f, fill = false)) {
                         TextButton(onClick = { focus.clearFocus(); settings = true }, enabled = !busy,
@@ -456,21 +452,27 @@ internal fun RecoveryAiChat(
         notePicker = false
     }
     if (settings) RecoveryAiSettingsSheet(session) { settings = false }
-    if (voiceConsent && voiceAvailable) AlertDialog(onDismissRequest = { voiceConsent = false }, title = { Text("Голосовой ввод") },
+    if (voiceConsentOwner == session.voiceDraftOwner && voiceAvailable) AlertDialog(onDismissRequest = { voiceConsentOwner = null }, title = { Text("Голосовой ввод") },
         text = { Text("Речь распознаёт выбранное Android приложение. Оно может отправлять аудио в свой сервис. В Knowledge Hub попадёт текст для редактирования.") },
         confirmButton = { TextButton(onClick = {
-            voiceConsent = false
-            if (session.executionRules.allowsCloud) runCatching { voice.launch(voiceIntent) }
-                .onFailure { feedback = "Не удалось открыть голосовой ввод" }
+            val owner = voiceConsentOwner
+            voiceConsentOwner = null
+            if (owner == session.voiceDraftOwner && session.executionRules.allowsCloud) {
+                pendingVoiceOwner = owner
+                runCatching { voice.launch(Unit) }.onFailure {
+                    pendingVoiceOwner = null
+                    feedback = "Не удалось открыть голосовой ввод"
+                }
+            }
         }) { Text("Продолжить") } },
-        dismissButton = { TextButton(onClick = { voiceConsent = false }) { Text("Отмена") } })
+        dismissButton = { TextButton(onClick = { voiceConsentOwner = null }) { Text("Отмена") } })
     if (historyOpen) AiChatHistoryPanel(session.history, null) { historyOpen = false }
     if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Начать новый диалог?") },
         text = { Text("Текущая переписка останется в истории.") }, confirmButton = {
             TextButton(onClick = { session.startNewConversation(); clear = false }) { Text("Начать") }
         }, dismissButton = { TextButton(onClick = { clear = false }) { Text("Отмена") } })
     consent?.let { request ->
-        AlertDialog(onDismissRequest = { consent = null }, title = { Text("Отправить в ${request.config.provider.label}?") },
+        AlertDialog(onDismissRequest = { consent = null }, title = { Text("Отправить в ${request.route.primary.provider.label}?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AiModelRouteConsent(request.route)
@@ -502,11 +504,11 @@ internal fun RecoveryAiChat(
                         }
                         null -> Unit
                     }
-                    if (materialContext && request.config.provider != RecoveryAiProvider.OpenRouter) {
+                    if (materialContext && request.route.primary.provider != RecoveryAiProvider.OpenRouter) {
                         Text("Для отправки из материала выберите OpenRouter Free. Денежный бюджет для этого сценария пока недоступен.",
                             color = HubPalette.Muted, style = HubType.Metadata)
                     }
-                    if (!request.route.automatic) Text(request.config.provider.tariffFor(request.config.model),
+                    if (!request.route.automatic) Text(request.route.primary.provider.tariffFor(request.route.primary.model),
                         style = HubType.Metadata, color = HubPalette.Muted)
                 }
             }, confirmButton = { TextButton(onClick = {
@@ -516,7 +518,7 @@ internal fun RecoveryAiChat(
                     if (request.indexedSources) requireNotNull(resultStore).verifyChatResearchSources(request.references)
                 })
                 else feedback = "Настройки модели изменились. Подтвердите отправку заново."
-            }, enabled = !materialContext || request.config.provider == RecoveryAiProvider.OpenRouter,
+            }, enabled = !materialContext || request.route.primary.provider == RecoveryAiProvider.OpenRouter,
                 modifier = Modifier.testTag("ai-chat-send-confirm")) { Text("Отправить") } },
             dismissButton = { TextButton(onClick = { consent = null }) { Text("Отмена") } })
     }

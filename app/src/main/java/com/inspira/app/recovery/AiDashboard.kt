@@ -110,9 +110,12 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
     val source = entries.find { it.id == sourceId }
     val aliases by store.tagAliases.collectAsState()
     val hidden by store.hiddenLegacyTagKeys.collectAsState()
-    val matches by produceState<List<RelatedMaterial>?>(null, entries, source, aliases, hidden) {
+    val graph by produceState<AiConnectionGraph?>(null, entries, aliases, hidden) {
+        value = withContext(Dispatchers.Default) { AiConnectionGraph(entries, aliases, hidden) }
+    }
+    val matches by produceState<List<AiGraphEdge>?>(null, source, graph) {
         value = null
-        if (source != null) value = withContext(Dispatchers.Default) { RelatedMaterials(entries, aliases, hidden).forEntry(source) }
+        if (source != null) value = withContext(Dispatchers.Default) { graph?.neighbors(source) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = HubDimensions.PagePadding)) {
         HubPageHeader("Связи", back = onBack, backLabel = "К AI-центру")
@@ -122,13 +125,15 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
                 else PostAction("document", source?.readerTitle ?: "Выбрать материал") { selecting = true }
             }
             if (source != null && matches?.isEmpty() == true) item {
-                Text("Связанных материалов по темам и тегам нет", color = HubPalette.Muted, style = HubType.Body)
+                Text("В выбранной области связи не найдены", color = HubPalette.Muted, style = HubType.Body)
+            }
+            if (source != null && matches.orEmpty().isNotEmpty()) item {
+                AiGraphOverview(source, matches.orEmpty()) { sourceId = it }
             }
             if (entries.isNotEmpty()) item { PostAction("star", "План действий по материалам", onPlan) }
             matches.orEmpty().forEach { match ->
                 item(match.entry.id) {
-                    val explanation = match.commonTag?.let { "Общий тег · $it" } ?: "Общая тема · ${match.entry.topic}"
-                    DashboardResult(match.entry.readerTitle, explanation, match.entry, store, "link") { onOpen(match.entry.id) }
+                    DashboardResult(match.entry.readerTitle, match.reasons.joinToString("\n"), match.entry, store, "link") { onOpen(match.entry.id) }
                 }
             }
         }

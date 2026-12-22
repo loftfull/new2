@@ -105,8 +105,13 @@ class AiCenterRuntimeTest {
             compose.onNodeWithText("Выбрать материал").performClick()
             compose.onNodeWithText(entries.first().readerTitle).performScrollTo().performClick()
             compose.onNodeWithText("Готово").performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText(entries[1].readerTitle, substring = true).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText(entries[1].readerTitle, substring = true).performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("ai-connection-graph").fetchSemanticsNodes().isNotEmpty() }
+            compose.onRoot().captureRoboImage("ai-connections-graph.png")
+            compose.onNodeWithTag("ai-graph-node-$related").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("ai-graph-node-$source").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("ai-graph-node-$source").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("ai-graph-node-$related").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasText(entries[1].readerTitle) and hasText("Общая тема · Ремонт")).performScrollTo().performClick()
             compose.runOnIdle { assertEquals(related, opened) }
             compose.onNodeWithText(entries.last().readerTitle, substring = true).assertDoesNotExist()
         }

@@ -15,6 +15,8 @@ internal data class AiModelRoute(
     val policyRevision: String? = null,
     val enforceZeroPrice: Boolean = false,
     val requiresImage: Boolean = false,
+    val selectedConnection: RecoveryAiConfig? = null,
+    val selectedConnectionRevision: String? = null,
 ) {
     val automatic: Boolean get() = minimumContext != null
 

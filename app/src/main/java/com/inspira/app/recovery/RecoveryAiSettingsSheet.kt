@@ -93,9 +93,10 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
     var cloudAllowed by rememberSaveable { mutableStateOf(session.executionRules.cloudAllowed) }
     var zeroCost by rememberSaveable { mutableStateOf(session.executionRules.zeroCost) }
     var reserveAllowed by rememberSaveable { mutableStateOf(session.executionRules.reserveAllowed) }
+    var acrossConnections by rememberSaveable { mutableStateOf(session.executionRules.chooseAcrossConnections) }
     var pinned by rememberSaveable { mutableStateOf(session.modelPinned(selected)) }
     var makeActive by rememberSaveable { mutableStateOf(selected == session.config.provider) }
-    val executionRules = AiExecutionRules(executionMode, cloudAllowed, zeroCost, reserveAllowed)
+    val executionRules = AiExecutionRules(executionMode, cloudAllowed, zeroCost, reserveAllowed, acrossConnections)
     var model by rememberSaveable { mutableStateOf(session.config.model) }
     var endpoint by rememberSaveable { mutableStateOf(session.config.customUrl) }
     var key by remember { mutableStateOf("") }
@@ -356,6 +357,9 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                         HubSelectionRow("Только запросы с пределом цены 0", zeroCost, { zeroCost = !zeroCost },
                             enabled = !busy, multiple = true)
                         HubSelectionRow("Разрешить согласованную резервную модель", reserveAllowed, { reserveAllowed = !reserveAllowed },
+                            enabled = !busy, multiple = true)
+                        HubSelectionRow("Автовыбор между подключениями", acrossConnections, { acrossConnections = !acrossConnections },
+                            supporting = "Подбирает бесплатную модель через подключённый OpenRouter. Получатель виден до отправки.",
                             enabled = !busy, multiple = true)
                         HubSelectionRow("Обновлять каталоги подключений раз в сутки", automaticAccountCatalog, {
                             updatingSchedule = true

@@ -13,6 +13,7 @@ internal data class AiExecutionRules(
     val cloudAllowed: Boolean = true,
     val zeroCost: Boolean = false,
     val reserveAllowed: Boolean = true,
+    val chooseAcrossConnections: Boolean = false,
 ) {
     val requiresFree get() = zeroCost || mode == AiExecutionMode.Free
     val allowsCloud get() = cloudAllowed && mode != AiExecutionMode.Private

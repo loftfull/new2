@@ -10,6 +10,11 @@ internal data class AiChatHistoryEntry(val scope: String, val title: String, val
 internal class AiChatHistoryStore(context: Context, projectId: String) {
     init { require(validLibraryProjectId(projectId)) }
     private val file = AtomicFile(context.noBackupFilesDir.resolve("ai-chat-${projectId.ifBlank { "home" }}.json"))
+    private val preferences = context.getSharedPreferences("ai-recommendation-settings", Context.MODE_PRIVATE)
+    private val recommendationsKey = "history-recommendations:$projectId"
+    var recommendationsEnabled: Boolean
+        get() = preferences.getBoolean(recommendationsKey, true)
+        set(value) { preferences.edit().putBoolean(recommendationsKey, value).apply() }
 
     @Synchronized fun read(): List<AiChatHistoryEntry> = runCatching {
         val bytes = file.openRead().use { input ->
@@ -25,7 +30,8 @@ internal class AiChatHistoryStore(context: Context, projectId: String) {
                 RecoveryAiTurn(question, answer, photoTitle = raw.text("photoTitle").ifBlank { null },
                     requestedModel = raw.text("model").ifBlank { null }, id = id,
                     references = raw.optJSONArray("references")?.objects().orEmpty().take(4).map { aiSourceFromReference(it) },
-                    indexedSources = raw.optBoolean("indexedSources"), action = MaterialAiAction.entries.firstOrNull { it.name == raw.text("action") })
+                    indexedSources = raw.optBoolean("indexedSources"), action = MaterialAiAction.entries.firstOrNull { it.name == raw.text("action") },
+                    completedAt = raw.optLong("completedAt"))
             }
             item.text("title").takeIf { it.isNotBlank() && turns.isNotEmpty() }?.let { AiChatHistoryEntry(key, it, turns) }
         }
@@ -39,6 +45,7 @@ internal class AiChatHistoryStore(context: Context, projectId: String) {
                         .put("answer", turn.answer).put("photoTitle", turn.photoTitle).put("model", turn.requestedModel)
                         .put("indexedSources", turn.indexedSources)
                         .put("action", turn.action?.name)
+                        .put("completedAt", turn.completedAt)
                         .put("references", JSONArray(turn.references.take(4).map(AiCenterSource::reference)))
                 }))
         }).toString().toByteArray(Charsets.UTF_8)
