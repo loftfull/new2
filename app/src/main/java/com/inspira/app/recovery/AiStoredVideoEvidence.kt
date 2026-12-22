@@ -74,7 +74,7 @@ internal fun LibraryStore.preparedVideoSource(entry: LibraryEntry, attachment: J
     }
 
 internal fun LibraryStore.verifiedPreparedVideoExcerpt(entry: LibraryEntry, reference: JSONObject): String? {
-    if (reference.text("kind") == AiIndexedVideoKind) return currentAiReferenceExcerpt(reference, entry)
+    if (reference.text("kind") in setOf(AiIndexedVideoKind, ReviewedVideoKind)) return currentAiReferenceExcerpt(reference, entry)
     val attachment = referencedAiAsset(entry, reference.text("attachmentId"), reference.text("sha256")) ?: return null
     if (attachment.text("id") != reference.text("attachmentId") || attachment.text("sha256") != reference.text("sha256")) return null
     return aiJobs.completedVideoAnalyses(entry, attachment).filter(AiJobRecord::hasPreparedVideoText)

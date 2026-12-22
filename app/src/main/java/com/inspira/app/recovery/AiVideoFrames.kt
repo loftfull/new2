@@ -16,7 +16,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal enum class AiVideoLevel(val label: String, val summary: String, val probeLimit: Int, val frameLimit: Int) {
-    Quick("Быстрый", "Метаданные и выборочные кадры без распознавания речи", 0, 6),
+    Quick("Быстрый", "Метаданные и быстрый OCR отдельных кадров без распознавания речи", 0, 6),
     Standard("Стандартный", "Речь, ключевые кадры и тезисы по найденному тексту", 25, 8),
     Deep("Глубокий", "Смена сцен, речь, главы и инструкции по найденным фрагментам", 49, 14),
 }
@@ -108,7 +108,7 @@ internal data class AiFrameScan(
         append("Выборочная проверка · извлечено $extracted из $attempted кадров · с текстом: $readable")
         if (readable < frames.size) append(" · сомнительных кадров: ${frames.size - readable}")
         if (probes > 0) append(" · проб для поиска сцен: $probes")
-        if (duplicates > 0) append(" · повторов текста: $duplicates")
+        if (duplicates > 0) append(" · повторов: $duplicates")
         if (failures > 0) append(" · ошибок: $failures")
         if (probeFailures > 0) append(" · ошибок отбора: $probeFailures")
     }
@@ -183,7 +183,7 @@ internal suspend fun scanAiVideoFrames(
                     duplicates++
                     continue
                 }
-                val text = scanLocalText(context, scratch).text.trim()
+                val text = scanLocalText(context, scratch, tesseractOnly = level == AiVideoLevel.Quick).text.trim()
                 scannedFrames.add(fingerprint)
                 ensureActive()
                 if (text.isBlank()) continue

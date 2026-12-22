@@ -99,42 +99,44 @@ internal fun VideoFrameCaptureSheet(
     var error by remember(request, store) { mutableStateOf<String?>(null) }
     var saving by remember(request, store) { mutableStateOf(false) }
     var previewAttempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(request, store, previewAttempt) {
-        var decoded: Bitmap? = null
-        try {
-            frame = withContext(Dispatchers.IO) {
-                // Native frame extraction may finish after the sheet has been dismissed.
-                framePreviewDecoder.withLock {
-                    currentCoroutineContext().ensureActive()
-                    store.previewVideoFrame(request, decode).also { decoded = it }
-                }
-            }
-            decoded = null
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            error = failure.message ?: "Не удалось получить кадр"
-        } finally {
-            decoded?.recycle()
-        }
-    }
-    if (saving) LaunchedEffect(request, store) {
-        val bitmap = checkNotNull(frame)
-        try {
-            val saved = withContext(Dispatchers.IO) {
-                val operation = currentCoroutineContext()
-                store.saveVideoFrame(request, bitmap) { operation.ensureActive() }
-            }
-            onSaved(saved)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            error = failure.message ?: "Не удалось сохранить кадр"
-        } finally {
-            saving = false
-        }
-    }
+    // Tie the job to the visible dialog. Its window can be recreated independently
+    // of the host composition when a preview is cancelled and immediately reopened.
     PostActionSheet("Кадр видео · ${playbackTime(request.timeMs)}", onDismiss, busy = saving) {
+        LaunchedEffect(request, store, previewAttempt) {
+            var decoded: Bitmap? = null
+            try {
+                frame = withContext(Dispatchers.IO) {
+                    // Native frame extraction may finish after the sheet has been dismissed.
+                    framePreviewDecoder.withLock {
+                        currentCoroutineContext().ensureActive()
+                        store.previewVideoFrame(request, decode).also { decoded = it }
+                    }
+                }
+                decoded = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "Не удалось получить кадр"
+            } finally {
+                decoded?.recycle()
+            }
+        }
+        if (saving) LaunchedEffect(request, store) {
+            val bitmap = checkNotNull(frame)
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    val operation = currentCoroutineContext()
+                    store.saveVideoFrame(request, bitmap) { operation.ensureActive() }
+                }
+                onSaved(saved)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "Не удалось сохранить кадр"
+            } finally {
+                saving = false
+            }
+        }
         val bitmap = frame
         Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             if (bitmap == null && error == null) {

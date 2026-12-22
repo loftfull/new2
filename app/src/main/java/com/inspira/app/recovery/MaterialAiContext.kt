@@ -210,7 +210,9 @@ internal fun resolveMaterialAiContext(
     val videoFile = video?.let { store.usableVideoFile(it) }
     val transcript = if (isVideo) entry.availableVideoTranscript(video?.text("id")) else null
     val indexed = video?.takeIf { useVideoAnalysis }?.let(entry::videoKnowledge)
-    val prepared = video?.takeIf { transcript == null && useVideoAnalysis }?.let { store.preparedVideoSource(entry, it) }
+    val prepared = video?.takeIf { useVideoAnalysis }?.let {
+        if (transcript == null) store.preparedVideoSource(entry, it) else entry.reviewedVideoSource(it)
+    }
     val photoFile = image?.let(store::localFile)?.takeIf { it.isFile && it.length() > 0 }
     val localImages = pictures.count { store.localFile(it)?.length()?.let { bytes -> bytes > 0 } == true }
     val ocr = image?.let(entry::researchScanText)
@@ -223,9 +225,10 @@ internal fun resolveMaterialAiContext(
         !entry.hidesMedia(it) && it.text("mimeType") in setOf("application/pdf", "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     }
-    val snippet = transcript?.let(::formatCenterTranscript) ?: prepared?.excerpt ?: ocr ?: savedPage?.text ?: body
+    val snippet = prepared?.excerpt ?: transcript?.let(::formatCenterTranscript) ?: ocr ?: savedPage?.text ?: body
     val subject = detectMaterialAiSubject(listOf(entry.title, body, snippet).joinToString("\n"), document)
     val kind = when {
+        prepared?.kind == ReviewedVideoKind -> ReviewedVideoKind
         transcript != null -> "Транскрипция видео"
         prepared != null -> AiVideoAnalysisTextKind
         !ocr.isNullOrBlank() -> "Распознанный текст изображения"
@@ -255,9 +258,10 @@ internal fun resolveMaterialAiContext(
         slides.count { entry.researchScanText(it) != null } to slides.size
     }
     return MaterialAiContext(asset?.text("id"), title,
-        kind?.let { RecoveryAiContext(title, entry.url, recoveryAiPrefix(it + "\n\n" + snippet, AiSourceLimit)) },
+        kind?.let { RecoveryAiContext(title, entry.url, prepared?.excerpt ?: recoveryAiPrefix(it + "\n\n" + snippet, AiSourceLimit)) },
         kind, photoFile, image?.text("sha256"), asset?.text("sha256").orEmpty(),
         contextualMaterialActions(capabilities), subject, when {
+            prepared?.kind == ReviewedVideoKind -> "Транскрипция сохранена · есть надписи"
             transcript != null -> "Транскрипция сохранена"
             indexed != null -> listOfNotNull("Речь".takeIf { indexed.fragments.any { !it.frame } },
                 "Надписи".takeIf { indexed.fragments.any { it.frame } }).joinToString(" и ").ifBlank { "Есть текст видео" }

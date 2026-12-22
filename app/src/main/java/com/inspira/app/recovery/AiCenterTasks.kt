@@ -219,8 +219,8 @@ internal fun aiSourceFromReference(reference: JSONObject, excerpt: String = ""):
 )
 
 internal fun aiVideoReferenceMarks(reference: JSONObject, asset: JSONObject?): List<AiVideoMark> {
-    if (reference.text("kind") !in setOf(AiVideoEvidenceKind, AiIndexedVideoKind, "Транскрипция") ||
-        (reference.text("kind") == AiIndexedVideoKind && asset?.text("id") != reference.text("attachmentId")) || asset == null ||
+    if (reference.text("kind") !in setOf(AiVideoEvidenceKind, AiIndexedVideoKind, ReviewedVideoKind, "Транскрипция") ||
+        (reference.text("kind") in setOf(AiIndexedVideoKind, ReviewedVideoKind) && asset?.text("id") != reference.text("attachmentId")) || asset == null ||
         !asset.text("mimeType").startsWith("video/") || reference.text("attachmentId").isBlank() ||
         asset.text("sha256").isBlank() || asset.text("sha256") != reference.text("sha256")) return emptyList()
     val marks = reference.optJSONArray("videoMarks") ?: return emptyList()
@@ -240,7 +240,7 @@ internal fun resolveAiCenterReference(reference: JSONObject, entries: List<Libra
 
 internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List<LibraryEntry>): AiCenterReferenceTarget? {
     val url = reference.text("url")
-    val candidates = if (url.isBlank() || reference.text("kind") in setOf("Изображение", AiIndexedVideoKind)) entries.filter { it.id == reference.text("materialId") }
+    val candidates = if (url.isBlank() || reference.text("kind") in setOf("Изображение", AiIndexedVideoKind, ReviewedVideoKind)) entries.filter { it.id == reference.text("materialId") }
         else entries.filter { runCatching { canonicalUrl(it.url) }.getOrNull() == url }
     val entry = candidates.singleOrNull() ?: return null
     val attachment = reference.text("attachmentId")
@@ -259,7 +259,7 @@ internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List
     if (kind == AiMaterialChatTextKind || kind == AiMaterialChatPhotoKind || kind == AiVideoAnalysisTextKind) {
         return AiCenterReferenceTarget(entry.id, asset?.text("id"))
     }
-    if (asset != null && kind !in setOf("Транскрипция", AiIndexedVideoKind, AiResearchScanKind)) {
+    if (asset != null && kind !in setOf("Транскрипция", AiIndexedVideoKind, ReviewedVideoKind, AiResearchScanKind)) {
         return AiCenterReferenceTarget(entry.id, asset.text("id").takeIf {
             it.isNotBlank() && (kind == AiCarouselSourceKind || aiVideoReferenceMarks(reference, asset).isNotEmpty())
         })
@@ -280,6 +280,8 @@ internal fun currentAiReferenceExcerpt(reference: JSONObject, entry: LibraryEntr
     val asset = if (attachment.isBlank()) null else referencedAiAsset(entry, attachment, reference.text("sha256")) ?: return null
     val text = when (kind) {
         "Транскрипция" -> entry.availableVideoTranscript(asset?.text("id"))?.let(::formatCenterTranscript) ?: return null
+        ReviewedVideoKind -> asset?.takeIf { it.text("id") == attachment && it.text("sha256") == reference.text("sha256") &&
+            entry.id == reference.text("materialId") }?.let(entry::reviewedVideoSource)?.excerpt ?: return null
         AiIndexedVideoKind -> asset?.takeIf { it.text("id") == attachment && it.text("sha256") == reference.text("sha256") &&
             entry.id == reference.text("materialId") }?.let(entry::videoKnowledge)?.body ?: return null
         AiResearchScanKind -> asset?.let(entry::researchScanText) ?: return null

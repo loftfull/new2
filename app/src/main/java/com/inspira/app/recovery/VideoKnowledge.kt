@@ -103,3 +103,26 @@ internal fun LibraryEntry.searchableVideoText(): List<String> = buildList {
     if (videos.isEmpty() && json.has("recoveryVideoTranscripts"))
         availableVideoTranscript(null)?.let { add(formatCenterTranscript(it)) }
 }
+
+// A separate citation kind preserves verification of older frame-only references.
+// Only the reviewed speech and current frame channel can enter this projection.
+internal const val ReviewedVideoKind = "Сохранённая транскрипция и надписи"
+
+internal fun LibraryEntry.reviewedVideoSource(asset: JSONObject): AiCenterSource? {
+    val transcript = availableVideoTranscript(asset.text("id")) ?: return null
+    val frames = videoKnowledge(asset)?.fragments.orEmpty().filter { it.frame }
+    if (frames.isEmpty()) return null
+    val speech = transcript.cues.map { VideoFragment(it.startMs, false, it.text) }
+    val marks = mutableListOf<AiVideoMark>()
+    val text = buildString {
+        for (line in (speech + frames).sortedBy { it.time ?: 0L }) {
+            if (isNotEmpty()) appendLine()
+            line.time?.let {
+                if (length < AiSourceLimit) marks += AiVideoMark(it, line.frame)
+                append("[").append(playbackTime(it)).append("] ")
+            }
+            append(if (line.frame) "Кадр: " else "Речь: ").append(line.text)
+        }
+    }
+    return aiCenterSource(this, ReviewedVideoKind, text, asset).copy(videoMarks = marks.take(AiVideoMarkLimit))
+}

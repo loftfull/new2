@@ -156,7 +156,20 @@ class AiVideoEvidenceTest {
             assertNull(store.verifiedPreparedVideoExcerpt(reread, reference.put("attachmentId", "other")))
             assertTrue(store.saveVideoTranscript(reread.id, "video", video.text("sha256"), parseAiTranscript("Проверенная речь")))
             val edited = resolveMaterialAiContext(checkNotNull(store.find(reread.id)), store, "video", audio = { MaterialAudio.Unknown })
-            assertTrue(edited.source?.text?.contains("Проверенная речь") == true)
+            val body = checkNotNull(edited.source).text
+            assertTrue(body.contains("Проверенная речь"))
+            assertTrue(body.contains("Надпись"))
+            assertFalse(body.contains("Речь автора"))
+            val combined = checkNotNull(edited.videoAnalysisSource)
+            assertEquals(body, combined.excerpt)
+            val updated = checkNotNull(store.find(reread.id))
+            assertEquals(body, store.verifiedPreparedVideoExcerpt(updated, combined.reference()))
+            assertTrue(aiVideoReferenceMarks(combined.reference(), video).any { it.frame })
+            val turn = RecoveryAiTurn("Вопрос", "Результат", references = listOf(combined))
+            val note = checkNotNull(store.find(store.saveContextualAiTurn(turn)))
+            assertEquals(updated.id, resolveAiCenterReference(note.aiCenterReferences().single(), listOf(updated)))
+            assertTrue(store.saveVideoTranscript(updated.id, "video", video.text("sha256"), parseAiTranscript("Вторая версия")))
+            assertNull(currentAiReferenceExcerpt(combined.reference(), checkNotNull(store.find(updated.id))))
         }
     }
     @Test fun alignsSubtitlesWithSpeechWithoutRepeatingThemOrLosingFrameCommands() {

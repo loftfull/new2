@@ -16,6 +16,27 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class VideoKnowledgeDeviceTest {
+    @Test fun measureFullClipCoverage() = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        val name = args.getString("combined_video_fixture")
+        org.junit.Assume.assumeTrue(name != null)
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(app.cacheDir, checkNotNull(name))
+        val duration = checkNotNull(readAiVideoDuration(file))
+        val tracker = AiAudioCoverageTracker()
+        var end = 0L
+        readVideoAudio(file, duration) { samples, rate, start ->
+            if (start - end > 40_000L) android.util.Log.i("CombinedVideo", "gap from $end to $start us")
+            end = start + samples.size * 1_000_000L / rate
+            tracker.add(start, end)
+            true
+        }
+        val coverage = checkNotNull(tracker.result())
+        android.util.Log.i("CombinedVideo", "duration=$duration coverage=$coverage")
+        assertTrue(coverage.durationMs + 250 >= duration)
+        assertEquals(1, coverage.segments)
+    }
+
     @Test fun decodeRecognizeIndexReopenAndFindRelatedDocument() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext
