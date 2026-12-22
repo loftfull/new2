@@ -1,0 +1,22 @@
+--------- beginning of system
+--------- beginning of main
+12-22 19:56:23.461  8853  8870 I KnowledgeReceipt: ## Слайд 1
+12-22 19:56:23.461  8853  8870 I KnowledgeReceipt: Настройка микроскопа
+12-22 19:56:23.461  8853  8870 I KnowledgeReceipt:
+12-22 19:56:23.461  8853  8870 I KnowledgeReceipt: ## Слайд 2
+12-22 19:56:23.461  8853  8870 I KnowledgeReceipt: Файл недоступен
+12-22 19:56:23.461  8853  8870 I KnowledgeReceipt:
+12-22 19:56:23.461  8853  8870 I KnowledgeReceipt: ## Слайд 3
+12-22 19:56:23.461  8853  8870 I KnowledgeReceipt: Регулировка окуляра
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: ## Железнодорожный билет
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt:
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: - **Поезд** 125
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: - **Вагон** 12
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: - **Место** 035
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: - **Тип места** Купе
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt:
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: ## Распознанный текст
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt:
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: ПОЕЗД ВАГОН МЕСТО
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: 125 12 035
+12-22 19:58:49.392  8853  8870 I KnowledgeReceipt: Купе

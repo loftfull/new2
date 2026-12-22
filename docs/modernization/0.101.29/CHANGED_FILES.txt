@@ -3,6 +3,7 @@ app/src/androidTest/assets/microscope.mp4
 app/src/androidTest/java/com/inspira/app/recovery/LocalVideoSpeechDeviceTest.kt
 app/src/androidTest/java/com/inspira/app/recovery/MaterialWorkflowDeviceTest.kt
 app/src/androidTest/java/com/inspira/app/recovery/VideoKnowledgeDeviceTest.kt
+app/src/main/java/com/inspira/app/recovery/AacEditTiming.kt
 app/src/main/java/com/inspira/app/recovery/AiCenterTasks.kt
 app/src/main/java/com/inspira/app/recovery/AiCenterVision.kt
 app/src/main/java/com/inspira/app/recovery/AiConnectionGraph.kt
@@ -46,8 +47,10 @@ app/src/main/java/com/inspira/app/recovery/RecoveryChatComposer.kt
 app/src/main/java/com/inspira/app/recovery/RecoveryDetail.kt
 app/src/main/java/com/inspira/app/recovery/RecoverySearch.kt
 app/src/main/java/com/inspira/app/recovery/SemanticEvidence.kt
+app/src/main/java/com/inspira/app/recovery/VideoAudioPcm.kt
 app/src/main/java/com/inspira/app/recovery/VideoFrameCapture.kt
 app/src/main/java/com/inspira/app/recovery/VideoKnowledge.kt
+app/src/test/java/com/inspira/app/recovery/AacEditTimingTest.kt
 app/src/test/java/com/inspira/app/recovery/AiCenterRuntimeTest.kt
 app/src/test/java/com/inspira/app/recovery/AiCenterVisionTest.kt
 app/src/test/java/com/inspira/app/recovery/AiEraseRuntimeTest.kt

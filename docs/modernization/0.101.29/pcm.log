@@ -1,0 +1,6 @@
+--------- beginning of main
+--------- beginning of system
+12-22 20:00:51.062  8853  8870 I KnowledgeVideo: duration=3000 OCR=Настройка микроскопа
+12-22 20:02:34.683  9030  9052 I CombinedVideo: gap from 0 to 1024000 us
+12-22 20:02:36.742  9030  9052 I CombinedVideo: duration=4608 coverage=AiAudioCoverage(durationMs=3584, startMs=1024, endMs=4608, segments=1)
+12-22 20:04:02.742  9030  9052 I KnowledgeVideo: duration=3000 OCR=Настройка микроскопа
