@@ -10,10 +10,13 @@ import android.speech.RecognizerIntent
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class AiAndroidInputTest {
@@ -46,9 +49,48 @@ class AiAndroidInputTest {
             val result = scanLocalText(app, photo, mode = OcrMode.Document, tesseractOnly = true)
             Log.i("AiAndroidInput", "OCR grid ${result.grid} · ${result.text.replace('\n', ' ')}")
             val grid = checkNotNull(result.grid) { result.text }
-            assertEquals(rows.map { listOf(it.first, it.second) }, grid)
+            assertEquals(rows.map { listOf(it.first, it.second) }, grid.map { row -> row.map { it.substringBefore(" (OCR страницы:") } })
             assertTrue(result.text.contains("24,00"))
+            if (result.text.contains("107")) assertTrue(grid[1][0].contains("OCR страницы: 107"))
         } finally { bitmap.recycle(); photo.delete() }
+    }
+
+    @Test fun androidLibraryRetainsPdfTablesAndManualClassification() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val profile = UUID.randomUUID().toString()
+        val secondProfile = UUID.randomUUID().toString()
+        val document = JSONObject().put("id", "test-pdf").put("sha256", "a".repeat(64))
+            .put("mimeType", "application/pdf")
+        val table = listOf(listOf("Код", "Сумма"), listOf("101", "15,50"), listOf("102", "24,00"))
+        val topic = "Домашняя обсерватория"
+        val topics = setOf(topic)
+        val sections = mapOf(topic to listOf("Оптика"))
+        val exampleText = "Бинокулярная коллимация зеркального телескопа на оптической скамье"
+        val (report, pending) = LibraryStore(app, projectId = profile).use { store ->
+            val report = store.saveSharedContent("Таблица измерений", JSONArray().put(document))
+            store.saveResearchPdfPage(report, document, 1, "Код Сумма 101 15,50 102 24,00", table)
+            store.saveResearchPdfPage(report, document, 2, "Текст второй страницы")
+            val corrected = store.saveSharedContent(exampleText, JSONArray())
+            store.setMaterialTopicAndSection(corrected, topic, "Оптика")
+            report to store.saveSharedContent("$exampleText по звезде", JSONArray())
+        }
+        LibraryStore(app, projectId = profile).use { store ->
+            val material = checkNotNull(store.find(report))
+            assertEquals(table, material.savedPdfPage(document, 1)?.grid)
+            assertNull(material.savedPdfPage(document, 2)?.grid)
+            assertNull(material.savedPdfPage(JSONObject(document.toString()).put("sha256", "b".repeat(64)), 1))
+            store.refresh()
+            val target = checkNotNull(store.find(pending))
+            val proposal = target.librarianAssessment(topics, sections, librarianExamples(store.entries.value, topics)).proposal
+            assertEquals(topic, proposal?.topic)
+            assertEquals("Оптика", proposal?.section)
+            assertEquals("Без темы", store.find(pending)?.topic)
+        }
+        LibraryStore(app, projectId = secondProfile).use { store ->
+            store.refresh()
+            assertNull(store.find(report))
+            assertTrue(librarianExamples(store.entries.value, topics).isEmpty())
+        }
     }
 
     @Test fun androidOcrRecognizesRussianPhotoText() {

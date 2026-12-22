@@ -715,11 +715,12 @@ internal class LibraryStore(
     }
 
     @Synchronized fun setMaterialTopic(id: String, topic: String?) {
-        check(find(id) != null) { "Материал больше недоступен" }
+        val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
         edit(id) { record ->
-            record.put("topic", topic?.trim()?.take(100)?.ifBlank { "Без темы" } ?: "Без темы")
-            record.put("recoveryTopicEdited", topic != null)
-            if (topic == null) applyTopicSection(record, null, null)
+            val name = topic?.trim()?.take(100)?.ifBlank { "Без темы" } ?: "Без темы"
+            record.put("topic", name).put("recoveryTopicEdited", topic != null)
+            if (entry.topic != name || name == "Без темы") applyTopicSection(record, name, null)
+            if (entry.topic != name || name == "Без темы") updateLibrarianExample(record, name, null)
         }
     }
 
@@ -727,7 +728,7 @@ internal class LibraryStore(
         val entry = find(id) ?: return false
         val name = topic.trim()
         if (entry.collectionOnly || entry.topic != "Без темы" || name.isBlank() || name == "Без темы" || name.length > 100) return false
-        setMaterialTopicAndSection(id, name, null)
+        updateMaterialMetadata(id, null, MaterialOrganizationEdit(name, null), learnTopicChange = false)
         return true
     }
 
@@ -744,7 +745,8 @@ internal class LibraryStore(
                         topicSectionKey(it.name) == topicSectionKey(section)
                     }) continue
                 if (!applyLibrarianTopic(proposal.id, proposal.topic)) continue
-                if (section != null) setMaterialTopicAndSection(proposal.id, proposal.topic, section)
+                if (section != null) updateMaterialMetadata(proposal.id, null,
+                    MaterialOrganizationEdit(proposal.topic, section), learnTopicChange = false)
                 applied[proposal.id] = checkNotNull(find(proposal.id)).json.toString()
             }
             db.setTransactionSuccessful()
@@ -773,7 +775,9 @@ internal class LibraryStore(
     @Synchronized fun setMaterialTopicAndSection(id: String, topic: String?, sectionName: String?) =
         updateMaterialMetadata(id, null, MaterialOrganizationEdit(topic, sectionName))
 
-    @Synchronized fun updateMaterialMetadata(id: String, title: String?, organization: MaterialOrganizationEdit?) {
+    @Synchronized fun updateMaterialMetadata(id: String, title: String?, organization: MaterialOrganizationEdit?,
+        learnTopicChange: Boolean = true,
+    ) {
         val entry = checkNotNull(find(id)) { "Материал больше недоступен" }
         if (title == null && organization == null) return
         edit(id) { record ->
@@ -794,6 +798,9 @@ internal class LibraryStore(
                 }
                 record.put("topic", name).put("recoveryTopicEdited", organization.topic != null)
                 applyTopicSection(record, name, section)
+                if (learnTopicChange && (entry.topic != name || entry.topicSection != section)) {
+                    updateLibrarianExample(record, name, section)
+                }
             }
         }
     }
@@ -990,7 +997,7 @@ internal class LibraryStore(
         }
     }
 
-    @Synchronized fun saveResearchPdfPage(id: String, asset: JSONObject, page: Int, text: String) {
+    @Synchronized fun saveResearchPdfPage(id: String, asset: JSONObject, page: Int, text: String, grid: List<List<String>>? = null) {
         val entry = checkNotNull(find(id)) { "Материал недоступен" }
         val attachment = referencedAiAsset(entry, asset.text("id"), asset.text("sha256"))
         require(attachment?.text("mimeType") == "application/pdf" && page > 0)
@@ -999,7 +1006,8 @@ internal class LibraryStore(
         edit(id) { record ->
             val old = record.optJSONArray(ResearchPdfPagesKey)?.objects().orEmpty()
             val updated = JSONObject().put("id", asset.text("id")).put("sha256", asset.text("sha256"))
-                .put("page", page).put("text", body)
+                .put("page", page).put("text", body).put("truncated", text.trim().length > body.length)
+            grid?.let { table -> updated.put("grid", JSONArray(table.map(::JSONArray))) }
             val pages = old.filterNot { raw -> raw.text("id") == asset.text("id") && raw.optInt("page") == page }
             record.put(ResearchPdfPagesKey, JSONArray((pages + updated).takeLast(40)))
         }

@@ -177,19 +177,21 @@ internal fun LibraryEntry.defaultResearchSource(): AiCenterSource? = researchEvi
     }
 
 internal const val ResearchPdfPagesKey = "recoveryResearchPdfPages"
-internal data class ResearchPdfPage(val asset: JSONObject, val number: Int, val text: String)
+internal data class ResearchPdfPage(val asset: JSONObject, val number: Int, val text: String, val grid: List<List<String>>? = null, val truncated: Boolean = false)
 
 internal fun LibraryEntry.researchPdfPages(): Sequence<ResearchPdfPage> =
     json.optJSONArray(ResearchPdfPagesKey)?.objects().orEmpty().asSequence().take(40).mapNotNull { raw ->
         val asset = referencedAiAsset(this, raw.text("id"), raw.text("sha256")) ?: return@mapNotNull null
         val page = raw.optInt("page")
         val text = raw.text("text")
-        if (asset.text("mimeType") == "application/pdf" && page > 0 && text.isNotBlank()) ResearchPdfPage(asset, page, text) else null
+        if (asset.text("mimeType") == "application/pdf" && page > 0 && text.isNotBlank()) ResearchPdfPage(asset, page, text, raw.ocrGrid(), raw.optBoolean("truncated")) else null
     }
 
-internal fun LibraryEntry.researchPdfPage(asset: JSONObject, page: Int): String? =
+internal fun LibraryEntry.researchPdfPage(asset: JSONObject, page: Int): String? = savedPdfPage(asset, page)?.text
+
+internal fun LibraryEntry.savedPdfPage(asset: JSONObject, page: Int): ResearchPdfPage? =
     researchPdfPages().firstOrNull { it.number == page && it.asset.text("id") == asset.text("id") &&
-        it.asset.text("sha256") == asset.text("sha256") }?.text
+        it.asset.text("sha256") == asset.text("sha256") }
 
 private val numericCitation = Regex("""(?<![!\[])\[(\d{1,4})\](?![\[(])""")
 private val explicitResearchQuote = Regex(

@@ -330,6 +330,52 @@ private fun Bitmap.prepareForOcr(): Bitmap {
     }
 }
 
+private val ocrNumericCell = Regex("""[0-9]{2,12}(?:[.,][0-9]{1,4})?""")
+
+// Check isolated digit crops with a single-word layout. Keep the page reading when the crop is ambiguous.
+private fun refineNumericGrid(root: File, page: Bitmap, cells: List<List<OcrFragment>>): List<List<String>> {
+    val numericCount = cells.drop(1).sumOf { row -> row.count { ocrNumericCell.matches(it.text) } }
+    if (numericCount == 0) return cells.map { row -> row.map(OcrFragment::text) }
+    val engine = TessBaseAPI()
+    try {
+        if (!engine.init(root.path, "eng", TessBaseAPI.OEM_LSTM_ONLY)) return cells.map { row -> row.map(OcrFragment::text) }
+        engine.setVariable("tessedit_char_whitelist", "0123456789.,")
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        var attempts = 0
+        return cells.mapIndexed { index, row -> row.map { cell ->
+            val original = cell.text
+            if (index == 0 || !ocrNumericCell.matches(original) || attempts >= 16) original else {
+                attempts++
+                val margin = (cell.height / 6).coerceIn(2, 12)
+                val source = android.graphics.Rect((cell.left - margin).coerceAtLeast(0), (cell.top - margin).coerceAtLeast(0),
+                    (cell.right + margin).coerceAtMost(page.width), (cell.bottom + margin).coerceAtMost(page.height))
+                val forms = listOf(PageSegMode.PSM_SINGLE_WORD, PageSegMode.PSM_SINGLE_LINE).map { mode ->
+                    val w = source.width()
+                    val h = source.height()
+                    val crop = Bitmap.createBitmap(w + 24, h + 24, Bitmap.Config.ARGB_8888)
+                    try {
+                        val canvas = android.graphics.Canvas(crop)
+                        canvas.drawColor(android.graphics.Color.WHITE)
+                        canvas.drawBitmap(page, source, android.graphics.Rect(12, 12, 12 + w, 12 + h), paint)
+                        engine.pageSegMode = mode
+                        engine.setImage(crop)
+                        engine.utF8Text.orEmpty().trim()
+                    } finally { crop.recycle() }
+                }
+                val verified = forms.first()
+                val candidate = verified.takeIf { value ->
+                    forms.all { it == value } && value.length == original.length &&
+                        ocrNumericCell.matches(value) && value.indices.all {
+                            value[it].isDigit() == original[it].isDigit() &&
+                                (value[it].isDigit() || value[it] == original[it])
+                        }
+                } ?: original
+                if (candidate == original) original else "$candidate (OCR страницы: $original)"
+            }
+        } }
+    } finally { engine.recycle() }
+}
+
 internal enum class OcrMode(val label: String) { Automatic("Авто"), Document("Документ") }
 
 private val documentCommandHint = Regex("""(?m)(?:^|\s)[/|\[][A-Za-z][A-Za-z0-9_-]{1,30}[:\s]""")
@@ -368,7 +414,7 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                         "Не удалось запустить распознавание текста"
                     }
                     engine.setVariable("user_defined_dpi", "300")
-                    data class Pass(val text: String, val confidence: Int, val table: String?, val columnLayout: Boolean, val grid: List<List<String>>?) {
+                    data class Pass(val text: String, val confidence: Int, val table: String?, val columnLayout: Boolean, val grid: List<List<OcrFragment>>?) {
                         val usefulCharacters = text.count(Char::isLetterOrDigit)
                         val score = confidence * minOf(usefulCharacters, 80) / 80 + minOf(usefulCharacters, 80)
                     }
@@ -391,7 +437,7 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                             } finally { iterator.delete() }
                         }
                         return Pass(text, if (text.isEmpty()) 0 else engine.meanConfidence(), arrangeOcrTable(words),
-                            hasOcrColumnLayout(words), detectOcrGrid(words))
+                            hasOcrColumnLayout(words), detectOcrGridCells(words))
                     }
                     val primary = recognize(if (region.hasSelection && mode == OcrMode.Automatic) PageSegMode.PSM_SINGLE_BLOCK else PageSegMode.PSM_AUTO)
                     val result = if (primary.table != null ||
@@ -411,7 +457,8 @@ internal fun scanLocalText(context: Context, file: File, region: ImageEdit = Ima
                     }
                     check(result.text.length <= 100_000) { "Слишком много текста. Выделите меньшую область." }
                     return MediaOcrResult(result.table ?: result.text.takeIf { result.usefulCharacters > 0 }?.let(::formatDocumentOcr).orEmpty(),
-                        "tessdata_best", "Tesseract 5.5.1", result.grid.takeIf { result.table == null })
+                        "tessdata_best", "Tesseract 5.5.1",
+                        result.grid?.takeIf { result.table == null }?.let { refineNumericGrid(root, prepared, it) })
                 } finally {
                     engine.recycle()
                 }

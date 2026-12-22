@@ -157,7 +157,10 @@ internal fun arrangeOcrTable(fragments: List<OcrFragment>): String? {
 }
 
 // Wide gutters and recurring column starts are required before presenting a grid.
-internal fun detectOcrGrid(fragments: List<OcrFragment>): List<List<String>>? {
+internal fun detectOcrGrid(fragments: List<OcrFragment>): List<List<String>>? =
+    detectOcrGridCells(fragments)?.map { row -> row.map { it.text } }
+
+internal fun detectOcrGridCells(fragments: List<OcrFragment>): List<List<OcrFragment>>? {
     val boxes = fragments.filter { it.height > 0 && it.text.isNotBlank() }
     if (boxes.size !in 6..2_000) return null
     val rowHeight = boxes.map(OcrFragment::height).sorted()[boxes.size / 2]
@@ -191,7 +194,10 @@ internal fun detectOcrGrid(fragments: List<OcrFragment>): List<List<String>>? {
         }
         if (!numericColumn && (header.size < 3 || block.size < 3)) continue
         return (listOf(header) + block).map { row ->
-            row.map { cell -> cell.joinToString(" ", transform = OcrFragment::text).take(120) }
+            row.map { cell ->
+                OcrFragment(cell.first().left, cell.minOf(OcrFragment::top), cell.maxOf(OcrFragment::right),
+                    cell.maxOf(OcrFragment::bottom), cell.joinToString(" ", transform = OcrFragment::text).take(120))
+            }
         }
     }
     return null

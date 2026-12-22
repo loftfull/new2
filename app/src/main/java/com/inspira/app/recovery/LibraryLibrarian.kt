@@ -47,7 +47,64 @@ internal fun LibraryEntry.librarianProposal(availableTopics: Set<String> = empty
     return result.topic?.takeIf { result.confidence >= 6 }?.let { TopicProposal(it, result.confidence) }
 }
 
-internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sections: Map<String, List<String>>): LibrarianAssessment {
+internal fun updateLibrarianExample(record: org.json.JSONObject, topic: String, section: String?) {
+    val current = LibraryEntry(record)
+    if (topic == "Без темы" || current.collectionOnly || current.savedInNotes) {
+        record.remove("recoveryLibrarianExample")
+    } else {
+        record.put("recoveryLibrarianExample", org.json.JSONObject().put("topic", topic)
+            .put("section", section.orEmpty()).put("at", System.currentTimeMillis()))
+    }
+}
+
+private val librarianWord = Regex("""[\p{L}][\p{L}\p{M}-]{3,}""")
+private val librarianFiller = setOf("который", "которые", "можно", "материал", "смотреть", "публикация", "ссылка",
+    "instagram", "youtube", "telegram", "полезно", "подробнее", "сегодня", "узнайте")
+
+private fun LibraryEntry.librarianContentTerms(): Set<String> {
+    val fields = listOf(title, description, sharedCaption, aiCenterMaterialText(this)) +
+        activeSearchScans().take(3) + researchPdfPages().take(3).map { it.text }.toList() + boundTopicSpeech().take(3)
+    return fields.asSequence().flatMap { librarianWord.findAll(it.take(1400)) }
+        .map { it.value.lowercase(java.util.Locale.ROOT).replace('ё', 'е') }
+        .filterNot(librarianFiller::contains).distinct().take(120).toSet()
+}
+
+internal data class LibrarianExample(val id: String, val topic: String, val section: String?, val terms: Set<String>)
+
+internal fun librarianExamples(entries: List<LibraryEntry>, topics: Set<String>): List<LibrarianExample> = entries.asSequence()
+    .mapNotNull { entry ->
+        val example = entry.json.optJSONObject("recoveryLibrarianExample") ?: return@mapNotNull null
+        val section = example.text("section").takeIf(String::isNotBlank)
+        if (entry.topic !in topics || example.text("topic") != entry.topic || section != entry.topicSection ||
+            entry.savedInNotes || entry.collectionOnly || !entry.json.optBoolean("recoveryTopicEdited")) return@mapNotNull null
+        entry to example.optLong("at")
+    }.sortedByDescending { it.second }.take(200).mapNotNull { (entry, _) ->
+        val words = entry.librarianContentTerms()
+        if (words.size < 3) null else LibrarianExample(entry.id, entry.topic, entry.topicSection, words)
+    }.toList()
+
+private fun LibraryEntry.learnedLibrarianTopic(examples: List<LibrarianExample>): TopicProposal? {
+    if (examples.isEmpty() || !canApplyLibrarianSuggestion) return null
+    val words = librarianContentTerms()
+    if (words.size < 3) return null
+    val matches = examples.mapNotNull { example ->
+        if (example.id == id) return@mapNotNull null
+        val shared = words.count(example.terms::contains)
+        val total = words.size + example.terms.size - shared
+        val similarity = shared * 100 / total
+        if (shared < 3 || similarity < 25) null else example to similarity
+    }.sortedByDescending { it.second }
+    val (best, similarity) = matches.firstOrNull() ?: return null
+    if (matches.any { (other, score) -> other.topic != best.topic && score >= similarity - 8 }) return null
+    val section = best.section.takeUnless {
+        matches.any { (other, score) -> other.topic == best.topic && other.section != best.section && score >= similarity - 8 }
+    }
+    return TopicProposal(best.topic, 9 + similarity / 10, "По похожим материалам, распределённым вручную", section)
+}
+
+internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sections: Map<String, List<String>>,
+    examples: List<LibrarianExample> = emptyList(),
+): LibrarianAssessment {
     val scans = activeSearchScans().filter(String::isNotBlank).take(4)
     val speech = boundTopicSpeech().filter(String::isNotBlank)
     val body = readerBody.ifBlank { description }.ifBlank { sharedCaption }
@@ -56,7 +113,8 @@ internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sect
         pages to "Страницы документа", speech.joinToString(" ") to "Транскрипция")
     val (text, channel) = excerpts.firstOrNull { it.first.isNotBlank() } ?: ("" to "Заголовок")
     val compact = text.replace(Regex("\\s+"), " ").trim().take(180)
-    val inferred = librarianProposal(availableTopics)?.let { proposal ->
+    val learned = learnedLibrarianTopic(examples)
+    val inferred = (learned ?: librarianProposal(availableTopics))?.let { proposal ->
         availableTopics.singleOrNull { it.equals(proposal.topic, ignoreCase = true) }?.let { proposal.copy(topic = it) }
     }
     val evidence = excerpts.filter { it.first.isNotBlank() }.joinToString(" · ") { it.second }.ifBlank { channel }
@@ -77,7 +135,8 @@ internal fun LibraryEntry.librarianAssessment(availableTopics: Set<String>, sect
         compact.isBlank() -> "Недостаточно данных"
         else -> "Нет уверенного совпадения с темами"
     }
-    return LibrarianAssessment(inferred?.copy(evidence = evidence, section = section), compact, reason)
+    val learnedSection = learned?.section?.takeIf { it in sections[learned.topic].orEmpty() }
+    return LibrarianAssessment(inferred?.copy(evidence = learned?.evidence ?: evidence, section = learnedSection ?: section), compact, reason)
 }
 
 @Composable
@@ -102,7 +161,8 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
             val topics = store.instagramTopics()
             val sections = profileEntries.asSequence().filter { it.topicSection != null }
                 .groupBy(LibraryEntry::topic).mapValues { (_, materials) -> materials.mapNotNull(LibraryEntry::topicSection).distinct() }
-            page.associate { entry -> ensureActive(); entry.id to entry.librarianAssessment(topics, sections) }
+            val examples = librarianExamples(profileEntries, topics)
+            page.associate { entry -> ensureActive(); entry.id to entry.librarianAssessment(topics, sections, examples) }
         }
     }
     val group = remember(page, suggestions) {
@@ -120,7 +180,7 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
             RecoverySheetTitle("AI-библиотекарь", Modifier.weight(1f))
         }
         Text("Без темы · ${materialCount(unclassified.size)}", Modifier.padding(bottom = 6.dp), color = HubPalette.Muted)
-        Text("Предложения на устройстве. Выберите тему и подтвердите сохранение.",
+        Text("Предложения учитывают темы, которые вы назначили вручную.",
             Modifier.padding(bottom = 8.dp), color = HubPalette.Muted, fontSize = 13.sp)
         feedback?.let { Text(it, Modifier.padding(bottom = 6.dp), color = HubPalette.Accent, fontSize = 13.sp) }
         if (group.isNotEmpty()) HubPrimaryButton("Применить предложения · ${group.size}",
@@ -214,8 +274,10 @@ internal fun LibraryLibrarian(entries: List<LibraryEntry>, store: LibraryStore, 
                             synchronized(store) {
                                 val current = store.find(entry.id) ?: return@synchronized false
                                 if (!current.canApplyLibrarianSuggestion || current.json.toString() != entry.json.toString()) return@synchronized false
-                                if (includeSection && suggestedSection != null) store.setMaterialTopicAndSection(entry.id, target, suggestedSection)
-                                else if (!store.applyLibrarianTopic(entry.id, target)) return@synchronized false
+                                val section = suggestedSection.takeIf { includeSection }
+                                val manualChange = proposal == null || target != proposal.topic || section != proposal.section
+                                store.updateMaterialMetadata(entry.id, null, MaterialOrganizationEdit(target, section),
+                                    learnTopicChange = manualChange)
                                 true
                             }
                         }

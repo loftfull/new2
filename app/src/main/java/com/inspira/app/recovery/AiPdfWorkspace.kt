@@ -101,8 +101,9 @@ internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: L
     var error by remember(entry.id, digest) { mutableStateOf<String?>(null) }
     val results = remember(entry.id, digest) { mutableStateMapOf<Int, MediaOcrResult>() }
     val saved = remember(entry.id, digest) { mutableStateMapOf<Int, String>() }
-    val result = results[page] ?: attachment?.let { entry.researchPdfPage(it, page + 1) }?.let {
-        MediaOcrResult(it, "pdf", "Сохранённое распознавание")
+    val storedPage = attachment?.let { entry.savedPdfPage(it, page + 1) }
+    val result = results[page] ?: storedPage?.let {
+        MediaOcrResult(it.text, "pdf", "Сохранённое распознавание", it.grid)
     }
     val data = remember(result) { result?.let { structureAiDocument(it.text) } }
     val preview by produceState<Result<Pair<Int, Bitmap>>?>(null, file, page) {
@@ -149,7 +150,7 @@ internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: L
                             else {
                                 withContext(Dispatchers.IO) {
                                     checkedFile()
-                                    store.saveResearchPdfPage(entry.id, checkNotNull(attachment), index + 1, scanned.text)
+                                    store.saveResearchPdfPage(entry.id, checkNotNull(attachment), index + 1, scanned.text, scanned.grid)
                                 }
                                 results[index] = scanned
                                 saved.remove(index)
@@ -170,7 +171,7 @@ internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: L
                 }
                 if (dataTab) {
                     Text(data.type, style = HubType.Section)
-                    if (data.fields.isEmpty() && data.table == null) Text("Структурированные поля не найдены. Проверьте исходный текст.",
+                    if (data.fields.isEmpty() && data.table == null && result.grid == null) Text("Структурированные поля не найдены. Проверьте исходный текст.",
                         style = HubType.Body, color = HubPalette.Muted)
                     else Text("Сверьте распознанные значения с оригиналом страницы.", style = HubType.Metadata, color = HubPalette.Muted)
                     SelectionContainer {
@@ -181,9 +182,17 @@ internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: L
                             }
                         }
                     }
-                    data.table?.let { AiResultDocument(it) }
-                } else SelectionContainer {
-                    Text(result.text, style = HubType.Body, modifier = Modifier.testTag("ai-pdf-original-text"))
+                    (result.grid?.let(::ocrGridMarkdown) ?: data.table)?.let {
+                        Text("Распознанный фрагмент таблицы", style = HubType.Metadata, color = HubPalette.Muted)
+                        AiResultDocument(it)
+                    }
+                } else {
+                    if (results[page] == null && storedPage?.truncated == true) {
+                        Text("Сохранённый фрагмент текста страницы", style = HubType.Metadata, color = HubPalette.Muted)
+                    }
+                    SelectionContainer {
+                        Text(result.text, style = HubType.Body, modifier = Modifier.testTag("ai-pdf-original-text"))
+                    }
                 }
                 TextButton(enabled = operation == null, onClick = {
                     val index = page
@@ -193,8 +202,9 @@ internal fun AiPdfWorkspace(entry: LibraryEntry, attachmentId: String?, store: L
                         val noteId = withContext(Dispatchers.IO) {
                             checkedFile()
                             val raw = recoveryAiPrefix(result.text, AiCenterAnswerLimit)
+                            val noteText = result.grid?.let { grid -> ocrGridMarkdown(grid) + "\n\n## Распознанный текст\n" + raw } ?: raw
                             val source = aiCenterSource(entry, AiPdfPageKind, result.text, attachment).copy(documentPage = index + 1)
-                            store.saveAiCenterResult(AiCenterResult(AiCenterTask.Text, raw, listOf(source), result.engine), raw)
+                            store.saveAiCenterResult(AiCenterResult(AiCenterTask.Text, raw, listOf(source), result.engine), recoveryAiPrefix(noteText, AiCenterAnswerLimit))
                         }
                         saved[index] = noteId
                     }
