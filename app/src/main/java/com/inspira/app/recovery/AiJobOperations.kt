@@ -24,7 +24,8 @@ internal suspend fun executeCenterRequest(app: Context, store: LibraryStore, pen
                     val asset = referencedAiAsset(entry, source.attachmentId, source.sha256)
                     val file = asset?.let(store::localFile)
                     file == pending.photo.file && source.sha256.isNotBlank() && hash(file) == source.sha256
-                } else currentAiReferenceExcerpt(source.reference(), entry) == source.excerpt
+                } else if (source.kind == AiVideoAnalysisTextKind) store.verifiedPreparedVideoExcerpt(entry, source.reference()) == source.excerpt
+                else currentAiReferenceExcerpt(source.reference(), entry) == source.excerpt
             }) { "Один из источников изменился. Подберите материалы снова." }
         }
     }
@@ -72,7 +73,8 @@ internal suspend fun prepareCenterRetry(app: Context, store: LibraryStore, recor
             photo = CenterMedia(entry, asset, file)
             aiSourceFromReference(reference)
         } else {
-            val excerpt = checkNotNull(currentAiReferenceExcerpt(reference, entry)) {
+            val excerpt = checkNotNull(if (reference.text("kind") == AiVideoAnalysisTextKind) store.verifiedPreparedVideoExcerpt(entry, reference)
+                else currentAiReferenceExcerpt(reference, entry)) {
                 "Текст источника изменился. Откройте материал и подготовьте новый запрос."
             }
             aiSourceFromReference(reference, excerpt)
@@ -242,6 +244,7 @@ internal fun combineWholeVideoResults(entry: LibraryEntry, asset: JSONObject, du
     require(parts.isNotEmpty())
     val partials = parts.count(AiJobOutcome::partial)
     val limitPerPart = (AiCenterAnswerLimit - 800) / parts.size - 100
+    val evidence = parts.flatMap { it.result.videoEvidence }
     val content = buildString {
         appendLine("## Всё видео · ${playbackTime(duration)}")
         appendLine("Проверено участков: ${parts.size}. Частичный результат: $partials.")
@@ -257,7 +260,7 @@ internal fun combineWholeVideoResults(entry: LibraryEntry, asset: JSONObject, du
         .distinct().sortedBy(AiVideoMark::timeMs).take(AiVideoMarkLimit)
     val sources = if (parts.all { it.result.sources.isEmpty() }) emptyList() else
         listOf(aiCenterSource(entry, AiVideoEvidenceKind, content, asset).copy(videoMarks = marks))
-    return AiJobOutcome(AiCenterResult(AiCenterTask.Video, content, sources, "Локальный анализ всего видео"), partials > 0)
+    return AiJobOutcome(AiCenterResult(AiCenterTask.Video, content, sources, "Локальный анализ всего видео", evidence), partials > 0)
 }
 
 internal fun aiJobVideoOutcome(entry: LibraryEntry, asset: JSONObject, output: AiVideoEvidence): AiJobOutcome =

@@ -59,6 +59,18 @@ class LocalVideoSpeechTest {
         assertEquals(result.cues, parseAiTranscript(result.asWebVtt()).cues)
     }
 
+    @Test fun splitsSpeechAtActualWordBoundariesForReview() {
+        val words = (0 until 27).map { index ->
+            JSONObject().put("word", "слово$index").put("start", index * .5 + .125).put("end", index * .5 + .40)
+        }
+        val cues = speechReviewCues(words, 180_000, 180_000, 196_000)
+        assertEquals(3, cues.size)
+        assertEquals(180_125L, cues.first().startMs)
+        assertEquals(193_400L, cues.last().endMs)
+        assertEquals("слово26", cues.last().text)
+        assertTrue(cues.all { it.endMs!! - it.startMs!! <= 7_000 })
+    }
+
     @Test fun savedSpeechReclassifiesTheBoundVideoAndRespectsManualTopic() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(context).use { store ->

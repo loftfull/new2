@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -106,5 +108,55 @@ class AiVideoEvidenceTest {
             inspectAiVideo(12_000, recognizeSpeech = { throw CancellationException() }, recognizeFrames = { frameRuns++; frames })
             fail("Expected cancellation")
         } catch (_: CancellationException) { assertEquals(0, frameRuns) }
+    }
+
+    @Test fun ignoresNoiseInReportAndPrefersSpeechOverFrameTextInChapters() {
+        val noisy = AiFrameText(3_000, "25\nгIIН1ваО8ц3О4ИИ4И\n|!..|\nУстановить программу")
+        val duplicate = AiFrameText(4_000, "Очередная длинная надпись для проверки приоритета речи")
+        val scan = AiFrameScan(4, 0, listOf(noisy, duplicate, AiFrameText(6000, "!!!!\nA\n0")))
+        val evidence = AiVideoEvidence(12_000, speech, scan, null, null)
+        assertEquals("Установить программу", noisy.usefulText)
+        assertTrue(noisy.text.contains("гIIН"))
+        assertEquals(listOf(AiVideoChapter(7000, "Речь автора")), evidence.chapters())
+        assertTrue(scan.coverage().contains("сомнительных кадров: 1"))
+        val result = aiVideoEvidenceResult(entry, video, evidence)
+        assertFalse(result.text.contains("гIIН"))
+        assertFalse(result.sources.single().videoMarks.any { it.timeMs == 6000L })
+        assertTrue(result.text.contains("Речь автора"))
+        assertTrue(listOf("UI", "Qwen", "3,14%", "A‑12", "a != b", "Скачайте файл").all(::readableVideoOcrLine))
+    }
+
+    @Test fun savedAnalysisSurvivesReloadAndChatUsesTheBoundVideoInsteadOfCaption() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val second = JSONObject(video.toString()).put("id", "other").put("sha256", "b".repeat(64))
+            val material = LibraryEntry(JSONObject(entry.json.toString())
+                .put("originalText", "Только подпись публикации").put("attachments", JSONArray(listOf(video, second))))
+            store.upsert(material)
+            val inputSource = aiCenterSource(material, AiVideoEvidenceKind, "", video)
+            val jobs = AiJobStore(store, Dispatchers.Default)
+            val input = AiJobInput(AiCenterTask.Video, AiJobKind.VideoLocal, listOf(inputSource.reference()))
+            val execution = jobs.start(input) {
+                aiJobVideoOutcome(material, video, AiVideoEvidence(12_000, speech, frames, null, null))
+            }
+            withTimeout(10_000) { execution.completion.await() }
+            val quick = jobs.start(input) {
+                aiJobVideoOutcome(material, video, AiVideoEvidence(12_000, null, frames, null, null, level = AiVideoLevel.Quick))
+            }
+            withTimeout(10_000) { quick.completion.await() }
+            store.aiJobs.refresh()
+            val reread = checkNotNull(store.find(material.id))
+            val context = resolveMaterialAiContext(reread, store, video.text("id"), audio = { MaterialAudio.Unknown })
+            assertTrue(context.source?.text?.contains("Речь автора") == true)
+            assertTrue(context.source?.text?.contains("Надпись") == true)
+            assertFalse(context.source?.text?.contains("Только подпись публикации") == true)
+            val reference = checkNotNull(context.videoAnalysisSource).reference()
+            assertNotNull(store.verifiedPreparedVideoExcerpt(reread, reference))
+            assertNull(resolveMaterialAiContext(reread, store, "other", audio = { MaterialAudio.Unknown }).videoAnalysisSource)
+            assertNull(store.verifiedPreparedVideoExcerpt(reread, reference.put("attachmentId", "other")))
+            assertTrue(store.saveVideoTranscript(reread.id, "video", video.text("sha256"), parseAiTranscript("Проверенная речь")))
+            val edited = resolveMaterialAiContext(checkNotNull(store.find(reread.id)), store, "video", audio = { MaterialAudio.Unknown })
+            assertTrue(edited.source?.text?.contains("Проверенная речь") == true)
+        }
     }
 }

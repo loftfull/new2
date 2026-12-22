@@ -324,6 +324,33 @@ class AiCenterRuntimeTest {
         store.close()
     }
 
+    @Test fun editsTranscriptCueWithoutExposingWebVttOrChangingTiming() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            val id = store.saveUrl("https://www.youtube.com/watch?v=23456789012")
+            val initial = checkNotNull(store.find(id))
+            val original = parseAiTranscript("WEBVTT\n\n00:00:01.125 --> 00:00:03.875\nПервая команда")
+            assertTrue(store.saveVideoTranscript(id, null, null, original, initial.url))
+            val entry = checkNotNull(store.find(id))
+            compose.setContent {
+                RecoveryTheme {
+                    RecoveryAiCenter(listOf(entry), store, rememberRecoveryAiChatSession(),
+                        origin = entry, initialMode = AiCenterMode.Video, onOpenSaved = {})
+                }
+            }
+            compose.onNodeWithText("Текст").performClick()
+            compose.onNodeWithText("Редактировать транскрипцию").performScrollTo().performClick()
+            compose.onNodeWithText("WEBVTT", substring = true).assertDoesNotExist()
+            compose.onNodeWithTag("ai-transcript-cue-0").performTextReplacement("Команда исправлена")
+            compose.onNodeWithText("Сохранить транскрипцию").performClick()
+            compose.waitUntil(5_000) {
+                store.find(id)?.availableVideoTranscript(null)?.cues?.singleOrNull()?.text == "Команда исправлена"
+            }
+            val changed = checkNotNull(store.find(id)?.availableVideoTranscript(null))
+            assertEquals(original.cues.single().copy(text = "Команда исправлена"), changed.cues.single())
+        }
+    }
+
     @Test fun modelSetupIsAvailableBeforePickingAPhoto() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(app).use { store ->

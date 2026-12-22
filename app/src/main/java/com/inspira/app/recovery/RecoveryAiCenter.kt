@@ -54,6 +54,7 @@ internal data class CenterRequest(
 
 internal class AiWorkspaceDraft {
     val transcripts = mutableStateMapOf<Pair<String, String?>, String>()
+    val transcriptEdits = mutableStateMapOf<Pair<String, String?>, ParsedTranscript>()
     val answers = mutableStateMapOf<AiAnswerKey, AiAnswerDraft>()
     private val answerOrder = ArrayDeque<AiAnswerKey>()
 
@@ -70,7 +71,6 @@ internal class AiWorkspaceDraft {
 
     val researchSelections = mutableStateMapOf<AiCenterTask, StudioSourceSelection>()
     val videoScans = mutableStateMapOf<Pair<String, String?>, AiFrameScan>()
-    val videoEvidence = mutableStateMapOf<Pair<String, String?>, AiVideoEvidence>()
 }
 
 internal data class AiAnswerKey(
@@ -498,8 +498,11 @@ private fun AiCenterWorkspace(
     var photoId by rememberSaveable { mutableStateOf(initialAttachment.takeIf { mode == AiCenterMode.Recognition }) }
     var videoId by rememberSaveable { mutableStateOf(initialAttachment.takeIf { mode == AiCenterMode.Video }) }
     var addTranscript by rememberSaveable { mutableStateOf(false) }
-    var transcriptOpen by rememberSaveable { mutableStateOf(false) }
-    var videoTab by rememberSaveable { mutableStateOf(if (initialAction == MaterialAiAction.Frames) "Кадры" else "Главное") }
+    var videoTab by rememberSaveable { mutableStateOf(when (initialAction) {
+        MaterialAiAction.Frames -> "Кадры"
+        MaterialAiAction.Speech -> "Текст"
+        else -> "Главное"
+    }) }
     var videoLevel by rememberSaveable { mutableStateOf(AiVideoLevel.Standard) }
     var speechOptions by rememberSaveable { mutableStateOf(initialAction == MaterialAiAction.Speech) }
     var combinedVideo by rememberSaveable { mutableStateOf(false) }
@@ -567,8 +570,9 @@ private fun AiCenterWorkspace(
     val journalNote = journalJob?.noteId?.let { id -> projectEntries.firstOrNull { it.id == id } }
     val previousNote = draft.savedId?.let { id -> projectEntries.firstOrNull { it.id == id } }
     val canUpdateNote = previousNote != null && !previousNote.hasReaderBodyOverride && previousNote.aiNoteText() == draft.savedAiText
-    val transcriptKey = only?.id.orEmpty() to video?.text("sha256")
+    val transcriptKey = only?.id.orEmpty() to video?.let { "${it.text("id")}:${it.text("sha256")}" }
     val transcriptDraft = workspace.transcripts[transcriptKey].orEmpty()
+    val transcriptEdit = workspace.transcriptEdits[transcriptKey]
     val transcript = remember(only, video) { only?.availableVideoTranscript(video?.text("id")) }
     val localVideo = remember(video, store) { video?.let { store.usableVideoFile(it) } }
     val audioTrack by produceState(MaterialAudio.Unknown, localVideo, initialAction) {
@@ -582,9 +586,16 @@ private fun AiCenterWorkspace(
     val videoWindows = aiVideoWindowCount(videoDuration ?: 0)
     var windowIndex by rememberSaveable(only?.id, video?.text("id"), video?.text("sha256")) { mutableLongStateOf(0) }
     val analysisIndex = windowIndex.coerceIn(0, (videoWindows - 1).coerceAtLeast(0))
-    val videoEvidenceKey = only?.id.orEmpty() to video?.let { "${it.text("id")}:${it.text("sha256")}" }
-    val sampledFrames = workspace.videoScans[videoEvidenceKey]
-    val videoEvidence = workspace.videoEvidence[videoEvidenceKey]
+    val videoEvidenceKey = only?.id.orEmpty() to video?.let { "${it.text("id")}:${it.text("sha256")}:$analysisIndex:${videoLevel.name}" }
+    val storedVideo = remember(jobs, only, video) {
+        if (only != null && video != null) store.aiJobs.completedVideoAnalyses(only, video).firstOrNull()?.result else null
+    }
+    val parts = storedVideo?.videoEvidence.orEmpty()
+    val storedFrames = parts.mapNotNull(AiVideoEvidence::frames)
+    val sampledFrames = workspace.videoScans[videoEvidenceKey]?.let(::listOf) ?: storedFrames
+    val preparedVideo = remember(jobs, only, video) {
+        if (only != null && video != null) store.preparedVideoSource(only, video) else null
+    }
     var editResult by rememberSaveable(answerKey) { mutableStateOf(false) }
     var studioTab by rememberSaveable { mutableStateOf(KnowledgeStudioTab.Sources) }
     val researchMode = mode == AiCenterMode.Research
@@ -624,6 +635,12 @@ private fun AiCenterWorkspace(
         editResult = false
         if (researchMode) studioTab = KnowledgeStudioTab.Results
     }
+    LaunchedEffect(answerKey, storedVideo, busy) {
+        if (mode == AiCenterMode.Video && !busy && draft.result == null && storedVideo != null) {
+            val record = jobs.firstOrNull { it.result === storedVideo }
+            showResult(storedVideo, record?.id)
+        }
+    }
     fun performAi(label: String, input: AiJobInput, onFinished: ((AiJobOutcome) -> Unit)? = null,
         block: suspend () -> AiJobOutcome) {
         perform(label) {
@@ -644,7 +661,6 @@ private fun AiCenterWorkspace(
             activeAiJob = execution.id
             try {
                 val output = execution.completion.await()
-                workspace.videoEvidence.remove(videoEvidenceKey)
                 workspace.videoScans.remove(videoEvidenceKey)
                 speechOptions = false
                 videoTab = "Главное"
@@ -662,7 +678,7 @@ private fun AiCenterWorkspace(
             AiCenterMode.Recognition -> listOfNotNull(photo?.let { aiCenterSource(it.entry, "Изображение", "", it.asset) })
             AiCenterMode.Video -> if (only != null && transcript != null) listOf(
                 aiCenterSource(only, "Транскрипция", formatCenterTranscript(transcript), video),
-            ) else emptyList()
+            ) else listOfNotNull(preparedVideo)
             AiCenterMode.Research, AiCenterMode.Editor, AiCenterMode.Assistant -> textSources
         }
         if (sources.size < minSources) return
@@ -740,8 +756,7 @@ private fun AiCenterWorkspace(
                 input.use { copyBounded(it, output, 1_024_000) }
                 Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(output.toByteArray())).toString()
             }
-            withContext(Dispatchers.Default) { parseAiTranscript(raw) }
-            workspace.transcripts[transcriptKey] = recoveryAiPrefix(raw, 256_000)
+            workspace.transcriptEdits[transcriptKey] = withContext(Dispatchers.Default) { parseAiTranscript(raw) }
             addTranscript = true
         }
     }
@@ -857,14 +872,24 @@ private fun AiCenterWorkspace(
                     }
                 }
                 "Текст" -> {
-                    val textTranscript = videoEvidence?.transcript ?: transcript
+                    val recognizedSpeech = parts.flatMap { it.transcript?.cues.orEmpty() }
+                        .takeIf { it.isNotEmpty() }?.let { ParsedTranscript(TranscriptFormat.PLAIN, it) }
+                    val textTranscript = transcript ?: recognizedSpeech
                     if (textTranscript == null) Text("Транскрипции пока нет", style = HubType.Body)
-                    else AiVideoTranscriptSection(textTranscript, openMark)
+                    else {
+                        if (transcript == null) Text("Автоматическая расшифровка. Сверьте имена и команды со звуком.",
+                            style = HubType.Metadata, color = HubPalette.Muted)
+                        TextButton(enabled = !busy, onClick = {
+                            if (transcriptEdit == null && transcriptDraft.isBlank()) workspace.transcriptEdits[transcriptKey] = textTranscript
+                            addTranscript = true
+                        }) { Text("Редактировать транскрипцию") }
+                        AiVideoTranscriptSection(textTranscript, openMark)
+                    }
                 }
                 "Главы" -> {
-                    val chapters = videoEvidence?.chapters().orEmpty().ifEmpty {
-                        transcript?.let(::transcriptChapters).orEmpty().map { AiVideoChapter(it.startMs, it.title) }
-                    }
+                    val chapters = transcript?.let(::transcriptChapters)?.map { AiVideoChapter(it.startMs, it.title) }
+                        ?: parts.flatMap(AiVideoEvidence::chapters)
+                    if (chapters.isNotEmpty()) Text("Фрагменты для перехода по видео", style = HubType.Metadata, color = HubPalette.Muted)
                     if (chapters.isEmpty()) Text("Для глав нужна транскрипция с таймкодами или анализ кадров", style = HubType.Body)
                     else AiVideoChapterSection(chapters, openMark)
                 }
@@ -883,27 +908,35 @@ private fun AiCenterWorkspace(
                                 null, scan, null, null, startMs = window.startMs, level = videoLevel, framesOnly = true)))
                         }
                     }, modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) { Text("Проверить кадры выбранного участка") }
-                    sampledFrames?.let { scan ->
-                        AiVideoFramesSection(scan, openMark)
-                    }
+                    if (sampledFrames.size > 1) {
+                        var section by rememberSaveable(only.id, video?.text("id"), sampledFrames.size) { mutableIntStateOf(0) }
+                        val active = section.coerceIn(sampledFrames.indices)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            HubIcon("back", "Предыдущий участок", { section = active - 1 }, enabled = active > 0)
+                            Text("Участок ${active + 1} из ${sampledFrames.size}", style = HubType.Metadata)
+                            HubIcon("next", "Следующий участок", { section = active + 1 }, enabled = active < sampledFrames.lastIndex)
+                        }
+                        key(sampledFrames[active].startMs) { AiVideoFramesSection(sampledFrames[active], openMark) }
+                    } else sampledFrames.firstOrNull()?.let { AiVideoFramesSection(it, openMark) }
                 }
             }
-            videoEvidence?.let { evidence ->
-                Text("Аудио · ${evidence.audioCoverageLabel()}", style = HubType.Metadata, color = HubPalette.Muted)
-                Text("Видеоряд · ${evidence.frameCoverageLabel()}", style = HubType.Metadata, color = HubPalette.Muted)
+            if (videoTab == "Главное") {
+                if (preparedVideo != null) Text("Речь и надписи сохранены для этого видео", style = HubType.Metadata, color = HubPalette.Muted)
+                else if (transcript != null) Text("Транскрипция доступна", style = HubType.Metadata, color = HubPalette.Muted)
+                else if (localVideo == null) Text("Можно добавить транскрипцию или субтитры", style = HubType.Metadata, color = HubPalette.Muted)
             }
-            Text(if (transcript != null) "Транскрипция доступна" else "Добавьте доступную транскрипцию или субтитры",
-                fontSize = 14.sp, color = HubPalette.Muted)
-            if (transcript != null) Text("Главы и тезисы строятся по доступной транскрипции. Кадры видео в запрос не входят.",
-                style = HubType.Metadata, color = HubPalette.Muted)
-            else if (localVideo == null) Text("Локального файла нет. Для анализа можно добавить текст или субтитры.",
-                style = HubType.Metadata, color = HubPalette.Muted)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(enabled = !busy, onClick = { addTranscript = true }) { Text("Вставить текст") }
-                TextButton(enabled = !busy, onClick = { importText.launch(arrayOf("*/*")) }) { Text("Открыть файл") }
+            if (videoTab == "Текст" || localVideo == null && videoTab == "Главное") {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (transcript == null && parts.none { it.transcript != null }) {
+                        TextButton(enabled = !busy, onClick = { addTranscript = true }) { Text("Вставить текст") }
+                    }
+                    TextButton(enabled = !busy, onClick = { importText.launch(arrayOf("*/*")) }) { Text("Импортировать субтитры") }
+                }
             }
-            if (localVideo != null && initialAction != MaterialAiAction.Frames) {
-                Button(enabled = !busy && !editedAnswer && duration != null,
+            if (localVideo != null && initialAction != MaterialAiAction.Frames && videoTab in setOf("Главное", "Текст")) {
+                if (videoTab == "Главное") Button(enabled = !busy && !editedAnswer && duration != null,
                     onClick = { combinedVideo = true; speechOptions = true },
                     modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget).testTag("ai-video-combined")) {
                     Text("Анализировать видео")
@@ -913,11 +946,8 @@ private fun AiCenterWorkspace(
                         modifier = Modifier.fillMaxWidth()) { Text("Распознать речь на устройстве") }
                 }
             }
-            if (transcript != null) {
-                TextButton(onClick = { transcriptOpen = !transcriptOpen }) { Text(if (transcriptOpen) "Скрыть транскрипцию" else "Показать транскрипцию") }
-                if (transcriptOpen) OutlinedTextField(recoveryAiPrefix(formatCenterTranscript(transcript), 12_000), {},
-                    Modifier.fillMaxWidth(), readOnly = true, maxLines = 10)
-                if (transcript.cues.any { it.startMs != null }) OutlinedButton(enabled = !busy && !editedAnswer, onClick = {
+            if (videoTab == "Главное" && transcript != null && preparedVideo == null && transcript.cues.any { it.startMs != null }) {
+                OutlinedButton(enabled = !busy && !editedAnswer, onClick = {
                     val source = aiCenterSource(only, "Транскрипция", formatCenterTranscript(transcript), video)
                     showResult(AiCenterResult(task, localTranscriptOutline(transcript), listOf(source), "По таймкодам"))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Список таймкодов") }
@@ -969,7 +999,7 @@ private fun AiCenterWorkspace(
             }
         }
         val localOcr = mode == AiCenterMode.Recognition && task == AiCenterTask.Text
-        val enabled = !oversizedResearchSelection && selection.size >= minSources && (mode != AiCenterMode.Video || transcript != null)
+        val enabled = !oversizedResearchSelection && selection.size >= minSources && (mode != AiCenterMode.Video || transcript != null || preparedVideo != null)
             && (mode != AiCenterMode.Recognition || photo != null)
             && (task !in setOf(AiCenterTask.Translation, AiCenterTask.ResearchAnswer) || parameter.isNotBlank())
         if (localOcr) Button(onClick = {
@@ -1002,15 +1032,17 @@ private fun AiCenterWorkspace(
                 TextButton(enabled = !busy, onClick = { studioTab = KnowledgeStudioTab.Sources }) { Text("Выбрать материалы") }
             }
         }
-        if (showDialogue) Button(onClick = { if (needsSetup) onSettings() else openRequest() },
+        val showCloud = showDialogue && (mode != AiCenterMode.Video || videoTab == "Главное" && enabled)
+        if (showCloud) Button(onClick = { if (needsSetup) onSettings() else openRequest() },
             enabled = (needsSetup || enabled && !editedAnswer) && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-center-run")) {
             Text(when {
                 needsSetup -> "Настройки AI"
                 localOcr -> "Распознать с моделью"
+                mode == AiCenterMode.Video -> "Сделать конспект с моделью"
                 else -> "Продолжить с моделью"
             })
         }
-        if (showDialogue && routeBlocker != null) Text(routeBlocker, color = HubPalette.Muted, fontSize = 13.sp)
+        if (showCloud && routeBlocker != null) Text(routeBlocker, color = HubPalette.Muted, fontSize = 13.sp)
         if (busy) {
             val progress = carouselProgress
             if (progress == null) {
@@ -1028,7 +1060,8 @@ private fun AiCenterWorkspace(
             HubScreenState("document", "Для текущего вопроса ответа пока нет")
             TextButton(enabled = !busy, onClick = { studioTab = KnowledgeStudioTab.Dialogue }) { Text("К диалогу") }
         }
-        if (showResults) result?.let { output ->
+        if (showResults && (mode != AiCenterMode.Video || videoTab == "Главное"))
+            result?.let { output ->
             HorizontalDivider(color = HubPalette.Border)
             if (researchMode && answerKey.parameter.isNotBlank()) {
                 Text(answerKey.parameter, style = HubType.Section, modifier = Modifier.testTag("ai-result-question"))
@@ -1119,7 +1152,6 @@ private fun AiCenterWorkspace(
             photoId = null
             videoId = null
             addTranscript = false
-            transcriptOpen = false
             speechOptions = false
         }
         picking = false
@@ -1129,23 +1161,30 @@ private fun AiCenterWorkspace(
             Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 RecoverySheetHeader("Транскрипция", "Закрыть транскрипцию", { addTranscript = false }, busy)
-                OutlinedTextField(transcriptDraft, { value ->
+                if (transcriptEdit != null) AiTranscriptEditor(transcriptEdit, !busy) { index, value ->
+                    val cues = transcriptEdit.cues.toMutableList()
+                    cues[index] = cues[index].copy(text = recoveryAiPrefix(value, 20_000))
+                    workspace.transcriptEdits[transcriptKey] = transcriptEdit.copy(cues = cues)
+                } else OutlinedTextField(transcriptDraft, { value ->
                     if (value.isEmpty()) workspace.transcripts.remove(transcriptKey)
                     else workspace.transcripts[transcriptKey] = recoveryAiPrefix(value, 256_000)
                 }, Modifier.fillMaxWidth(),
                     enabled = !busy, label = { Text("Текст, SRT или WebVTT") }, minLines = 5, maxLines = 10)
                 error?.let { Text(it, color = HubPalette.Danger) }
-                Button(enabled = transcriptDraft.isNotBlank() && !busy, onClick = {
+                Button(enabled = (transcriptDraft.isNotBlank() || transcriptEdit?.cues?.any { it.text.isNotBlank() } == true) && !busy, onClick = {
                     val raw = transcriptDraft
                     perform("Сохранение транскрипции") {
                         withContext(Dispatchers.IO) {
-                            val parsed = parseAiTranscript(raw)
+                            val parsed = transcriptEdit?.let { it.copy(cues = it.cues.filter { cue -> cue.text.isNotBlank() }) }
+                                ?: parseAiTranscript(raw)
                             check(store.saveVideoTranscript(only.id, video?.text("id"), video?.text("sha256"), parsed, only.url)) {
                                 "Видео изменилось или стало недоступно"
                             }
                         }
                         addTranscript = false
                         workspace.transcripts.remove(transcriptKey)
+                        workspace.transcriptEdits.remove(transcriptKey)
+                        videoTab = "Текст"
                         status = "Транскрипция сохранена"
                     }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Сохранить транскрипцию") }
@@ -1154,7 +1193,7 @@ private fun AiCenterWorkspace(
         }
     }
     if (speechOptions && only != null && video != null && localVideo != null &&
-        (initialAction == null || audioTrack == MaterialAudio.Present)) {
+        (combinedVideo || audioTrack != MaterialAudio.Absent)) {
         val language = speechLanguage
         val installed = localSpeechModelInstalled(app, language)
         val skipSpeech = combinedVideo && videoLevel == AiVideoLevel.Quick
@@ -1263,7 +1302,6 @@ private fun AiCenterWorkspace(
                                 }
                                 output.frames?.let { workspace.videoScans[videoEvidenceKey] = it }
                                     ?: workspace.videoScans.remove(videoEvidenceKey)
-                                workspace.videoEvidence[videoEvidenceKey] = output
                                 speechOptions = false
                                 videoTab = "Главное"
                                 aiJobVideoOutcome(entry, asset, output)
@@ -1276,10 +1314,10 @@ private fun AiCenterWorkspace(
                                     withContext(Dispatchers.Main) { action = stage.label }
                                 }
                                 action = "Распознаём речь"
-                                val result = try { transcribeLocalVideo(app, file, language) }
+                                val result = try { transcribeLocalVideo(app, file, language, splitForReview = true) }
                                 catch (_: kotlinx.coroutines.TimeoutCancellationException) { error("Распознавание заняло слишком много времени") }
                                 catch (_: LinkageError) { error("Распознавание речи недоступно на этом устройстве") }
-                                workspace.transcripts[transcriptKey] = result.asWebVtt()
+                                workspace.transcriptEdits[transcriptKey] = result
                                 speechOptions = false
                                 addTranscript = true
                             }
@@ -1297,6 +1335,7 @@ private fun AiCenterWorkspace(
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     AiModelRouteConsent(pending.route)
                     Text(if (pending.photo != null) "Отправится выбранное изображение и команда «${pending.task.label}»."
+                        else if (pending.task == AiCenterTask.Video) "Отправится распознанный текст. Файл видео, аудио и изображения кадров не отправляются."
                         else "Отправятся названия и фрагменты текста, включая ссылки внутри них. История чата не прикладывается.")
                     if (pending.photo != null) {
                         LocalPicture(pending.photo.file, "Изображение для отправки", Modifier.fillMaxWidth().height(132.dp), fit = true)
@@ -1306,7 +1345,7 @@ private fun AiCenterWorkspace(
                     }
                     pending.sources.forEachIndexed { index, source ->
                         Text(source.title, fontWeight = FontWeight.SemiBold)
-                        if (source.excerptStart != null) {
+                        if (source.excerptStart != null || pending.task == AiCenterTask.Video) {
                             Text("${source.kind} · ${source.excerpt.length} символов", color = HubPalette.Muted)
                         } else if (source.truncated) Text("Отрывок · первые ${source.excerpt.length} символов")
                         if (source.excerpt.length > 160) TextButton(onClick = {

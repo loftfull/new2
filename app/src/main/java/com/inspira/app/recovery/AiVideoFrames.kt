@@ -74,7 +74,27 @@ internal fun aiVideoOcrKey(text: String): String = Normalizer.normalize(text, No
     .replace(ocrSpaces, " ").trim()
 
 internal data class AiFrameText(val timeMs: Long, val text: String, val truncated: Boolean = false,
-    val correctedText: String? = null, val reviewTokens: List<String> = emptyList())
+    val correctedText: String? = null, val reviewTokens: List<String> = emptyList()) {
+    val usefulText: String get() = text.lineSequence().map(String::trim).filter(::readableVideoOcrLine).joinToString("\n")
+}
+
+private val noiseTokens = Regex("[\\p{L}\\p{N}]+")
+private val shortTechnicalOcr = Regex("""(?i)(?:[a-zа-яё]{1,5}[-–‑]\d{1,8}|[\p{L}\p{N}]{1,8}\s*[=!<>+*/]+\s*[\p{L}\p{N}]{1,8}|[\d.,]+\s*[%₽$€]|[A-Z]{2,5})""")
+
+internal fun readableVideoOcrLine(value: String): Boolean {
+    if (value.isBlank()) return false
+    if (shortTechnicalOcr.matches(value)) return true
+    val words = noiseTokens.findAll(value).map { it.value }.toList()
+    val significant = words.filter { it.length >= 3 && it.count(Char::isLetter) >= 2 }
+    if (significant.isEmpty() || value.count(Char::isLetterOrDigit) * 2 < value.count { !it.isWhitespace() }) return false
+    if (words.size <= 2 && aiVideoOcrReviewTokens(value).isNotEmpty()) return false
+    if (words.size == 1) {
+        val word = words.single()
+        if (word.length > 22 || word.toSet().size < 2 || word.any(Char::isDigit) && word.length > 8) return false
+        return word.any { it.lowercaseChar() in "aeiouyаеёиоуыэюя" }
+    }
+    return significant.any { word -> word.length <= 24 && word.any { it.lowercaseChar() in "aeiouyаеёиоуыэюя" } }
+}
 internal data class AiFrameScan(
     val attempted: Int, val failures: Int, val frames: List<AiFrameText>,
     val extracted: Int = attempted - failures, val probes: Int = 0, val probeFailures: Int = 0,
@@ -82,7 +102,9 @@ internal data class AiFrameScan(
     val level: AiVideoLevel = AiVideoLevel.Quick,
 ) {
     fun coverage(): String = buildString {
-        append("Выборочная проверка · извлечено $extracted из $attempted кадров · с текстом: ${frames.size}")
+        val readable = frames.count { it.usefulText.isNotBlank() }
+        append("Выборочная проверка · извлечено $extracted из $attempted кадров · с текстом: $readable")
+        if (readable < frames.size) append(" · сомнительных кадров: ${frames.size - readable}")
         if (probes > 0) append(" · проб для поиска сцен: $probes")
         if (duplicates > 0) append(" · повторов текста: $duplicates")
         if (failures > 0) append(" · ошибок: $failures")
@@ -98,9 +120,8 @@ internal suspend fun scanAiVideoFrames(
     val retriever = MediaMetadataRetriever()
     try {
         retriever.setDataSource(file.path)
-        val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-        val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-        require(width > 0 && height > 0) { "Видеодорожка недоступна" }
+        val size = requireNotNull(retriever.videoDisplaySize()) { "Видеодорожка недоступна" }
+        val (width, height) = size.width to size.height
 
         fun frameAt(timeMs: Long, maxSide: Int, mode: Int): Bitmap? {
             val timeUs = Math.multiplyExact(timeMs, 1_000)
@@ -157,11 +178,16 @@ internal suspend fun scanAiVideoFrames(
                     duplicates++
                     continue
                 }
-                val raw = recoveryAiPrefix(text, 3000)
-                val corrected = runCatching { proofreader.revise(raw).takeIf { it != raw } }.getOrNull()
+                val raw = recoveryAiPrefix(text, 900)
+                val readable = raw.lineSequence().map(String::trim).filter(::readableVideoOcrLine).joinToString("\n")
+                val corrected = readable.takeIf(String::isNotBlank)?.let { candidate ->
+                    runCatching { proofreader.revise(candidate).takeIf { it != candidate } }.getOrNull()
+                }
                 output += AiFrameText(time, raw, raw.length < text.length, corrected, aiVideoOcrReviewTokens(raw))
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: LinkageError) {
+                error("Движок OCR недоступен на этом устройстве")
             } catch (_: Exception) {
                 failures++
             } finally { scratch.delete() }

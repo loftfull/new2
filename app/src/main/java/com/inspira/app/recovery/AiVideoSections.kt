@@ -1,8 +1,10 @@
 package com.inspira.app.recovery
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,10 +52,15 @@ internal fun AiVideoFramesSection(scan: AiFrameScan, onOpen: ((Long) -> Unit)?) 
         style = HubType.Metadata, color = HubPalette.Muted)
     scan.frames.forEach { frame ->
         AiVideoTimestamp(frame.timeMs, true, onOpen)
-        SelectionContainer { Text(frame.text, style = HubType.Body) }
+        val useful = frame.usefulText
+        if (useful.isNotBlank()) SelectionContainer { Text(useful, style = HubType.Body) }
+        else Text("Надпись не удалось прочитать уверенно", style = HubType.Metadata, color = HubPalette.Muted)
+        if (useful != frame.text) {
+            var raw by rememberSaveable(frame.timeMs, frame.text) { mutableStateOf(false) }
+            TextButton(onClick = { raw = !raw }) { Text(if (raw) "Скрыть исходный OCR" else "Показать исходный OCR") }
+            if (raw) SelectionContainer { Text(frame.text, style = HubType.Body) }
+        }
         if (frame.truncated) Text("Исходное распознавание сокращено", style = HubType.Metadata, color = HubPalette.Muted)
-        if (frame.reviewTokens.isNotEmpty()) Text("Проверьте смешение кириллицы и латиницы · ${frame.reviewTokens.joinToString()}",
-            style = HubType.Metadata, color = HubPalette.Muted)
         frame.correctedText?.let { corrected ->
             var open by rememberSaveable(frame.timeMs, corrected) { mutableStateOf(false) }
             TextButton(onClick = { open = !open }) {
@@ -62,4 +69,17 @@ internal fun AiVideoFramesSection(scan: AiFrameScan, onOpen: ((Long) -> Unit)?) 
             if (open) SelectionContainer { Text(corrected, style = HubType.Body) }
         }
     }
+}
+
+@Composable
+internal fun AiTranscriptEditor(transcript: ParsedTranscript, enabled: Boolean, onEdit: (Int, String) -> Unit) {
+    var limit by remember { mutableIntStateOf(12) }
+    transcript.cues.take(limit).forEachIndexed { index, cue ->
+        androidx.compose.runtime.key(index) {
+            val timing = listOfNotNull(cue.startMs?.let(::playbackTime), cue.endMs?.let(::playbackTime)).joinToString("–")
+            OutlinedTextField(cue.text, { onEdit(index, it) }, Modifier.fillMaxWidth().testTag("ai-transcript-cue-$index"), enabled = enabled,
+                label = { Text(timing.ifEmpty { "Фрагмент ${index + 1}" }) }, maxLines = 5)
+        }
+    }
+    if (limit < transcript.cues.size) TextButton(onClick = { limit += 12 }) { Text("Показать ещё фрагменты") }
 }

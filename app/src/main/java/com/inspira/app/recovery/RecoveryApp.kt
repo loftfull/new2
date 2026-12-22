@@ -1155,7 +1155,7 @@ private fun RecoveryLibrary(
                                 val material = materialById[aiMaterialId]
                                 val action = aiMaterialAction
                                 val mode = when (action) {
-                                    MaterialAiAction.Frames, MaterialAiAction.Speech -> AiCenterMode.Video
+                                    MaterialAiAction.Frames, MaterialAiAction.Speech, MaterialAiAction.AnalyzeVideo -> AiCenterMode.Video
                                     MaterialAiAction.Slides -> AiCenterMode.Recognition
                                     else -> null
                                 }

@@ -118,6 +118,7 @@ private suspend fun Call.downloadModel(archive: File, expectedBytes: Long) =
 internal suspend fun transcribeLocalVideo(
     context: Context, file: File, language: LocalSpeechLanguage, maxDurationMs: Long = LocalSpeechPreviewMs,
     startMs: Long = 0, onAudioRead: (Long, Long) -> Unit = { _, _ -> },
+    splitForReview: Boolean = false,
 ): ParsedTranscript = withTimeout(120_000L) {
     withContext(Dispatchers.IO) {
         speechLock.withLock {
@@ -143,8 +144,15 @@ internal suspend fun transcribeLocalVideo(
                 val first = words.optJSONObject(0) ?: return
                 val last = words.optJSONObject(words.length() - 1) ?: return
                 val confidence = words.objects().map { it.optDouble("conf", 0.0) }.average()
-                if (text.isBlank() || words.length() < 2 || !confidence.isFinite() || confidence < .65) return
+                if (text.isBlank() || !confidence.isFinite() ||
+                    (if (words.length() == 1 && splitForReview) confidence < .9 else words.length() < 2 || confidence < .65)) return
                 val originMs = originUs / 1_000
+                if (splitForReview) {
+                    speechReviewCues(words.objects(), originMs, startMs, endMs)
+                        .filter { it.startMs!! >= (cues.lastOrNull()?.startMs ?: 0L) }
+                        .forEach { if (cues.size < 300) cues += it }
+                    return
+                }
                 val start = (originMs + (first.optDouble("start", 0.0) * 1_000).toLong().coerceIn(0L, maxDurationMs))
                     .coerceIn(startMs, endMs)
                 val end = (originMs + (last.optDouble("end", 0.0) * 1_000).toLong().coerceIn(0L, maxDurationMs))
@@ -181,6 +189,28 @@ internal suspend fun transcribeLocalVideo(
                 model.close()
             }
         }
+    }
+}
+
+internal fun speechReviewCues(words: List<JSONObject>, originMs: Long, startMs: Long, endMs: Long): List<TranscriptCue> {
+    data class Word(val value: String, val start: Long, val end: Long)
+    fun JSONObject.time(key: String): Long? = optDouble(key).takeIf { it.isFinite() && it >= 0 }
+        ?.let { (originMs + (it * 1_000).toLong()).coerceIn(startMs, endMs) }
+    val timed = words.mapNotNull { item ->
+        val value = item.text("word").takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val start = item.time("start") ?: return@mapNotNull null
+        val end = item.time("end") ?: return@mapNotNull null
+        Word(value, start, end).takeIf { end > start }
+    }
+    val chunks = mutableListOf<MutableList<Word>>()
+    for (word in timed) {
+        val tail = chunks.lastOrNull()
+        if (tail == null || tail.size >= 13 || word.start - tail.last().end >= 400 || word.end - tail.first().start > 7_000) {
+            chunks += mutableListOf(word)
+        } else tail += word
+    }
+    return chunks.map { chunk ->
+        TranscriptCue(chunk.first().start, chunk.last().end, chunk.joinToString(" ") { it.value })
     }
 }
 

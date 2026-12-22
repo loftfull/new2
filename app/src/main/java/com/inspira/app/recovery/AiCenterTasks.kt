@@ -11,7 +11,7 @@ internal enum class AiCenterTask(val label: String, val instruction: String) {
     Prompts("Промпты", "Выпиши видимые промпты дословно. Сохрани код, команды и переменные. Отметь нечитаемые места."),
     Table("Таблицы", "Восстанови заголовки, строки и столбцы в таблицу Markdown. Сохрани числа и единицы измерения."),
     Diagram("Схемы", "Перечисли узлы, подписи и направления связей. Отметь неопределённые направления и нечитаемые подписи."),
-    Video("Главы и тезисы", "По транскрипции составь главы, ключевые моменты и тезисы. Копируй метки времени из данных в точности, в квадратных скобках. Для текста без времени дай главы без таймкодов."),
+    Video("Главы и тезисы", "По распознанной речи и доступным надписям составь краткий конспект, ключевые шаги и главы. Отличай слова автора от надписей на кадрах. Сохраняй только подтверждённые команды и названия, а неразборчивые указывай отдельно. Копируй метки времени из данных в точности, в квадратных скобках. Для текста без времени дай главы без таймкодов."),
     Summary("Конспект", "Подготовь структурированный конспект с главными тезисами, аргументами и оговорками."),
     Guide("Инструкция", "Создай инструкцию с предпосылками, шагами, результатом и проверкой результата. Отмечай, где источник не даёт подробностей."),
     Note("Заметка", "Собери короткую содержательную заметку. Отдельно укажи идеи, которые стоит сохранить."),
@@ -82,6 +82,7 @@ internal data class AiCenterResult(
     val text: String,
     val sources: List<AiCenterSource>,
     val engine: String,
+    val videoEvidence: List<AiVideoEvidence> = emptyList(),
 )
 
 internal fun aiCenterHash(text: String): String =
@@ -250,7 +251,7 @@ internal fun resolveAiCenterReferenceTarget(reference: JSONObject, entries: List
         if (reference.has("excerptStart") && currentAiReferenceExcerpt(reference, entry) == null) return null
         return AiCenterReferenceTarget(entry.id, asset.text("id"), page)
     }
-    if (kind == AiMaterialChatTextKind || kind == AiMaterialChatPhotoKind) {
+    if (kind == AiMaterialChatTextKind || kind == AiMaterialChatPhotoKind || kind == AiVideoAnalysisTextKind) {
         return AiCenterReferenceTarget(entry.id, asset?.text("id"))
     }
     if (asset != null && kind !in setOf("Транскрипция", AiResearchScanKind)) {

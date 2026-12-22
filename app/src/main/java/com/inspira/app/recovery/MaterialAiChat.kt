@@ -24,7 +24,9 @@ internal fun MaterialAiChat(
     onOpenVideoMark: ((String, String, Long) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
-    val context by produceState<MaterialAiContext?>(null, entry, attachmentId, store) {
+    val jobs by store.aiJobs.records.collectAsState()
+    val latestVideoJob = jobs.firstOrNull { it.input.kind == AiJobKind.VideoLocal && entry.id in it.input.materialIds && !it.state.active }?.updatedAt
+    val context by produceState<MaterialAiContext?>(null, entry, attachmentId, store, latestVideoJob) {
         value = null
         value = withContext(Dispatchers.IO) { resolveMaterialAiContext(entry, store, attachmentId, audio = { MaterialAudio.Unknown }) }
     }
@@ -80,7 +82,9 @@ internal fun MaterialAiChat(
                 val savedPage = current.savedPdfPage?.let { page ->
                     current.attachmentId?.let(entry::aiPdfAttachment)?.let { entry.savedPdfPage(it, page) }
                 }
-                if (savedPage != null && attached is RecoveryChatAttachment.Source) {
+                val videoAnalysis = current.videoAnalysisSource
+                if (videoAnalysis != null && attached is RecoveryChatAttachment.Source) listOf(videoAnalysis)
+                else if (savedPage != null && attached is RecoveryChatAttachment.Source) {
                     listOf(aiCenterSource(entry, AiPdfPageKind, savedPage.text, savedPage.asset, excerptStart = 0)
                         .copy(documentPage = savedPage.number))
                 } else listOf(materialChatReference(entry, current.attachmentId, attached, text))

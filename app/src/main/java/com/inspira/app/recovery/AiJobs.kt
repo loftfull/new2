@@ -361,9 +361,11 @@ private fun decodeAiJobInput(json: JSONObject): AiJobInput = AiJobInput(
 private fun AiCenterResult.encodeAiJobResult(): JSONObject = JSONObject()
     .put("text", recoveryAiPrefix(text, AiCenterAnswerLimit)).put("engine", recoveryAiPrefix(engine, 500))
     .put("references", JSONArray(sources.take(AiCarouselReferenceLimit).map(AiCenterSource::reference)))
+    .apply { if (videoEvidence.isNotEmpty()) put("videoEvidence", JSONArray(videoEvidence.map(AiVideoEvidence::storedJson))) }
 
 private fun decodeAiJobResult(json: JSONObject, task: AiCenterTask): AiCenterResult = AiCenterResult(
     task, json.text("text"), json.optJSONArray("references")?.objects().orEmpty().map(::aiSourceFromReference), json.text("engine"),
+    json.optJSONArray("videoEvidence")?.objects().orEmpty().take(AiWholeVideoWindowLimit).mapNotNull(::storedVideoEvidence),
 )
 
 private fun aiJobDiagnostic(failure: Exception): String = when (failure) {

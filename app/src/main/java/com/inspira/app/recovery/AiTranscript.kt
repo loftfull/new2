@@ -122,13 +122,13 @@ internal fun transcriptChapters(parsed: ParsedTranscript, intervalMs: Long = 60_
     return result
 }
 
-private fun transcriptJson(parsed: ParsedTranscript): JSONObject = JSONObject()
+internal fun transcriptJson(parsed: ParsedTranscript): JSONObject = JSONObject()
     .put("format", parsed.format.name).put("text", parsed.text)
     .put("cues", JSONArray(parsed.cues.map { cue -> JSONObject().put("text", cue.text).apply {
         cue.startMs?.let { put("startMs", it) }; cue.endMs?.let { put("endMs", it) }
     } }))
 
-private fun parsedTranscript(value: Any?): ParsedTranscript? = runCatching {
+internal fun parsedTranscript(value: Any?): ParsedTranscript? = runCatching {
     when (value) {
         is String -> parseAiTranscript(value)
         is JSONObject -> {

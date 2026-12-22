@@ -41,9 +41,11 @@ internal fun LibraryStore.saveContextualAiTurn(turn: RecoveryAiTurn): String = s
         val entry = find(reference.id)
         entry != null && when (reference.kind) {
             AiMaterialChatTextKind -> aiCenterHash(
-                resolveMaterialAiContext(entry, this, reference.attachmentId.ifBlank { null }, audio = { MaterialAudio.Unknown })
+                resolveMaterialAiContext(entry, this, reference.attachmentId.ifBlank { null }, useVideoAnalysis = false,
+                    audio = { MaterialAudio.Unknown })
                     .source?.excerpt().orEmpty(),
             ) == reference.inputHash
+            AiVideoAnalysisTextKind -> verifiedPreparedVideoExcerpt(entry, reference.reference()) != null
             AiMaterialChatPhotoKind -> referencedAiAsset(entry, reference.attachmentId, reference.sha256)?.let { asset ->
                 localFile(asset)?.let { runCatching { hash(it) }.getOrNull() == reference.sha256 }
             } == true

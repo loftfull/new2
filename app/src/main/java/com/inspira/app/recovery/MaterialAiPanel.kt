@@ -33,7 +33,9 @@ internal fun MaterialAiPanel(
     onWorkspace: ((String?) -> Unit)? = null,
     sourceAlreadyOffered: Boolean = false,
 ) {
-    val context by produceState<MaterialAiContext?>(null, entry, store, attachmentId) {
+    val jobs by store.aiJobs.records.collectAsState()
+    val latestVideoJob = jobs.firstOrNull { it.input.kind == AiJobKind.VideoLocal && entry.id in it.input.materialIds && !it.state.active }?.updatedAt
+    val context by produceState<MaterialAiContext?>(null, entry, store, attachmentId, latestVideoJob) {
         value = null
         value = withContext(Dispatchers.IO) { resolveMaterialAiContext(entry, store, attachmentId) }
     }
@@ -61,8 +63,8 @@ internal fun MaterialAiPanel(
     }
     val primary = actions.filter { it.unavailable == null }.take(2)
     val extras = actions - primary.toSet()
-    val savedText = primary.firstOrNull()?.takeIf {
-        it.action in setOf(MaterialAiAction.SavedPhotoText, MaterialAiAction.SavedPdfText)
+    val featured = primary.firstOrNull()?.takeIf {
+        it.action in setOf(MaterialAiAction.SavedPhotoText, MaterialAiAction.SavedPdfText, MaterialAiAction.AnalyzeVideo)
     }
     if (!current.canAsk && primary.isEmpty() && extras.isEmpty()) return
     Surface(Modifier.fillMaxWidth().testTag("material-ai-panel"), shape = RoundedCornerShape(HubDimensions.CardRadius), color = HubPalette.Surface) {
@@ -86,17 +88,19 @@ internal fun MaterialAiPanel(
                 }
             }
             val askLabel = if (current.subject == MaterialAiSubject.Document) "Спросить об этом документе" else "Спросить об этом материале"
-            if (savedText != null) AiActionTile(savedText.action.label, savedText.action.icon, { runAction(savedText.action) },
-                Modifier.fillMaxWidth().testTag("material-ai-${savedText.action.name}"), selected = true)
+            if (featured != null) AiActionTile(featured.action.label, featured.action.icon, { runAction(featured.action) },
+                Modifier.fillMaxWidth().testTag("material-ai-${featured.action.name}"), selected = true)
             else if (current.canAsk) AiActionTile(askLabel, "text", { onAsk(null, current.attachmentId) },
                 Modifier.fillMaxWidth().testTag("material-ai-ask"), selected = true)
             if (primary.isNotEmpty()) {
                 val wideText = LocalDensity.current.fontScale >= 1.4f
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                     maxItemsInEachRow = if (wideText) 1 else 2) {
-                    if (savedText != null && current.canAsk) AiActionTile("Спросить AI", "text", { onAsk(null, current.attachmentId) },
+                    if (featured != null && current.canAsk) AiActionTile(
+                        if (featured.action == MaterialAiAction.AnalyzeVideo) "Спросить по описанию" else "Спросить AI",
+                        "text", { onAsk(null, current.attachmentId) },
                         Modifier.weight(1f).testTag("material-ai-ask"))
-                    primary.filterNot { it == savedText }.forEach { option ->
+                    primary.filterNot { it == featured }.forEach { option ->
                         AiActionTile(option.action.label, option.action.icon, { runAction(option.action) },
                             Modifier.weight(1f).testTag("material-ai-${option.action.name}"))
                     }
