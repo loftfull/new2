@@ -261,7 +261,7 @@ internal fun importAiResultLabel(entry: LibraryEntry): String? = when (entry.imp
         "AI предложил теги · ${entry.backgroundAiSuggestion?.tags?.size}"
     } else entry.backgroundAiSuggestion?.destination?.let { "Направление · " + it.label }
         ?: "AI не смог уверенно определить тему"
-    ImportAiState.UNAVAILABLE -> "AI-анализ недоступен"
+    ImportAiState.UNAVAILABLE -> "Автоанализ при импорте недоступен"
     ImportAiState.FAILED -> "AI-анализ прерван. Можно открыть AI-центр и запустить новый анализ."
     ImportAiState.MANUALLY_CORRECTED -> "Параметры заданы вручную"
     else -> null

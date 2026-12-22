@@ -161,7 +161,7 @@ internal fun aiCenterTextPayload(
 }
 
 internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: String, existingId: String? = null,
-    expectedAiText: AiNoteText? = null, chatTurnId: String? = null): String = synchronized(this) {
+    expectedAiText: AiNoteText? = null, chatTurnId: String? = null, slideSummary: String? = null): String = synchronized(this) {
     val body = recoveryAiPrefix(text.trim(), AiCenterAnswerLimit)
     require(body.isNotBlank() && result.sources.isNotEmpty()) { "Добавьте текст результата" }
     if (existingId != null) {
@@ -191,6 +191,7 @@ internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: Strin
         .put("recoveryTopicEdited", true).put("recoveryAiTask", result.task.name).put("recoveryAiEngine", result.engine)
         .put(AiCenterRefsKey, JSONArray(result.sources.map(AiCenterSource::reference)))
     entry.putNoteMaterials(result.sources.map(AiCenterSource::id).filter { find(it) != null })
+    slideSummary?.let { entry.put("recoverySlideSummary", it) }
     chatTurnId?.let { entry.put("recoveryAiChatTurn", it) }
     upsert(LibraryEntry(entry))
     id
@@ -199,7 +200,7 @@ internal fun LibraryStore.saveAiCenterResult(result: AiCenterResult, text: Strin
 internal fun LibraryEntry.aiCenterReferences(): List<JSONObject> {
     val rows = json.optJSONArray(AiCenterRefsKey) ?: return emptyList()
     val first = rows.optJSONObject(0)
-    val limit = if (first?.text("kind") == AiCarouselSourceKind) AiCarouselReferenceLimit else AiResearchSourceLimit
+    val limit = if (first?.text("kind") == AiCarouselSourceKind || json.has("recoverySlideSummary")) AiCarouselReferenceLimit else AiResearchSourceLimit
     return (0 until minOf(rows.length(), limit)).mapNotNull { rows.optJSONObject(it) }
         .filter { it.text("materialId").isNotBlank() && it.text("title").isNotBlank() }
 }

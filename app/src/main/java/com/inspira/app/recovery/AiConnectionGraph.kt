@@ -62,6 +62,39 @@ internal class AiConnectionGraph(entries: List<LibraryEntry>, aliases: TagAliase
         return reasons.entries.take(12).map { (id, reason) -> AiGraphEdge(byId.getValue(id), reason.toList(), comparisons[id]) }
     }
 
+    /** Suggestions remain separate from explicit links and cannot create a reference path. */
+    fun withNeuralNeighbors(source: LibraryEntry, base: List<AiGraphEdge>, directory: java.io.File,
+        checkCancelled: () -> Unit): List<AiGraphEdge> {
+        if (!semanticInstalled(directory)) return base
+        val center = byId[source.id] ?: return base
+        val left = center.defaultResearchSource() ?: return base
+        val candidates = byId.values.asSequence().filter { it.id != center.id }
+            .mapNotNull { item -> checkCancelled(); item.defaultResearchSource() }.take(48).toList()
+        if (candidates.isEmpty()) return base
+        val scores = try {
+            LocalSemanticSearch.scores(directory, left.excerpt.take(600), candidates.map { it.excerpt.take(600) }, checkCancelled)
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (_: Exception) { return base }
+        catch (_: LinkageError) { return base }
+        checkCancelled()
+        return mergeNeuralEdges(center, left, base, candidates.zip(scores))
+    }
+
+    internal fun mergeNeuralEdges(center: LibraryEntry, anchor: AiCenterSource, base: List<AiGraphEdge>,
+        candidates: List<Pair<AiCenterSource, Float>>): List<AiGraphEdge> {
+        if (anchor.id != center.id || center.id !in byId) return base
+        fun quote(source: AiCenterSource) = GraphExcerpt(source.kind + (source.documentPage?.let { " · стр. $it" } ?: ""),
+            recoveryAiPrefix(source.excerpt, 260))
+        val related = candidates.filter { (source, score) ->
+            score.isFinite() && score >= .70f && source.id in byId && source.id != center.id && source.excerpt.isNotBlank()
+        }.sortedByDescending { it.second }.distinctBy { it.first.id }.take(4).map { (source, _) ->
+            val known = base.firstOrNull { it.entry.id == source.id }
+            AiGraphEdge(byId.getValue(source.id), known?.reasons.orEmpty() + "Сходство по версии RuBERT",
+                known?.comparison ?: GraphComparison(center, quote(anchor), quote(source)))
+        }
+        return (related + base).distinctBy { it.entry.id }.take(12)
+    }
+
     fun referencePath(from: String, to: String): List<LibraryEntry> {
         if (from !in byId || to !in byId) return emptyList()
         val parent = hashMapOf(from to from)

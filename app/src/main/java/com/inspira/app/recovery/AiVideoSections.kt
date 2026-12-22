@@ -29,6 +29,7 @@ internal fun AiVideoTranscriptSection(transcript: ParsedTranscript, onOpen: ((Lo
     var limit by remember(transcript) { mutableIntStateOf(24) }
     transcript.cues.take(limit).forEach { cue ->
         cue.startMs?.let { AiVideoTimestamp(it, false, onOpen) }
+        ReviewSpeechWords(cue)
         SelectionContainer { Text(cue.text, style = HubType.Body) }
     }
     if (transcript.cues.size > limit) TextButton(onClick = { limit += 24 }) {
@@ -82,10 +83,17 @@ internal fun AiTranscriptEditor(transcript: ParsedTranscript, enabled: Boolean, 
     var limit by remember { mutableIntStateOf(12) }
     transcript.cues.take(limit).forEachIndexed { index, cue ->
         androidx.compose.runtime.key(index) {
+            ReviewSpeechWords(cue)
             val timing = listOfNotNull(cue.startMs?.let(::playbackTime), cue.endMs?.let(::playbackTime)).joinToString("–")
             OutlinedTextField(cue.text, { onEdit(index, it) }, Modifier.fillMaxWidth().testTag("ai-transcript-cue-$index"), enabled = enabled,
                 label = { Text(timing.ifEmpty { "Фрагмент ${index + 1}" }) }, maxLines = 5)
         }
     }
     if (limit < transcript.cues.size) TextButton(onClick = { limit += 12 }) { Text("Показать ещё фрагменты") }
+}
+
+@Composable
+private fun ReviewSpeechWords(cue: TranscriptCue) {
+    if (cue.reviewWords.isNotEmpty()) Text("Сверьте со звуком · " + cue.reviewWords.joinToString(", "),
+        style = HubType.Metadata, color = HubPalette.Accent)
 }

@@ -118,15 +118,29 @@ private fun ResultCode(code: String, language: String = "") {
 
 @Composable
 private fun ResultTable(table: TableBlock, onLink: ((String) -> Unit)?) {
-    val columns = remember(table) { table.children().firstOrNull()?.firstChild?.children()?.count() ?: 1 }
+    val headers = remember(table) { table.firstChild?.firstChild?.children()?.map {
+        ResultInline(it, null).text
+    }?.toList().orEmpty() }
+    if (headers.isEmpty()) return
+    val measurer = rememberTextMeasurer()
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("ai-result-table")) {
-        val cellWidth = maxOf(134.dp * LocalDensity.current.fontScale, maxWidth / columns.coerceAtLeast(1))
-        Column(Modifier.horizontalScroll(rememberScrollState()).width(cellWidth * columns)) {
+        val density = LocalDensity.current
+        // Reserve room for the headings, then share any space left among the columns.
+        val widths = remember(headers, measurer, density, maxWidth) {
+            val minimum = headers.map { label ->
+                val title = measurer.measure(AnnotatedString(label.take(80)), HubType.CardTitle).size.width
+                maxOf(64.dp * density.fontScale, with(density) { title.toDp() } + HubDimensions.ItemGap * 2 + 1.dp)
+                    .coerceAtMost(180.dp * density.fontScale)
+            }
+            val extra = (maxWidth - minimum.reduce { a, b -> a + b }).coerceAtLeast(0.dp) / headers.size
+            minimum.map { it + extra }
+        }
+        Column(Modifier.horizontalScroll(rememberScrollState())) {
             for (section in table.children()) {
                 for (row in section.children()) {
                     Row(Modifier.background(if (section is TableHead) HubPalette.Soft else HubPalette.Surface)) {
-                        for (cell in row.children()) {
-                            Text(ResultInline(cell, onLink), Modifier.width(cellWidth).padding(HubDimensions.ItemGap),
+                        for ((index, cell) in row.children().withIndex()) {
+                            Text(ResultInline(cell, onLink), Modifier.width(widths.getOrElse(index) { 134.dp }).padding(HubDimensions.ItemGap),
                                 style = if (section is TableHead) HubType.CardTitle else HubType.Body, color = HubPalette.Ink)
                         }
                     }

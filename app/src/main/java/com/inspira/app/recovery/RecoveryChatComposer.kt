@@ -158,6 +158,10 @@ internal fun RecoveryAiChat(
         if (needsSetup) { settings = true; return }
         if (routeBlocker != null) return
         val attached = session.attachment
+        if (action == MaterialAiAction.Scenes && (attached as? RecoveryChatAttachment.Photo)?.frameTimes.isNullOrEmpty()) {
+            feedback = "Выберите анализ кадров в карточке видео."
+            return
+        }
         if (attached is RecoveryChatAttachment.Photo && !config.supportsChatVision && !session.acrossConnectionsEnabled) {
             feedback = "Выберите подключение с поддержкой изображений."
             return
@@ -256,7 +260,8 @@ internal fun RecoveryAiChat(
                         ChatQuestion(turn.question, turn.source?.displayTitle ?: turn.photoTitle,
                             turn.photoTitle != null, Modifier.align(Alignment.End))
                         AiChatAnswer(turn, resultStore, onOpenResultNote, onOpenResultSource, onOpenVideoMark,
-                            canRepeat = !busy && turn == turns.lastOrNull(),
+                            canRepeat = !busy && turn == turns.lastOrNull() && (turn.action != MaterialAiAction.Scenes ||
+                                !(session.attachment as? RecoveryChatAttachment.Photo)?.frameTimes.isNullOrEmpty()),
                             onRate = { session.rateTurn(turn.id, it) }) {
                             action = turn.action
                             changeDraft(TextFieldValue(turn.question, TextRange(turn.question.length)))
@@ -513,6 +518,7 @@ internal fun RecoveryAiChat(
                         }
                         is RecoveryChatAttachment.Photo -> {
                             Text("${attachment.title}\nИзображение в JPEG без исходных метаданных.", style = HubType.Body)
+                            attachment.evidence?.let { Text(it.excerpt(), style = HubType.Body) }
                             val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, attachment) {
                                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                                     BitmapFactory.decodeByteArray(attachment.jpeg, 0, attachment.jpeg.size,
@@ -540,7 +546,7 @@ internal fun RecoveryAiChat(
 }
 
 @Composable
-private fun AiChatAnswer(turn: RecoveryAiTurn, store: LibraryStore?, onOpenNote: ((String) -> Unit)?,
+internal fun AiChatAnswer(turn: RecoveryAiTurn, store: LibraryStore?, onOpenNote: ((String) -> Unit)?,
     onOpenSource: ((AiCenterSource) -> Unit)?, onOpenVideoMark: ((String, String, Long) -> Unit)?,
     canRepeat: Boolean, onRate: (Boolean?) -> Unit, onRepeat: () -> Unit,
 ) {

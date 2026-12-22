@@ -31,8 +31,8 @@ class MaterialAiContextTest {
         assertEquals(MaterialAiAction.SavedVideo, processed.first())
         assertFalse(MaterialAiAction.Speech in processed)
         assertTrue(MaterialAiAction.Speech in actions(video))
-        assertEquals(listOf(MaterialAiAction.Frames), actions(video.copy(audio = MaterialAudio.Absent)))
-        assertEquals(listOf(MaterialAiAction.Frames), actions(video.copy(audio = MaterialAudio.Unknown)))
+        assertEquals(listOf(MaterialAiAction.Scenes, MaterialAiAction.Frames), actions(video.copy(audio = MaterialAudio.Absent)))
+        assertEquals(listOf(MaterialAiAction.Scenes, MaterialAiAction.Frames), actions(video.copy(audio = MaterialAudio.Unknown)))
         assertFalse(MaterialAiAction.Speech in actions(video.copy(transcript = true)))
         assertTrue(MaterialAiAction.Summary in actions(video.copy(transcript = true)))
         assertEquals(listOf(MaterialAiAction.Retry, MaterialAiAction.Attach, MaterialAiAction.Original),
@@ -270,6 +270,7 @@ class MaterialAiContextTest {
                         })
                 }
             }
+            compose.onNodeWithText("Knowledge AI").performClick()
             compose.waitUntil(7_000) {
                 compose.onAllNodesWithTag("material-ai-Summary").fetchSemanticsNodes().isNotEmpty()
             }
@@ -301,5 +302,72 @@ class MaterialAiContextTest {
         assertNull(detectMaterialAiSubject("Windows dashboard", document = false))
         assertEquals("Электронный билет", materialAiTitle("IMG_202612.jpg", listOf("IMG_202612.jpg"), "Электронный билет\nМесто № 4", "Документ"))
         assertEquals("Поездка домой", materialAiTitle("Поездка домой", listOf("IMG_202612.jpg"), "Электронный билет", "Документ"))
+    }
+
+    @Test fun materialTabsKeepSecondSlideDraftAndEvidence() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        LibraryStore(app).use { store ->
+            fun slide(index: Int): JSONObject {
+                val file = java.io.File.createTempFile("slide", ".png", app.cacheDir)
+                val bitmap = android.graphics.Bitmap.createBitmap(700, 440, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.drawColor(android.graphics.Color.rgb(224, 237, 252))
+                val ink = android.graphics.Paint().apply {
+                    textSize = 54f
+                    color = android.graphics.Color.rgb(36, 72, 118)
+                }
+                canvas.drawText("Показатели · $index", 48f, 110f, ink)
+                ink.textSize = 36f
+                canvas.drawText("Выручка   12 000 ₽", 48f, 248f, ink)
+                canvas.drawText("Прибыль     2 000 ₽", 48f, 316f, ink)
+                file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+                val installed = installVerifiedMediaDownload(file, store.mediaRoot)
+                return JSONObject().put("id", "slide$index").put("sha256", installed.name)
+                    .put("mimeType", "image/png").put("role", "CONTENT").put("width", 700).put("height", 440)
+            }
+            val second = slide(2)
+            val id = store.saveSharedContent("Экономика проекта", JSONArray(listOf(slide(1), second)))
+            store.saveMediaOcr(id, second, "Выручка 12 000 ₽. Прибыль 2 000 ₽.")
+            val entry = checkNotNull(store.find(id))
+            var asked: String? = null
+            compose.setContent {
+                RecoveryTheme {
+                    RecoveryDetail(listOf(entry), id, store, {}, {}, {}, {}, {}, {}, {},
+                        onContextualAi = { _, _, _ -> }, onMaterialQuestion = { _, asset, _ -> asked = asset })
+                }
+            }
+            compose.onNodeWithContentDescription("Слайд 2 из 2").performClick()
+            compose.onNodeWithTag("inline-media-counter").assertTextEquals("2 / 2")
+            compose.onRoot().captureRoboImage("workspace-original.png")
+            compose.onNodeWithText("Knowledge AI").performClick()
+            fun awaitPanel() = compose.waitUntil(12_000) {
+                compose.onAllNodesWithTag("material-ai-Metrics").fetchSemanticsNodes().isNotEmpty()
+            }
+            awaitPanel()
+            compose.onNodeWithTag("material-ai-question").performTextInput("Какая маржа?")
+            compose.onNodeWithText("Содержание").performClick()
+            compose.onNodeWithText("Выручка 12 000 ₽. Прибыль 2 000 ₽.").assertIsDisplayed()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Копировать").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.mainClock.advanceTimeBy(450)
+            compose.onRoot().captureRoboImage("workspace-content.png")
+            compose.onNodeWithText("В заметки").performClick()
+            compose.waitUntil(10_000) { store.entries.value.any { it.aiCenterReferences().isNotEmpty() } }
+            val note = store.entries.value.single { it.aiCenterReferences().isNotEmpty() }
+            assertEquals(id, note.aiCenterReferences().single().text("materialId"))
+            assertEquals(2, note.aiCenterReferences().single().optInt("mediaPosition"))
+            assertTrue(note.readerBody.contains("12 000 ₽"))
+            compose.onNodeWithText("Оригинал").performClick()
+            compose.onNodeWithTag("inline-media-counter").assertTextEquals("2 / 2")
+            compose.onNodeWithText("Knowledge AI").performClick()
+            awaitPanel()
+            compose.onNodeWithTag("material-ai-question").assertTextContains("Какая маржа?")
+            compose.mainClock.advanceTimeBy(450)
+            compose.onRoot().captureRoboImage("workspace-intelligence.png")
+            compose.onNodeWithTag("material-ai-ask").performClick()
+            assertEquals("slide2", asked)
+        }
     }
 }

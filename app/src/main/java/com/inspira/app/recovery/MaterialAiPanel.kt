@@ -35,6 +35,8 @@ internal fun MaterialAiPanel(
     onCollection: () -> Unit = {},
     onRelated: (() -> Unit)? = null,
     onWorkspace: ((String?) -> Unit)? = null,
+    chat: RecoveryAiChatSession? = null,
+    openNote: ((String) -> Unit)? = null,
     sourceAlreadyOffered: Boolean = false,
     onQuestion: ((String, String?) -> Unit)? = null,
     onTime: ((String, String, Long) -> Unit)? = null,
@@ -45,11 +47,17 @@ internal fun MaterialAiPanel(
         value = null
         value = withContext(Dispatchers.IO) { resolveMaterialAiContext(entry, store, attachmentId) }
     }
-    val current = context ?: return
-    if (!current.canAsk && current.options.isEmpty()) return
     var more by rememberSaveable(entry.id, attachmentId) { mutableStateOf(false) }
     var reading by rememberSaveable(entry.id, attachmentId) { mutableStateOf(false) }
     var question by rememberSaveable(entry.id, attachmentId) { mutableStateOf("") }
+    val current = context ?: run {
+        Text("Подготовка материала…", style = HubType.Metadata, color = HubPalette.Muted)
+        return
+    }
+    if (!current.canAsk && current.options.isEmpty()) {
+        Text("Для анализа нужен текст или доступный файл.", style = HubType.Body)
+        return
+    }
     if (reading) VideoKnowledgeSheet(entry, current.attachmentId, onTime) { reading = false }
     fun runAction(action: MaterialAiAction) {
         when (action) {
@@ -66,8 +74,14 @@ internal fun MaterialAiPanel(
         }
     }
     fun actionLabel(option: MaterialAiOption): String =
-        if (option.action == MaterialAiAction.Slides && current.slideCoverage?.let { it.first == it.second } == true)
-            "Собрать текст слайдов" else option.action.label
+        when {
+            option.action == MaterialAiAction.Slides -> if (current.slideCoverage?.let { it.first == it.second } == true)
+                "Собрать текст слайдов" else "Распознать все слайды"
+            option.action == MaterialAiAction.PhotoText && current.slideCoverage != null -> "Текст этого слайда"
+            option.action == MaterialAiAction.Scenes && current.videoAnalysisSource == null &&
+                current.sourceKind != "Транскрипция видео" -> "Разобрать кадры"
+            else -> option.action.label
+        }
     val actions = current.options.filter { option ->
         option.action !in setOf(MaterialAiAction.Attach, MaterialAiAction.Retry) &&
             (option.action != MaterialAiAction.SavedPdfText || onPdfPage != null) &&
@@ -82,7 +96,8 @@ internal fun MaterialAiPanel(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AiToolMark("star", size = 32.dp)
                 Column(Modifier.weight(1f)) {
-                    Text("Knowledge AI", style = HubType.CardTitle, color = HubPalette.Ink)
+                    Text(if (current.slideCoverage != null) "Текущий слайд" else current.sourceKind ?: "Инструменты",
+                        style = HubType.CardTitle, color = HubPalette.Ink)
                     val status = current.slideCoverage?.let { (ready, total) -> "Распознано $ready из $total" } ?: current.localStatus
                     val detail = listOfNotNull(current.subject?.label ?: entry.format, status).joinToString(" · ")
                     if (detail.isNotBlank()) Text(detail, style = HubType.Metadata, color = HubPalette.Muted)
@@ -147,6 +162,19 @@ internal fun MaterialAiPanel(
                 else AiActionTile(hint, "text", { onAsk(null, current.attachmentId) },
                     Modifier.fillMaxWidth().testTag("material-ai-ask"))
             }
+            if (chat != null) {
+                val conversation = remember(current, entry.id) { materialConversationKey(store.projectId, entry.id, current) }
+                val turns = chat.history.firstOrNull { it.scope == conversation }?.turns.orEmpty()
+                if (turns.isNotEmpty()) {
+                    var show by rememberSaveable(conversation) { mutableStateOf(false) }
+                    TextButton(onClick = { show = !show }) { Text(if (show) "Свернуть диалог" else "Ответы · ${turns.size}") }
+                    if (show) turns.asReversed().forEach { turn -> key(turn.id) {
+                        Text(turn.question, style = HubType.CardTitle)
+                        AiChatAnswer(turn, store, openNote, null, onTime, false,
+                            onRate = { chat.rateTurn(turn.id, it) }, onRepeat = {})
+                    } }
+                }
+            }
             if (more && extras.isNotEmpty()) {
                 extras.forEach { option ->
                     AiActionTile(actionLabel(option), option.action.icon, { runAction(option.action) },
@@ -156,7 +184,7 @@ internal fun MaterialAiPanel(
             }
             if (onWorkspace != null && (more || extras.isEmpty())) TextButton(
                 onClick = { onWorkspace(current.attachmentId) }, modifier = Modifier.heightIn(min = HubDimensions.TouchTarget),
-            ) { Text("Рабочие инструменты AI", style = HubType.Navigation) }
+            ) { Text("Все инструменты материала", style = HubType.Navigation) }
         }
     }
 }

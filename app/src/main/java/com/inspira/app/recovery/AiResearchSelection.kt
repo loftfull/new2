@@ -43,6 +43,52 @@ internal fun LibraryStore.selectResearchSources(
     allowedIds: Set<String>,
     checkCancelled: () -> Unit = {},
 ): List<AiCenterSource> {
+    val lexical = lexicalSources(question, allowedIds, checkCancelled)
+    if (allowedIds.isEmpty() || researchTerms(question).isEmpty() || !semanticInstalled(neuralDirectory)) return lexical
+    val sources = lexical.filter { it.id in allowedIds }.toMutableList()
+    val alternatives = ArrayList<AiCenterSource>()
+    for (entry in entries.value) {
+        checkCancelled()
+        if (sources.size >= 48) break
+        if (entry.id !in allowedIds) continue
+        val evidence = entry.researchEvidence().filter { it.body.isNotBlank() }.take(4).toList()
+        for ((index, part) in evidence.withIndex()) {
+            if (sources.any { it.id == entry.id && it.kind == part.kind && it.documentPage == part.documentPage &&
+                it.attachmentId == part.asset?.text("id").orEmpty() }) continue
+            val source = aiCenterSource(entry, part.kind, part.body, part.asset, excerptStart = 0)
+            val item = source.copy(documentPage = part.documentPage, videoMarks = part.marks
+                .filter { it.first < source.excerpt.length }.map { it.second }.take(AiVideoMarkLimit))
+            if (index == 0 && sources.none { it.id == entry.id }) sources.add(item)
+            else if (alternatives.size < 48) alternatives.add(item)
+        }
+        if (sources.size >= 32 && sources.size + alternatives.size >= 48) break
+    }
+    sources.addAll(alternatives.take(48 - sources.size))
+    if (sources.isEmpty()) return lexical
+    val scores = try {
+        LocalSemanticSearch.scores(neuralDirectory, question.take(400),
+            sources.map {
+                val body = it.excerpt.take(750)
+                if (body.startsWith(it.title, ignoreCase = true)) body else it.title.take(100) + " " + body
+            }, checkCancelled)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+    catch (_: Exception) { return lexical }
+    catch (_: LinkageError) { return lexical }
+    checkCancelled()
+    return fuseResearchResults(lexical, sources.zip(scores), allowedIds)
+}
+
+internal fun fuseResearchResults(lexical: List<AiCenterSource>, scored: List<Pair<AiCenterSource, Float>>,
+    allowed: Set<String>): List<AiCenterSource> {
+    val neural = scored.filter { it.first.id in allowed && it.second.isFinite() && it.second >= .62f }
+        .sortedByDescending { it.second }.distinctBy { it.first.id }.take(4).map { it.first }
+    val direct = lexical.filter { it.id in allowed }
+    return (direct.take(1) + neural.take(2) + direct.drop(1) + neural.drop(2))
+        .distinctBy { it.id }.take(AiResearchSourceLimit)
+}
+
+private fun LibraryStore.lexicalSources(question: String, allowedIds: Set<String>,
+    checkCancelled: () -> Unit): List<AiCenterSource> {
     val terms = researchTerms(question)
     if (terms.isEmpty()) return emptyList()
     val questionWords = researchWords(question.take(400))

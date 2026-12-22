@@ -136,7 +136,7 @@ private suspend fun Call.downloadModel(archive: File, expectedBytes: Long) =
 internal suspend fun transcribeLocalVideo(
     context: Context, file: File, language: LocalSpeechLanguage, maxDurationMs: Long = LocalSpeechPreviewMs,
     startMs: Long = 0, onAudioRead: (Long, Long) -> Unit = { _, _ -> },
-    splitForReview: Boolean = false,
+    splitForReview: Boolean = language == LocalSpeechLanguage.Russian,
 ): ParsedTranscript = withContext(Dispatchers.IO) {
     speechLock.withLock {
         // Waiting for the lock must not consume the next job's deadline.
@@ -222,24 +222,27 @@ internal suspend fun transcribeLocalVideo(
 }
 
 internal fun speechReviewCues(words: List<JSONObject>, originMs: Long, startMs: Long, endMs: Long): List<TranscriptCue> {
-    data class Word(val value: String, val start: Long, val end: Long)
+    data class Word(val value: String, val start: Long, val end: Long, val uncertain: Boolean)
     fun JSONObject.time(key: String): Long? = optDouble(key).takeIf { it.isFinite() && it >= 0 }
         ?.let { (originMs + (it * 1_000).toLong()).coerceIn(startMs, endMs) }
     val timed = words.mapNotNull { item ->
         val value = item.text("word").takeIf(String::isNotBlank) ?: return@mapNotNull null
         val start = item.time("start") ?: return@mapNotNull null
         val end = item.time("end") ?: return@mapNotNull null
-        Word(value, start, end).takeIf { end > start }
+        Word(value, start, end, item.optDouble("conf", 1.0) < .78).takeIf { end > start }
     }
     val chunks = mutableListOf<MutableList<Word>>()
     for (word in timed) {
         val tail = chunks.lastOrNull()
-        if (tail == null || tail.size >= 13 || word.start - tail.last().end >= 400 || word.end - tail.first().start > 7_000) {
+        val boundary = tail != null && tail.size >= 4 && word.start - tail.last().end >= 120 &&
+            word.value in setOf("сначала", "затем", "далее", "теперь", "первая", "вторая", "третья", "четвёртая", "четвертая", "следующий")
+        if (tail == null || boundary || tail.size >= 13 || word.start - tail.last().end >= 400 || word.end - tail.first().start > 7_000) {
             chunks += mutableListOf(word)
         } else tail += word
     }
     return chunks.map { chunk ->
-        TranscriptCue(chunk.first().start, chunk.last().end, chunk.joinToString(" ") { it.value })
+        TranscriptCue(chunk.first().start, chunk.last().end, chunk.joinToString(" ") { it.value },
+            chunk.filter { it.uncertain }.map { it.value }.distinct())
     }
 }
 

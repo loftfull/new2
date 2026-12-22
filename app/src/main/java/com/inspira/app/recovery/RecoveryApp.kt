@@ -785,7 +785,7 @@ private fun RecoveryLibrary(
         val entries = remember(ids, materialById) { ids.mapNotNull(materialById::get) }
         if (entries.isNotEmpty()) stateHolder.SaveableStateProvider(key) {
             RecoveryDetail(
-                entries, id, store, onBack = ::closeDetail,
+                entries, id, store, onBack = ::closeDetail, chat = aiChatSession,
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
                 onAnalyze = { id, attachment -> returnFromAi(); aiMaterialId = id; aiMaterialAttachment = attachment },
                 onMaterialQuestion = { id, attachment, question ->

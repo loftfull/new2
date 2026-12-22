@@ -150,7 +150,7 @@ internal class RecoveryAiChatSession(
             val conversationBytes = history.sumOf {
                 it.question.toByteArray(Charsets.UTF_8).size.toLong() + it.answer.toByteArray(Charsets.UTF_8).size
             } + question.toByteArray(Charsets.UTF_8).size
-            conversationBytes + AiReplyTokenLimit + 8_192
+            conversationBytes + (attached.evidence?.excerpt()?.toByteArray()?.size ?: 0) + AiReplyTokenLimit + 8_192
         } else null
         val ratings = aiChatQualityScores(this.history, attached is RecoveryChatAttachment.Photo, action)
         return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext, allowAcrossConnections = true,
@@ -230,7 +230,7 @@ internal class RecoveryAiChatSession(
         val chosen = request.route.primary
         val question = request.question
         val attached = request.attachment
-        val source = (attached as? RecoveryChatAttachment.Source)?.context
+        val source = (attached as? RecoveryChatAttachment.Source)?.context ?: (attached as? RecoveryChatAttachment.Photo)?.evidence
         val photo = attached as? RecoveryChatAttachment.Photo
         if (photo != null && (!chosen.supportsChatVision || chosen.provider == RecoveryAiProvider.OpenRouter && !request.route.requiresImage)) return
         pending = request

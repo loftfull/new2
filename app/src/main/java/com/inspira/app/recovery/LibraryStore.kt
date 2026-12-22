@@ -216,6 +216,7 @@ internal class LibraryStore(
     private val enqueueImport: (String, Long) -> Unit = { _, _ -> },
 ) : SQLiteOpenHelper(context.applicationContext, libraryDatabaseName(projectId), null, 7), java.io.Closeable {
     private val app = context.applicationContext
+    internal val neuralDirectory get() = semanticFolder(app)
     private val mutableTagAliases = MutableStateFlow(TagAliases())
     val tagAliases = mutableTagAliases.asStateFlow()
     private val legacyTagVisibility by lazy {

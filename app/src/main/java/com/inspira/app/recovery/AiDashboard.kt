@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -150,7 +151,13 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
     }
     val matches by produceState<List<AiGraphEdge>?>(null, source, graph, filter) {
         value = null
-        if (source != null) value = withContext(Dispatchers.Default) { graph?.neighbors(source, filter) }
+        val current = graph
+        if (source != null && current != null) value = withContext(Dispatchers.Default) {
+            val base = current.neighbors(source, filter)
+            if (filter == AiGraphFilter.Semantic)
+                current.withNeuralNeighbors(source, base, store.neuralDirectory) { coroutineContext.ensureActive() }
+            else base
+        }
     }
     val path by produceState<List<LibraryEntry>?>(null, source, graph, destinationId) {
         value = null

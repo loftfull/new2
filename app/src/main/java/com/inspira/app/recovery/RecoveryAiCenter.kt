@@ -906,9 +906,8 @@ private fun AiCenterWorkspace(
                 "Текст" -> {
                     val recognizedSpeech = parts.flatMap { it.transcript?.cues.orEmpty() }
                         .takeIf { it.isNotEmpty() }?.let { ParsedTranscript(TranscriptFormat.PLAIN, it) }
-                    val textTranscript = transcript ?: index?.fragments?.filterNot { it.frame }?.takeIf { it.isNotEmpty() }
+                    val textTranscript = transcript ?: recognizedSpeech ?: index?.fragments?.filterNot { it.frame }?.takeIf { it.isNotEmpty() }
                         ?.let { speech -> ParsedTranscript(TranscriptFormat.PLAIN, speech.map { TranscriptCue(it.time, null, it.text) }) }
-                        ?: recognizedSpeech
                     if (textTranscript == null) Text("Транскрипции пока нет", style = HubType.Body)
                     else {
                         if (transcript == null) Text("Автоматическая расшифровка. Сверьте имена и команды со звуком.",
@@ -1210,7 +1209,7 @@ private fun AiCenterWorkspace(
                 RecoverySheetHeader("Транскрипция", "Закрыть транскрипцию", { addTranscript = false }, busy)
                 if (transcriptEdit != null) AiTranscriptEditor(transcriptEdit, !busy) { index, value ->
                     val cues = transcriptEdit.cues.toMutableList()
-                    cues[index] = cues[index].copy(text = recoveryAiPrefix(value, 20_000))
+                    cues[index] = cues[index].copy(text = recoveryAiPrefix(value, 20_000), reviewWords = emptyList())
                     workspace.transcriptEdits[transcriptKey] = transcriptEdit.copy(cues = cues)
                 } else OutlinedTextField(transcriptDraft, { value ->
                     if (value.isEmpty()) workspace.transcripts.remove(transcriptKey)

@@ -292,6 +292,7 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
                         }
                     }
                     AiSettingsTab.Models -> {
+                        NeuralSearchSettings()
                         Text(selected.label, style = HubType.Section)
                         val public = selected == RecoveryAiProvider.OpenRouter
                         val snapshot = selectedModels[selected]
@@ -515,4 +516,49 @@ internal fun RecoveryAiSettingsSheet(session: RecoveryAiChatSession, openRules: 
             }, enabled = route != null) { Text("Проверить") } },
             dismissButton = { TextButton(onClick = { probe = null }) { Text("Отмена") } })
     }
+}
+
+@Composable
+private fun NeuralSearchSettings() {
+    val context = LocalContext.current
+    val root = remember(context) { semanticFolder(context) }
+    var installed by remember(root) { mutableStateOf(false) }
+    var checking by remember(root) { mutableStateOf(true) }
+    var damaged by remember(root) { mutableStateOf(false) }
+    LaunchedEffect(root) {
+        installed = withContext(Dispatchers.IO) { runCatching { LocalSemanticSearch.verifiedFiles(root) }.getOrDefault(false) }
+        damaged = root.exists() && (!installed || LocalSemanticSearch.unavailable())
+        checking = false
+    }
+    var operation by remember { mutableStateOf<Job?>(null) }
+    var failure by remember { mutableStateOf(false) }
+    var received by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    Text("Нейропоиск · RuBERT", style = HubType.Section)
+    if (checking) {
+        Text("Проверка модели…", style = HubType.Metadata)
+        return
+    }
+    Text(if (damaged) "Не удалось использовать модель. Работает текстовый поиск."
+        else if (installed) "Модель установлена. При исследовании сравнивается до 48 фрагментов на устройстве."
+        else "Дополняет текстовый поиск по смыслу в исследовании. Модель загружается с Hugging Face. Материалы остаются на устройстве при поиске.",
+        style = HubType.Metadata, color = HubPalette.Muted)
+    if (failure) Text("Проверьте подключение и свободное место. Текстовый поиск доступен.", color = HubPalette.Danger)
+    if (operation != null) TextButton(onClick = { operation?.cancel() }) { Text("Отменить · $received МБ") }
+    else TextButton(onClick = {
+        received = 0
+        failure = false
+        operation = scope.launch {
+            try {
+                if (installed || damaged) withContext(Dispatchers.IO) { LocalSemanticSearch.remove(root) }
+                else LocalSemanticSearch.install(root) { received = it }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { failure = true }
+            finally {
+                installed = semanticInstalled(root)
+                damaged = root.exists() && (!installed || LocalSemanticSearch.unavailable())
+                operation = null
+            }
+        }
+    }) { Text(if (installed || damaged) "Удалить модель" else "Скачать · 118 МБ") }
 }

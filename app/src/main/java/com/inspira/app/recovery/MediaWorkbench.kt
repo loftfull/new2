@@ -8,6 +8,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -90,6 +94,7 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
     viewportHeight: Dp? = null,
     fullWidthVideo: Boolean = false,
     onSlideSettled: ((String) -> Unit)? = null,
+    compact: Boolean = false,
 ) {
     if (assets.isEmpty()) return
     val initialPage = assets.indexOfFirst { it.text("id") == initialAssetId }.coerceAtLeast(0)
@@ -206,6 +211,26 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
                 }
             }
         }
+        if (assets.size > 1) {
+            val strip = rememberLazyListState()
+            LaunchedEffect(settledIndex) {
+                if (strip.layoutInfo.visibleItemsInfo.none { it.index == settledIndex && it.offset >= 0 &&
+                    it.offset + it.size <= strip.layoutInfo.viewportEndOffset }) strip.animateScrollToItem(settledIndex)
+            }
+            LazyRow(Modifier.padding(top = 8.dp), state = strip, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(assets.size, key = { assets[it].text("id") }) { index ->
+                    val asset = assets[index]
+                    val file = store.localFile(asset)
+                    val movie = asset.text("mimeType").startsWith("video/")
+                    val shape = RoundedCornerShape(8.dp)
+                    LocalPicture(file.takeUnless { movie }, "Слайд ${index+1} из ${assets.size}",
+                        Modifier.size(52.dp).clip(shape)
+                            .border(2.dp, if (index == selectedIndex) HubPalette.Accent else Color.Transparent, shape)
+                            .clickable { scope.launch { pager.animateScrollToPage(index, animationSpec = androidx.compose.animation.core.tween(210)) } }
+                            .padding(3.dp).clip(shape), fit = true, target = 128, videoFile = file.takeIf { movie }, preferVideoFrame = movie)
+                }
+            }
+        }
         if (image) {
             CarouselPhotoOriginLabel(current)
             if (assets.size > 1) Text("${selectedIndex + 1} / ${assets.size}", Modifier.testTag("inline-media-counter"),
@@ -213,10 +238,21 @@ internal data class MediaTarget(val entryId: String, val attachmentId: String) :
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
                 HubIcon("crop", "Обрезать и редактировать фото", { onEdit(current) })
                 HubIcon("scan", "Распознать текст на фото", { onScan(current) })
-                onCollect?.let { HubIcon("folder", "Только это фото в коллекцию", { it(current) }) }
+                if (!compact) onCollect?.let { HubIcon("folder", "Только это фото в коллекцию", { it(current) }) }
                 onSave?.let { HubIcon("download", "Скачать фото", { it(current) }) }
                 onShare?.let { HubIcon("share", "Поделиться фото", { it(current) }) }
-                onRemove?.let { HubIcon("trash", "Убрать из карусели", { it(current) }, color = HubPalette.Danger) }
+                onRemove?.let { remove ->
+                    Box {
+                        var menu by remember(current) { mutableStateOf(false) }
+                        HubIcon("more", "Действия со слайдом", { menu = true })
+                        HubMenu(menu, { menu = false }) {
+                            if (compact) onCollect?.let { collect ->
+                                HubMenuAction("Только это фото в коллекцию") { menu = false; collect(current) }
+                            }
+                            HubMenuAction("Убрать из карусели", destructive = true) { menu = false; remove(current) }
+                        }
+                    }
+                }
             }
         } else if (assets.size > 1) {
             Text("${selectedIndex + 1} / ${assets.size}", Modifier.testTag("inline-media-counter"),

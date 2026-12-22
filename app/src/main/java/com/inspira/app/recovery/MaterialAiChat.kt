@@ -42,7 +42,19 @@ internal fun MaterialAiChat(
         session.selectConversationScope(token, carryDraft = false)
         val wantsPhoto = action == MaterialAiAction.Description || current.source == null
         if (session.pending == null) {
-            session.attachment = if (wantsPhoto && current.photo != null) {
+            session.attachment = if (action == MaterialAiAction.Scenes) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        videoStoryboard(requireNotNull(current.thumbnailVideo), current.mediaRevision,
+                            current.source?.excerpt()?.takeIf { current.videoAnalysisSource != null ||
+                                current.sourceKind == "Транскрипция видео" })
+                    }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) {
+                    error = "Не удалось извлечь кадры. Проверьте исходный файл видео."
+                    null
+                }
+            } else if (wantsPhoto && current.photo != null) {
                 try {
                     withContext(Dispatchers.IO) {
                         val file = current.photo
@@ -78,9 +90,10 @@ internal fun MaterialAiChat(
     }
     val photo = session.attachment is RecoveryChatAttachment.Photo
     val suggestions = current.suggestions.filter { photo || it != MaterialAiAction.Description }
+    key(token, action) {
     RecoveryAiChat(session = session, entries = entries, onBack = onBack, scopeLabel = current.title,
         contextualSuggestions = suggestions, materialContext = true,
-        materialSourceKind = if (session.attachment !== originalAttachment) "Приложенный источник" else if (photo) "Изображение" else current.sourceKind,
+        materialSourceKind = if (session.attachment !== originalAttachment) "Приложенный источник" else if (action == MaterialAiAction.Scenes) "Кадры видео" else if (photo) "Изображение" else current.sourceKind,
         initialAction = action?.takeIf { it.prompt != null && current.options.any { option -> option.action == it } },
         materialThumbnail = current.thumbnail.takeIf { session.attachment === originalAttachment },
         materialVideo = current.thumbnailVideo.takeIf { session.attachment === originalAttachment },
@@ -92,13 +105,20 @@ internal fun MaterialAiChat(
                     current.attachmentId?.let(entry::aiPdfAttachment)?.let { entry.savedPdfPage(it, page) }
                 }
                 val videoAnalysis = current.videoAnalysisSource
-                if (videoAnalysis != null && attached is RecoveryChatAttachment.Source) listOf(videoAnalysis)
+                if (attached is RecoveryChatAttachment.Photo && attached.frameTimes.isNotEmpty()) {
+                    val stills = materialChatReference(entry, current.attachmentId, attached, "")
+                        .copy(videoMarks = attached.frameTimes.map { AiVideoMark(it, true) })
+                    listOfNotNull(stills, videoAnalysis ?: current.source?.takeIf { current.sourceKind == "Транскрипция видео" }
+                        ?.let { materialChatReference(entry, current.attachmentId, RecoveryChatAttachment.Source(it), it.excerpt()) })
+                } else if (videoAnalysis != null && attached is RecoveryChatAttachment.Source) listOf(videoAnalysis)
                 else if (savedPage != null && attached is RecoveryChatAttachment.Source) {
                     listOf(aiCenterSource(entry, AiPdfPageKind, savedPage.text, savedPage.asset, excerptStart = 0)
                         .copy(documentPage = savedPage.number))
                 } else listOf(materialChatReference(entry, current.attachmentId, attached, text))
             }
-        }, verifyMaterialSource = { verifyMaterialAiSource(store, entry.id, attachmentId, token, photo && current.photo != null) })
+        }, verifyMaterialSource = { verifyMaterialAiSource(store, entry.id, attachmentId, token, photo && current.photo != null,
+            video = action == MaterialAiAction.Scenes && photo) })
+    }
 }
 
 private fun materialChatReference(entry: LibraryEntry, attachmentId: String?, attached: RecoveryChatAttachment, text: String): AiCenterSource {
