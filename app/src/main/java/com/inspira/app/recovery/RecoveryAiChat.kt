@@ -108,10 +108,11 @@ internal class RecoveryAiChatSession(
     fun modelPinned(provider: RecoveryAiProvider) = settings.modelPinned(provider)
 
     fun prepareRequest(chosen: RecoveryAiConfig, question: String, attached: RecoveryChatAttachment?,
-        retainAttachment: Boolean = false, references: List<AiCenterSource> = emptyList(), indexedSources: Boolean = false): RecoveryChatRequest {
+        retainAttachment: Boolean = false, references: List<AiCenterSource> = emptyList(), indexedSources: Boolean = false,
+        action: MaterialAiAction? = null): RecoveryChatRequest {
         val history = aiChatHistory(turns)
         val text = if (attached is RecoveryChatAttachment.Photo) null else {
-            aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context)
+            aiChatPayload(chosen, question, history, (attached as? RecoveryChatAttachment.Source)?.context, action = action)
         }
         val imageContext = if (attached is RecoveryChatAttachment.Photo && chosen.provider == RecoveryAiProvider.OpenRouter) {
             val conversationBytes = history.sumOf {
@@ -119,7 +120,7 @@ internal class RecoveryAiChatSession(
             } + question.toByteArray(Charsets.UTF_8).size
             conversationBytes + AiReplyTokenLimit + 8_192
         } else null
-        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext), question, attached, history, retainAttachment, references, indexedSources)
+        return RecoveryChatRequest(settings.prepareRoute(chosen, text, imageContext), question, attached, history, retainAttachment, references, indexedSources, action)
     }
 
     fun reloadSettings() {
@@ -202,12 +203,12 @@ internal class RecoveryAiChatSession(
         active = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val answer = withContext(Dispatchers.Default) {
-                    ai.execute(request.route, { target -> aiChatPayload(target, question, request.history, source, photo?.jpeg) },
+                    ai.execute(request.route, { target -> aiChatPayload(target, question, request.history, source, photo?.jpeg, request.action) },
                         verifyOwner = verifySource)
                 }
                 val verified = if (request.indexedSources) verifiedResearchAnswer(answer.text, request.references) else answer.text
                 turns = (turns + RecoveryAiTurn(question, verified, source?.copy(text = ""), photo?.title,
-                    answer.requestedModel, request.references.map { it.copy(excerpt = "") }, request.indexedSources)).takeLast(50)
+                    answer.requestedModel, request.references.map { it.copy(excerpt = "") }, request.indexedSources, action = request.action)).takeLast(50)
                 recordConversation(request.attachment?.title)
                 draft = TextFieldValue()
                 if (!request.retainAttachment) attachment = null
@@ -238,6 +239,7 @@ internal data class RecoveryChatRequest(
     val history: List<RecoveryAiTurn>, val retainAttachment: Boolean = false,
     val references: List<AiCenterSource> = emptyList(),
     val indexedSources: Boolean = false,
+    val action: MaterialAiAction? = null,
 ) {
     val config: RecoveryAiConfig get() = route.base
 }

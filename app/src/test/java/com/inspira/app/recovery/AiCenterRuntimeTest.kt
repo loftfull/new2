@@ -100,7 +100,7 @@ class AiCenterRuntimeTest {
             compose.onNodeWithTag("ai-context-search").performTextInput("Ремонт")
             compose.onNodeWithText("Ремонт · 2").performClick()
             compose.waitUntil(5_000) { compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty() }
-            compose.onNodeWithText("Инструменты AI").performScrollTo().performClick()
+            compose.onNodeWithText("Все инструменты").performScrollTo().performClick()
             compose.onNodeWithTag("ai-dashboard-connections").performScrollTo().performClick()
             compose.onNodeWithText("Выбрать материал").performClick()
             compose.onNodeWithText(entries.first().readerTitle).performScrollTo().performClick()
@@ -178,7 +178,7 @@ class AiCenterRuntimeTest {
             }
             compose.onNodeWithTag("ai-center-question").performTextInput("Что сохранено о ремонте?")
             compose.onNodeWithTag("ai-center-chat").performClick()
-            compose.onNodeWithText("Автовыбор модели").assertExists()
+            compose.onNodeWithContentDescription("Автовыбор модели").assertExists()
             compose.onNodeWithTag("ai-chat-send").performClick()
             val dialog = hasAnyAncestor(isDialog())
             compose.waitUntil(5_000) { compose.onAllNodes(hasText(primary.id + " · openrouter.ai") and dialog).fetchSemanticsNodes().isNotEmpty() }

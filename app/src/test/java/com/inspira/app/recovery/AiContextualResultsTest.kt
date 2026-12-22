@@ -3,11 +3,17 @@ package com.inspira.app.recovery
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -61,6 +67,28 @@ class AiContextualResultsTest {
         assertNull(aiResultLink("javascript:alert(1)"))
         assertNull(aiResultLink("https://user:password@example.org/a"))
         assertEquals("https://example.org/a", aiResultLink("https://example.org/a"))
+    }
+
+    @Test fun aiTilesFitAt320DpWithLargeTextAndKeepTheirActions() {
+        var tapped = false
+        compose.setContent {
+            RecoveryTheme {
+                val density = LocalDensity.current.density
+                CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+                    Box(Modifier.width(320.dp).padding(16.dp)) {
+                        DashboardPrimaryTools(listOf(
+                            DashboardTool("Исследовать", "search", "wide-research", "Ответ с источниками") { tapped = true },
+                            DashboardTool("Распознать", "scan", "wide-scan", "Текст и таблицы") {},
+                            DashboardTool("Видео", "play", "wide-video", "Речь, кадры, главы") {},
+                        ))
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Ответ с источниками").assertIsDisplayed()
+        compose.onNodeWithTag("wide-research").performClick()
+        compose.runOnIdle { assertTrue(tapped) }
+        compose.onRoot().captureRoboImage("ai-visual4-large-text-320.png")
     }
 
     @Test fun documentFieldsAndTablesPreserveEvidenceAndOmitMissingValues() {
@@ -135,6 +163,15 @@ class AiContextualResultsTest {
             assertEquals(listOf(allowed), saved.noteMaterialIds)
             assertTrue(saved.attachments.isEmpty())
             assertEquals(allowed, saved.aiCenterReferences().single().text("materialId"))
+            val noteId = store.saveSharedContent("Моя исходная заметка", JSONArray(), saveInNotes = true)
+            val noteText = checkNotNull(store.find(noteId)).readerBody
+            val collectionId = store.createCollection("Результаты теста")
+            store.linkAiAnswerToNote(saved.id, noteId)
+            store.linkAiAnswerToNote(saved.id, noteId)
+            store.linkAiAnswerToCollection(saved.id, collectionId)
+            assertEquals(noteText, store.find(noteId)?.readerBody)
+            assertEquals(listOf(saved.id), store.find(noteId)?.noteMaterialIds)
+            assertTrue(store.collections.value.any { it.id == collectionId && saved.id in it.visibleMembers })
             assertNotNull(store.find(excluded))
             store.setReaderBody(allowed, "Текст изменился")
             assertThrows(RecoveryAiServiceException::class.java) { store.verifyChatResearchSources(pack.second) }

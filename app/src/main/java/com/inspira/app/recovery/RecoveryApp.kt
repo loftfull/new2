@@ -775,7 +775,7 @@ private fun RecoveryLibrary(
             RecoveryDetail(
                 entries, id, store, onBack = ::closeDetail,
                 onEdit = { editId = it }, onCollection = { collectionItem = it },
-                onAnalyze = { id -> returnFromAi(); aiMaterialId = id },
+                onAnalyze = { id, attachment -> returnFromAi(); aiMaterialId = id; aiMaterialAttachment = attachment },
                 onContextualAi = { id, attachment, action ->
                     aiMaterialPage = 0
                     aiMaterialAttachment = attachment

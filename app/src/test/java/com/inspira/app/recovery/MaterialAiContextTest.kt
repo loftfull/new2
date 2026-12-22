@@ -92,8 +92,9 @@ class MaterialAiContextTest {
             compose.waitUntil(7_000) {
                 compose.onAllNodesWithTag("ai-chat-input").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithTag("ai-chat-material-kind").assertTextContains("Текст заметки")
-            compose.onNodeWithTag("ai-chat-input").assertTextContains(checkNotNull(MaterialAiAction.Summary.prompt))
+            compose.onNode(hasText("Текст заметки") and hasAnyAncestor(hasTestTag("ai-chat-material-kind"))).assertIsDisplayed()
+            compose.onNodeWithTag("ai-chat-selected-tool").assertTextContains(MaterialAiAction.Summary.label)
+            compose.onNodeWithTag("ai-chat-input").assert(hasText(MaterialAiAction.Summary.prompt.orEmpty()).not())
             compose.onRoot().captureRoboImage("contextual-ai-dialog.png")
             compose.onNodeWithTag("ai-chat-send").performClick()
             compose.onNode(hasText("— Начало цитаты —", substring = true) and hasAnyAncestor(isDialog()))
@@ -102,5 +103,17 @@ class MaterialAiContextTest {
             compose.onNodeWithText("Отмена").performClick()
             compose.onNodeWithText("Ответ AI").assertDoesNotExist()
         }
+    }
+
+    @Test fun distinguishesSubjectsFromEvidenceAndDoesNotGuessAmbiguousMedia() {
+        fun actions(text: String) = contextualMaterialActions(MaterialAiCapabilities(video = true, text = true,
+            subject = detectMaterialAiSubject(text, document = false))).map(MaterialAiOption::action)
+        assertTrue(MaterialAiAction.MedicalClaims in actions("Нафтизиновый ринит: признаки и лечение"))
+        assertTrue(MaterialAiAction.SoftwareNames in actions("Windows и настройка рабочего стола"))
+        assertTrue(MaterialAiAction.DesignAudit in actions("UI dashboard, компоненты интерфейса"))
+        assertNull(detectMaterialAiSubject("Утро в городе", document = false))
+        assertNull(detectMaterialAiSubject("Windows dashboard", document = false))
+        assertEquals("Электронный билет", materialAiTitle("IMG_202612.jpg", listOf("IMG_202612.jpg"), "Электронный билет\nМесто № 4", "Документ"))
+        assertEquals("Поездка домой", materialAiTitle("Поездка домой", listOf("IMG_202612.jpg"), "Электронный билет", "Документ"))
     }
 }

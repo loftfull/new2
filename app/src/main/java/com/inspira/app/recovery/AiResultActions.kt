@@ -54,3 +54,17 @@ internal fun LibraryStore.saveContextualAiTurn(turn: RecoveryAiTurn): String = s
     entries.value.firstOrNull { it.json.text("recoveryAiChatTurn") == turn.id }?.id
         ?: saveAiCenterResult(result, turn.answer, chatTurnId = turn.id)
 }
+
+internal fun LibraryStore.linkAiAnswerToNote(resultId: String, noteId: String) = synchronized(this) {
+    check(isSavedAiAnswer(resultId) && resultId != noteId) { "Результат недоступен" }
+    check(find(noteId)?.authoredNote == true) { "Заметка недоступна" }
+    addImportNote(resultId, noteId)
+}
+
+internal fun LibraryStore.linkAiAnswerToCollection(resultId: String, collectionId: String) = synchronized(this) {
+    check(isSavedAiAnswer(resultId)) { "Результат недоступен" }
+    check(collections.value.any { it.id == collectionId && it.settings.rule == null }) { "Коллекция недоступна" }
+    addImportCollections(resultId, setOf(collectionId))
+}
+
+private fun LibraryStore.isSavedAiAnswer(id: String) = find(id)?.json?.text("recoveryAiChatTurn")?.isNotBlank() == true

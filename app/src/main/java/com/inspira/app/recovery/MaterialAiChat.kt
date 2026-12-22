@@ -55,11 +55,6 @@ internal fun MaterialAiChat(
             } else current.source?.let(RecoveryChatAttachment::Source)
         }
         originalAttachment = session.attachment
-        action?.prompt?.let {
-            if (session.pending == null && session.attachment != null && current.options.any { it.action == action }) {
-                session.draft = androidx.compose.ui.text.input.TextFieldValue(it)
-            }
-        }
         prepared = true
     }
     if (!prepared || current == null || token == null || error != null || !session.isConversationScope(token)) {
@@ -71,12 +66,13 @@ internal fun MaterialAiChat(
         return
     }
     val photo = session.attachment is RecoveryChatAttachment.Photo
-    val suggestions = if (photo) listOf(MaterialAiAction.Description) else current.suggestions.filter {
-        it != MaterialAiAction.Description
-    }
+    val suggestions = current.suggestions.filter { photo || it != MaterialAiAction.Description }
     RecoveryAiChat(session = session, entries = entries, onBack = onBack, scopeLabel = current.title,
         contextualSuggestions = suggestions, materialContext = true,
-        materialSourceKind = if (photo) "Изображение" else current.sourceKind,
+        materialSourceKind = if (session.attachment !== originalAttachment) "Приложенный источник" else if (photo) "Изображение" else current.sourceKind,
+        initialAction = action?.takeIf { it.prompt != null && current.options.any { option -> option.action == it } },
+        materialThumbnail = current.thumbnail.takeIf { session.attachment === originalAttachment },
+        materialVideo = current.thumbnailVideo.takeIf { session.attachment === originalAttachment },
         resultStore = store, onOpenResultNote = onOpenNote, onOpenVideoMark = onOpenVideoMark,
         referencesFor = { attached ->
             if (attached == null || attached !== originalAttachment) emptyList() else {

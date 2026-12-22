@@ -9,7 +9,7 @@ internal enum class MaterialAudio { Present, Absent, Unknown }
 
 internal enum class MaterialAiAction(val label: String, val icon: String, val priority: Int, val prompt: String? = null) {
     Speech("Распознать речь", "play", 90),
-    Frames("Проверить кадры", "image", 80),
+    Frames("Текст из видео", "image", 80),
     PhotoText("Извлечь текст", "scan", 90),
     Slides("Распознать слайды", "scan", 95),
     Summary("Выделить главное", "list", 85, "Выдели главное в приложенном источнике."),
@@ -19,12 +19,58 @@ internal enum class MaterialAiAction(val label: String, val icon: String, val pr
     Translate("Перевести", "text", 60, "Переведи источник на русский. Если текст уже на русском, спроси, на какой язык перевести."),
     Improve("Улучшить текст", "edit", 80, "Предложи правки к этой заметке, сохрани её смысл и факты."),
     DocumentText("Извлечь текст документа", "document", 70),
+    DocumentFields("Выделить реквизиты", "document", 110, "Сгруппируй явно видимые реквизиты документа. Укажи, какие поля стоит сверить с оригиналом."),
+    DocumentNote("Собрать в заметку", "edit", 105, "Подготовь короткую заметку с важными сведениями документа. Указывай только значения из источника."),
+    MedicalClaims("Выделить утверждения", "list", 110, "Выдели медицинские утверждения публикации, отдели приведённые доказательства от мнений и укажи, что нужно проверить по надёжным источникам. Не давай персональных медицинских рекомендаций."),
+    MedicalTerms("Объяснить термины", "text", 105, "Объясни медицинские термины в источнике обычными словами и явно отметь неоднозначные значения."),
+    MedicalCheck("Что требует проверки", "search", 100, "Составь список утверждений, которые надо независимо проверить. Укажи, какие доказательства для этого нужны. Не утверждай, что проверил внешние источники."),
+    SoftwareNames("Найти программы", "search", 110, "Назови только программы, явно упомянутые или показанные в приложенном источнике. Укажи фрагменты, по которым они определены."),
+    SoftwareLinks("Извлечь ссылки", "link", 105, "Выпиши дословно адреса, которые есть в источнике, и поясни их назначение. Не придумывай ссылки."),
+    SoftwareGuide("Составить инструкцию", "list", 100, "Составь пошаговую инструкцию из источника. Укажи пропущенные шаги и недоступные данные."),
+    DesignAudit("Разобрать дизайн", "compare", 110, "Разбери компоновку, иерархию и читаемость по доступному источнику. Укажи, где данных для вывода не хватает."),
+    DesignComponents("Выделить компоненты", "image", 105, "Перечисли компоненты интерфейса и их роли по доступному источнику."),
+    DesignSpec("Подготовить задание", "edit", 100, "Составь техническое задание на описанный интерфейс. Раздели подтверждённые требования и предположения."),
+    EntertainmentBrief("Описать сюжет", "play", 105, "Кратко опиши сюжет по фрагментам, доступным в источнике. Отметь, если видеоряд отсутствует."),
+    Related("Похожие материалы", "link", 104),
+    Collection("Выбрать коллекцию", "folder", 103),
     Retry("Повторить загрузку", "download", 100),
     Attach("Прикрепить файл", "attach", 90),
     Original("Открыть оригинал", "link", 75),
 }
 
 internal data class MaterialAiOption(val action: MaterialAiAction, val unavailable: String? = null)
+
+internal enum class MaterialAiSubject(val label: String) {
+    Document("Документ"), Medicine("Медицина"), Software("Программы"), Design("Интерфейс"), Entertainment("Развлечение"),
+}
+
+private val materialSubjectSignals = mapOf(
+    MaterialAiSubject.Document to listOf("электронный билет", "кассовый чек", "посадочный талон", "номер договора", "станция отправления"),
+    MaterialAiSubject.Medicine to listOf("ринит", "диагноз", "симптом", "клиническ", "дозиров", "противопоказ", "препарат", "врач", "лечени"),
+    MaterialAiSubject.Design to listOf("dashboard", "ui/ux", "ux design", "дизайн интерфейс", "компоненты интерфейс", "ui motion", "дизайн-систем", "figma"),
+    MaterialAiSubject.Software to listOf("windows", "power toys", "powershell", "рабочий стол", "приложение для", "программ", "установ", "настройк"),
+    MaterialAiSubject.Entertainment to listOf("скетч", "юмор", "комеди", "мем", "развлекатель", "пранк", "танец", "танц"),
+)
+
+internal fun detectMaterialAiSubject(text: String, document: Boolean): MaterialAiSubject? {
+    if (document) return MaterialAiSubject.Document
+    val content = text.lowercase(java.util.Locale.ROOT).take(28_000)
+    val scores = materialSubjectSignals.mapValues { (_, cues) ->
+        cues.sumOf { phrase -> if (content.contains(phrase)) (if (' ' in phrase || '/' in phrase || phrase in setOf("windows", "dashboard", "figma", "ринит")) 2 else 1) else 0 }
+    }
+    val top = scores.maxByOrNull { it.value } ?: return null
+    return top.key.takeIf { top.value >= 2 && scores.count { it.value >= top.value } == 1 }
+}
+
+internal fun materialAiTitle(title: String, fileNames: List<String>, body: String, type: String): String {
+    val candidate = title.trim()
+    val technical = fileNames.any { it.isNotBlank() && it.equals(candidate, true) } ||
+        Regex("(?i)^(?:img|image|photo|scan|document|file|vid|dsc|screenshot)[_ .-]*[\\d_.-]+(?:\\.[a-z0-9]{2,5})?$").matches(candidate) ||
+        Regex("(?i)^[a-f0-9-]{24,}(?:\\.[a-z0-9]{2,5})?$").matches(candidate)
+    val fallback = body.lineSequence().map { it.trim().trimStart('#', ' ') }
+        .firstOrNull { it.any(Char::isLetter) && fileNames.none { name -> name.equals(it, true) } }.orEmpty()
+    return recoveryAiPrefix(candidate.takeUnless { technical }.orEmpty().ifBlank { fallback }.ifBlank { type }, 160)
+}
 
 internal data class MaterialAiCapabilities(
     val video: Boolean = false,
@@ -42,6 +88,8 @@ internal data class MaterialAiCapabilities(
     val link: Boolean = false,
     val retry: Boolean = false,
     val attach: Boolean = false,
+    val subject: MaterialAiSubject? = null,
+    val canOrganize: Boolean = false,
 )
 
 internal data class MaterialAiContext(
@@ -53,6 +101,10 @@ internal data class MaterialAiContext(
     val photoSha256: String?,
     val mediaRevision: String,
     val options: List<MaterialAiOption>,
+    val subject: MaterialAiSubject? = null,
+    val localStatus: String? = null,
+    val thumbnail: File? = null,
+    val thumbnailVideo: File? = null,
 ) {
     val canAsk get() = source != null || photo != null
     val suggestions get() = options.filter { it.unavailable == null && it.action.prompt != null }.map { it.action }.take(3)
@@ -79,6 +131,27 @@ internal fun contextualMaterialActions(c: MaterialAiCapabilities): List<Material
         if (c.note) action(MaterialAiAction.Improve)
         if (c.transcript) action(MaterialAiAction.Steps)
         action(MaterialAiAction.Translate)
+    }
+    val canDiscuss = c.text || c.transcript || c.existingScan || c.localPhoto
+    when (c.subject) {
+        MaterialAiSubject.Document -> if (c.existingScan || c.text) {
+            action(MaterialAiAction.DocumentFields)
+            action(MaterialAiAction.DocumentNote)
+        }
+        MaterialAiSubject.Medicine -> if (canDiscuss) {
+            action(MaterialAiAction.MedicalClaims); action(MaterialAiAction.MedicalTerms); action(MaterialAiAction.MedicalCheck)
+        }
+        MaterialAiSubject.Software -> if (canDiscuss) {
+            action(MaterialAiAction.SoftwareNames); action(MaterialAiAction.SoftwareLinks); action(MaterialAiAction.SoftwareGuide)
+        }
+        MaterialAiSubject.Design -> if (canDiscuss) {
+            action(MaterialAiAction.DesignAudit); action(MaterialAiAction.DesignComponents); action(MaterialAiAction.DesignSpec)
+        }
+        MaterialAiSubject.Entertainment -> {
+            if (canDiscuss) action(MaterialAiAction.EntertainmentBrief)
+            if (c.canOrganize) { action(MaterialAiAction.Related); action(MaterialAiAction.Collection) }
+        }
+        null -> Unit
     }
 }.sortedWith(compareBy<MaterialAiOption> { it.unavailable != null }.thenByDescending { it.action.priority })
 
@@ -115,6 +188,8 @@ internal fun resolveMaterialAiContext(
         !entry.hidesMedia(it) && it.text("mimeType") in setOf("application/pdf", "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     }
+    val snippet = transcript?.let(::formatCenterTranscript) ?: ocr ?: body
+    val subject = detectMaterialAiSubject(listOf(entry.title, body, snippet).joinToString("\n"), document)
     val kind = when {
         transcript != null -> "Транскрипция видео"
         !ocr.isNullOrBlank() -> "Распознанный текст изображения"
@@ -125,22 +200,26 @@ internal fun resolveMaterialAiContext(
         document -> "Сохранённый текст · страницы файла не обрабатываются"
         else -> "Текст материала"
     }
-    val snippet = transcript?.let(::formatCenterTranscript) ?: ocr ?: body
-    val displayedTitle = entry.title.trim().ifBlank { body.lineSequence().firstOrNull(String::isNotBlank)?.trim().orEmpty() }
-        .ifBlank { if (isVideo) "Видео" else if (image != null) "Изображение" else if (document) "Документ" else "Материал" }
-    val title = recoveryAiPrefix(displayedTitle, 160)
+    val title = materialAiTitle(entry.title, entry.attachments.flatMap { listOf(it.text("displayName"), it.text("fileName")) },
+        snippet, if (subject == MaterialAiSubject.Document) "Документ" else if (isVideo) "Видео" else if (image != null) "Изображение" else "Материал")
     val capabilities = MaterialAiCapabilities(video = isVideo, document = document, note = entry.authoredNote,
         localPdf = pdf?.let(store::localFile)?.let { it.length() > 0 } == true,
         localPhoto = photoFile != null, localVideo = videoFile != null, localImageCount = localImages,
         existingScan = !ocr.isNullOrBlank(), transcript = transcript != null,
         audio = videoFile?.let(audio) ?: MaterialAudio.Unknown, text = body.isNotBlank(),
         code = entry.readerBlocks.any { it.text("kind") == "CODE" }, link = entry.url.isNotBlank(),
-        retry = canRetry, attach = canAttach)
+        retry = canRetry, attach = canAttach, subject = subject, canOrganize = true)
     val asset = video ?: image ?: pdf
     return MaterialAiContext(asset?.text("id"), title,
         kind?.let { RecoveryAiContext(title, entry.url, recoveryAiPrefix(it + "\n\n" + snippet, AiSourceLimit)) },
         kind, photoFile, image?.text("sha256"), asset?.text("sha256").orEmpty(),
-        contextualMaterialActions(capabilities))
+        contextualMaterialActions(capabilities), subject, when {
+            transcript != null -> "Транскрипция сохранена"
+            !ocr.isNullOrBlank() -> "Текст распознан"
+            pdf != null || photoFile != null -> "Текст ещё не распознан"
+            isVideo && videoFile == null -> "Исходное видео недоступно"
+            else -> null
+        }, photoFile ?: entry.localCover(store)?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile), videoFile)
 }
 
 internal fun inspectMaterialAudio(file: File): MaterialAudio {

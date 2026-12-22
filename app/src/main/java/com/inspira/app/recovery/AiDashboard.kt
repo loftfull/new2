@@ -16,10 +16,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-internal data class DashboardTool(val label: String, val glyph: String, val tag: String, val open: () -> Unit)
+internal data class DashboardTool(val label: String, val glyph: String, val tag: String, val detail: String, val open: () -> Unit)
 
 @Composable
 internal fun DashboardQuestion(question: androidx.compose.ui.text.input.TextFieldValue,
@@ -47,23 +47,56 @@ internal fun DashboardQuestion(question: androidx.compose.ui.text.input.TextFiel
 
 @Composable
 internal fun DashboardTools(tools: List<DashboardTool>) {
-    val columns = if (LocalDensity.current.fontScale >= 1.5f) 2 else 3
+    val columns = if (LocalDensity.current.fontScale >= 1.5f) 1 else 2
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
         tools.chunked(columns).forEach { group ->
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(HubDimensions.ItemGap)) {
                 group.forEach { tool ->
-                    Surface(onClick = tool.open, color = HubPalette.Surface,
-                        shape = RoundedCornerShape(HubDimensions.CardRadius),
-                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 70.dp).testTag(tool.tag)) {
-                        Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
-                            Glyph(tool.glyph, HubPalette.Accent, 22.dp)
-                            Text(tool.label, style = HubType.Body, color = HubPalette.Ink, textAlign = TextAlign.Center)
-                        }
-                    }
+                    AiActionTile(tool.label, tool.glyph, tool.open,
+                        Modifier.weight(1f).fillMaxHeight().heightIn(min = 72.dp).testTag(tool.tag), detail = tool.detail)
                 }
                 repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
             }
+        }
+    }
+}
+
+@Composable
+internal fun DashboardPrimaryTools(tools: List<DashboardTool>) {
+    if (tools.isEmpty()) return
+    val primary = tools.first()
+    val secondary = tools.drop(1)
+    if (LocalDensity.current.fontScale >= 1.4f || secondary.isEmpty()) DashboardTools(tools)
+    else Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AiActionTile(primary.label, primary.glyph, primary.open,
+            Modifier.weight(1f).fillMaxHeight().testTag(primary.tag), detail = primary.detail, selected = true)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            secondary.forEach { tool ->
+                AiActionTile(tool.label, tool.glyph, tool.open, Modifier.fillMaxWidth().testTag(tool.tag), detail = tool.detail)
+            }
+        }
+    }
+}
+
+internal fun dashboardFocus(entries: List<LibraryEntry>): LibraryEntry? = entries.asSequence()
+    .filter { it.hasResearchEvidence() && it.json.text("recoveryAiTask").isBlank() }
+    .maxWithOrNull(compareBy<LibraryEntry> { it.savedAt }.thenBy { it.id })
+
+@Composable
+internal fun DashboardResult(label: String, supporting: String, entry: LibraryEntry?, store: LibraryStore,
+    icon: String, onClick: () -> Unit,
+) {
+    val cover = entry?.localCover(store)?.takeIf { it.text("mimeType").startsWith("image/") }?.let(store::localFile)
+    Surface(onClick = onClick, shape = RoundedCornerShape(HubDimensions.CardRadius), color = HubPalette.Surface,
+        modifier = Modifier.fillMaxWidth().heightIn(min = HubDimensions.TouchTarget)) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AiMediaThumb(cover, icon)
+            Column(Modifier.weight(1f)) {
+                Text(label, style = HubType.CardTitle, color = HubPalette.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(supporting, style = HubType.Metadata, color = HubPalette.Muted)
+            }
+            Glyph("next", HubPalette.Muted, 16.dp)
         }
     }
 }
@@ -95,7 +128,7 @@ internal fun DashboardConnections(entries: List<LibraryEntry>, store: LibrarySto
             matches.orEmpty().forEach { match ->
                 item(match.entry.id) {
                     val explanation = match.commonTag?.let { "Общий тег · $it" } ?: "Общая тема · ${match.entry.topic}"
-                    PostAction("link", "${match.entry.readerTitle}\n$explanation") { onOpen(match.entry.id) }
+                    DashboardResult(match.entry.readerTitle, explanation, match.entry, store, "link") { onOpen(match.entry.id) }
                 }
             }
         }

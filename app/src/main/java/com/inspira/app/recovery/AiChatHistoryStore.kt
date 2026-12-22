@@ -25,7 +25,7 @@ internal class AiChatHistoryStore(context: Context, projectId: String) {
                 RecoveryAiTurn(question, answer, photoTitle = raw.text("photoTitle").ifBlank { null },
                     requestedModel = raw.text("model").ifBlank { null }, id = id,
                     references = raw.optJSONArray("references")?.objects().orEmpty().take(4).map { aiSourceFromReference(it) },
-                    indexedSources = raw.optBoolean("indexedSources"))
+                    indexedSources = raw.optBoolean("indexedSources"), action = MaterialAiAction.entries.firstOrNull { it.name == raw.text("action") })
             }
             item.text("title").takeIf { it.isNotBlank() && turns.isNotEmpty() }?.let { AiChatHistoryEntry(key, it, turns) }
         }
@@ -38,6 +38,7 @@ internal class AiChatHistoryStore(context: Context, projectId: String) {
                     JSONObject().put("id", turn.id).put("question", turn.question)
                         .put("answer", turn.answer).put("photoTitle", turn.photoTitle).put("model", turn.requestedModel)
                         .put("indexedSources", turn.indexedSources)
+                        .put("action", turn.action?.name)
                         .put("references", JSONArray(turn.references.take(4).map(AiCenterSource::reference)))
                 }))
         }).toString().toByteArray(Charsets.UTF_8)
