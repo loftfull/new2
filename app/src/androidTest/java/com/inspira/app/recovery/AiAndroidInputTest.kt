@@ -66,7 +66,7 @@ class AiAndroidInputTest {
         val topics = setOf(topic)
         val sections = mapOf(topic to listOf("Оптика"))
         val exampleText = "Бинокулярная коллимация зеркального телескопа на оптической скамье"
-        val (report, pending) = LibraryStore(app, projectId = profile).use { store ->
+        val (report, pending) = withTestProfile(app, profile) { store ->
             val report = store.saveSharedContent("Таблица измерений", JSONArray().put(document))
             store.saveResearchPdfPage(report, document, 1, "Код Сумма 101 15,50 102 24,00", table)
             store.saveResearchPdfPage(report, document, 2, "Текст второй страницы")
@@ -74,7 +74,7 @@ class AiAndroidInputTest {
             store.setMaterialTopicAndSection(corrected, topic, "Оптика")
             report to store.saveSharedContent("$exampleText по звезде", JSONArray())
         }
-        LibraryStore(app, projectId = profile).use { store ->
+        withTestProfile(app, profile) { store ->
             val material = checkNotNull(store.find(report))
             assertEquals(table, material.savedPdfPage(document, 1)?.grid)
             assertNull(material.savedPdfPage(document, 2)?.grid)
@@ -86,10 +86,19 @@ class AiAndroidInputTest {
             assertEquals("Оптика", proposal?.section)
             assertEquals("Без темы", store.find(pending)?.topic)
         }
-        LibraryStore(app, projectId = secondProfile).use { store ->
+        withTestProfile(app, secondProfile) { store ->
             store.refresh()
             assertNull(store.find(report))
             assertTrue(librarianExamples(store.entries.value, topics).isEmpty())
+        }
+    }
+
+    private fun <T> withTestProfile(app: android.content.Context, profile: String, action: (LibraryStore) -> T): T {
+        val store = LibraryStore(app, projectId = profile)
+        try {
+            return action(store)
+        } finally {
+            store.close()
         }
     }
 
