@@ -67,6 +67,15 @@ private val materialSubjectSignals = mapOf(
     MaterialAiSubject.Entertainment to listOf("скетч", "юмор", "комеди", "мем", "развлекатель", "пранк", "танец", "танц"),
 )
 
+// Background sharing must not depend on which subject wins the ranking.
+internal fun sensitiveMediaExcerpt(text: String): Boolean {
+    val content = text.lowercase(java.util.Locale.ROOT)
+    return railTicketFields(content) ||
+        materialSubjectSignals.getValue(MaterialAiSubject.Medicine).any(content::contains) ||
+        materialSubjectSignals.getValue(MaterialAiSubject.Document).any(content::contains) ||
+        listOf("паспорт", "снилс", "медицинск", "история болезни").any(content::contains)
+}
+
 internal fun detectMaterialAiSubject(text: String, document: Boolean): MaterialAiSubject? {
     if (document) return MaterialAiSubject.Document
     val content = text.lowercase(java.util.Locale.ROOT).take(28_000)

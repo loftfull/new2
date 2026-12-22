@@ -32,8 +32,7 @@ internal class MaterialIntelligence(private val entry: LibraryEntry) {
     fun importExcerpts(): List<String> = entry.content.asSequence().mapNotNull { asset ->
         if (asset.has("recoveryRenderedVariantId")) return@mapNotNull null
         entry.activeMediaOcr(asset)?.takeUnless { it.has("region") || it.has("cloudJobId") }
-            ?.text("text")?.takeIf { it.isNotBlank() && !railTicketFields(it) &&
-                detectMaterialAiSubject(it, false) !in setOf(MaterialAiSubject.Medicine, MaterialAiSubject.Document) }
+            ?.text("text")?.takeIf { it.isNotBlank() && !sensitiveMediaExcerpt(it) }
     }.take(2).toList()
 }
 

@@ -108,8 +108,12 @@ internal fun MaterialAiChat(
                 if (attached is RecoveryChatAttachment.Photo && attached.frameTimes.isNotEmpty()) {
                     val stills = materialChatReference(entry, current.attachmentId, attached, "")
                         .copy(videoMarks = attached.frameTimes.map { AiVideoMark(it, true) })
-                    listOfNotNull(stills, videoAnalysis ?: current.source?.takeIf { current.sourceKind == "Транскрипция видео" }
-                        ?.let { materialChatReference(entry, current.attachmentId, RecoveryChatAttachment.Source(it), it.excerpt()) })
+                    val sent = attached.evidence?.excerpt().orEmpty()
+                    val confirmed = videoAnalysis?.takeIf { it.excerpt.trim() == sent }?.let { source ->
+                        source.copy(videoMarks = source.videoMarks.filter { "[${playbackTime(it.timeMs)}]" in sent })
+                    }
+                    listOfNotNull(stills, confirmed ?: current.source?.takeIf { current.sourceKind == "Транскрипция видео" }
+                        ?.let { materialChatReference(entry, current.attachmentId, RecoveryChatAttachment.Source(it), sent) })
                 } else if (videoAnalysis != null && attached is RecoveryChatAttachment.Source) listOf(videoAnalysis)
                 else if (savedPage != null && attached is RecoveryChatAttachment.Source) {
                     listOf(aiCenterSource(entry, AiPdfPageKind, savedPage.text, savedPage.asset, excerptStart = 0)

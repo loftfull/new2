@@ -59,9 +59,10 @@ internal suspend fun videoStoryboard(file: File, digest: String, evidence: Strin
                 it.toByteArray().also { data -> require(data.size in 1..AiCenterMaxPhotoBytes) }
             }
             val title = "Выборка кадров · ${times.size}"
-            return RecoveryChatAttachment.Photo(title, bytes, RecoveryAiContext(title, "",
-                recoveryAiPrefix("Примерные позиции кадров: " + times.joinToString { "[" + playbackTime(it) + "]" } +
-                    "\n" + (evidence?.takeIf(String::isNotBlank) ?: "Речь и надписи не распознаны."), AiSourceLimit)), times)
+            val positions = times.joinToString { "[" + playbackTime(it) + "]" }
+            val caption = "$title · примерные позиции $positions"
+            return RecoveryChatAttachment.Photo(caption, bytes, RecoveryAiContext(caption, "",
+                evidence?.takeIf(String::isNotBlank) ?: "Речь и надписи не распознаны."), times)
         } finally { sheet.recycle() }
     } finally { decoder.release() }
 }

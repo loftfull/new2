@@ -9,6 +9,19 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35])
 class IntelligenceWorkspaceTest {
+    @Test fun mixedCarouselKeepsGalleryOrderAndPrivateOcrStaysLocal() {
+        val text = "Диагноз. Препарат. Сначала затем. Выручка 10 ₽. Прибыль 2 ₽."
+        val image = JSONObject().put("id","image").put("mimeType","image/png").put("role","CONTENT").put("sha256","a".repeat(64))
+        val movie = JSONObject().put("id","movie").put("mimeType","video/mp4").put("role","CONTENT").put("sha256","b".repeat(64))
+        val entry = LibraryEntry(JSONObject().put("id","mixed").put("attachments",org.json.JSONArray().put(movie).put(image))
+            .put("recoveryMediaOcr",JSONObject().put("image",JSONObject().put("sha256",image.getString("sha256")).put("text",text))))
+        assertEquals(2, requireNotNull(materialMetrics(entry)).sources.single().mediaPosition)
+        assertTrue(sensitiveMediaExcerpt(text))
+        assertTrue(sensitiveMediaExcerpt("Шаг 1. Шаг 2. Номер договора"))
+        assertFalse(sensitiveMediaExcerpt("Инструкция по фотографии"))
+        assertFalse(entry.importAiExcerpt(true).contains("Диагноз"))
+    }
+
     @Test fun neuralGraphSuggestionsStayInScopeAndNeverInventCitations() {
         fun entry(id: String) = LibraryEntry(JSONObject().put("id", id).put("originalText", id))
         fun source(id: String) = AiCenterSource(id, id, "", "Заметка", id)

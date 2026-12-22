@@ -139,8 +139,11 @@ internal fun slideMetrics(slide: Int, text: String): List<SlideMetric> =
     }.distinct().take(24).toList()
 
 internal fun materialMetrics(entry: LibraryEntry): AiCenterResult? {
-    val pictures = MaterialIntelligence(entry).pictures.take(AiCarouselReferenceLimit)
-    val scans = pictures.mapIndexedNotNull { i, asset ->
+    val gallery = galleryAssets(entry, null)
+    val pictures = gallery.withIndex().filter { (_, asset) ->
+        asset.text("mimeType").startsWith("image/") && asset.text("role") !in setOf("COVER", "POSTER", "ICON")
+    }.take(AiCarouselReferenceLimit)
+    val scans = pictures.mapNotNull { (i, asset) ->
         entry.researchScanText(asset)?.let { text ->
             aiCenterSource(entry, AiResearchScanKind, text, asset).copy(mediaPosition = i + 1)
         }

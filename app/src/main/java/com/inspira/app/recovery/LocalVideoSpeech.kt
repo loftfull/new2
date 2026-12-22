@@ -140,7 +140,9 @@ internal suspend fun transcribeLocalVideo(
 ): ParsedTranscript = withContext(Dispatchers.IO) {
     speechLock.withLock {
         // Waiting for the lock must not consume the next job's deadline.
-        withTimeout(TimeUnit.MINUTES.toMillis(12)) {
+        // Russian decoding may outlive a cold model load on a slow CPU. Keep the
+        // separate three-minute watchdog for stalled buffers, and bound total work.
+        withTimeout(TimeUnit.MINUTES.toMillis(if (language == LocalSpeechLanguage.Russian) 20L else 12L)) {
             val progress = SpeechProgress()
             val speechContext = currentCoroutineContext()
             val directory = speechModel(context, language)

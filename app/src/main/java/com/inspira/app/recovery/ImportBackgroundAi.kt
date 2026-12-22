@@ -79,7 +79,8 @@ internal fun LibraryEntry.importAiExcerpt(includeMediaText: Boolean = false): St
         .ifBlank { json.optJSONObject("publication")?.text("caption").orEmpty() }
     val mediaText = if (includeMediaText) {
         MaterialIntelligence(this).importExcerpts().map { it.take(230) } +
-            (boundTopicSpeech() + listOfNotNull(availableVideoTranscript(null)?.evidenceExcerpt())).take(2).map { it.take(230) }
+            (boundTopicSpeech() + listOfNotNull(availableVideoTranscript(null)?.evidenceExcerpt()))
+                .filterNot(::sensitiveMediaExcerpt).take(2).map { it.take(230) }
     } else emptyList()
     return (listOf(title.take(140), publicDescription.take(800), document?.text("readableText").orEmpty().take(500)) + mediaText)
         .filter(String::isNotBlank).distinct().joinToString("\n")
